@@ -1,8 +1,7 @@
 import type { AgentEvent, AgentQuestion } from '@shared/harness';
+import { normalizeChoiceQuestions } from '@shared/questions';
 
-export function asRecord(
-  value: unknown,
-): Record<string, unknown> | undefined {
+export function asRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
@@ -21,14 +20,7 @@ export function normalizeInteractionTool(
   input: unknown,
   requestId?: string,
 ): AgentEvent | null {
-  const normalized = name.toLowerCase();
-  if (
-    normalized !== 'request_user_input' &&
-    normalized !== 'requestuserinput' &&
-    normalized !== 'askuserquestion'
-  ) {
-    return null;
-  }
+  if (!isInteractionToolName(name)) return null;
 
   const record = asRecord(input);
   const rawQuestions = Array.isArray(record?.questions)
@@ -67,6 +59,20 @@ export function normalizeInteractionTool(
   });
 
   return questions.length > 0
-    ? { kind: 'question_request', requestId, questions }
+    ? {
+        kind: 'question_request',
+        requestId,
+        questions: normalizeChoiceQuestions(questions),
+      }
     : null;
+}
+
+/** Accept provider-native names plus MCP-qualified spellings from JSONL streams. */
+export function isInteractionToolName(name: string): boolean {
+  const normalized = name.toLowerCase().split('__').at(-1);
+  return (
+    normalized === 'request_user_input' ||
+    normalized === 'requestuserinput' ||
+    normalized === 'askuserquestion'
+  );
 }

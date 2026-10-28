@@ -14,6 +14,7 @@
 // and its listeners removed on every terminal path (no zombie `claude` processes).
 
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { readFileSync, rmSync, writeFileSync, mkdtempSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -36,7 +37,7 @@ import { logger } from '../logging';
 import { childProcessEnv } from '../process/childEnv';
 import { preparePtyCommand } from '../process/pty-command';
 import { resolveHarnessExecutable } from './executable';
-import { createJsonLineSplitter, normalize } from './parser';
+import { createJsonLineSplitter, extractSessionId, normalize } from './parser';
 import type { RawPtyHandle, RawPtySpawner } from './raw-terminal';
 
 /**
@@ -46,8 +47,6 @@ import type { RawPtyHandle, RawPtySpawner } from './raw-terminal';
  */
 const MIN_CLAUDE_VERSION = '0.2.0';
 
-/** How long to wait for the CLI's init/session line before resolving the handle anyway. */
-const SESSION_RESOLVE_TIMEOUT_MS = 15_000;
 const META_CONTROL_SERVER = 'harness-meta-control';
 const META_CONTROL_TOOLS = [
   'dispatch',
@@ -133,26 +132,36 @@ export class ClaudeCodeHarness implements Harness {
   }
 
   /**
-   * Start a headless turn. Resolves the `TurnHandle` as soon as the session id is
-   * captured from the CLI's init line (or on early exit / timeout), so a caller can
-   * begin interrupting immediately. Normalized `AgentEvent`s are pushed to `sink` as
+   * Start a headless turn. Fresh turns receive a UUID before process launch via
+   * `--session-id`, so the returned handle is immediately resumable even when provider
+   * startup is slow or disconnected. Normalized `AgentEvent`s are pushed to `sink` as
    * they stream; the sink is `end()`ed exactly once on the terminal path.
    */
   async startTurn(
     opts: StartTurnOpts,
     sink: StreamSink<AgentEvent>,
   ): Promise<TurnHandle> {
+    const resumeSessionId = opts.sessionId?.trim() ? opts.sessionId : undefined;
+    const launchOpts =
+      resumeSessionId === opts.sessionId
+        ? opts
+        : { ...opts, sessionId: resumeSessionId };
+    const sessionId = resumeSessionId ?? randomUUID();
     if (this.rawPtySpawner !== undefined) {
-      return this.startPtyTurn(opts, sink);
+      return this.startPtyTurn(launchOpts, sink, sessionId);
     }
-    return this.startChildProcessTurn(opts, sink);
+    return this.startChildProcessTurn(launchOpts, sink, sessionId);
   }
 
   private startChildProcessTurn(
     opts: StartTurnOpts,
     sink: StreamSink<AgentEvent>,
+    launchSessionId: string,
   ): Promise<TurnHandle> {
-    const args = buildArgs(opts);
+    const args = buildArgs(
+      opts,
+      opts.sessionId === undefined ? launchSessionId : undefined,
+    );
     const cleanupMcp = mcpConfigCleanup(args);
     const command = resolveHarnessExecutable('claude');
     let child: ReturnType<typeof spawn>;
@@ -178,7 +187,7 @@ export class ClaudeCodeHarness implements Harness {
       logger.warn(`[harness:claude_code] ${msg}`),
     );
 
-    let sessionId = opts.sessionId ?? '';
+    let sessionId = launchSessionId;
     let pendingTerminal: AgentEvent | undefined;
     let terminalEmitted = false;
     let textEmitted = false;
@@ -186,8 +195,6 @@ export class ClaudeCodeHarness implements Harness {
     let ended = false;
 
     return new Promise<TurnHandle>((resolve) => {
-      const timer = setTimeout(resolveHandle, SESSION_RESOLVE_TIMEOUT_MS);
-
       const interrupt = async (): Promise<void> => {
         // SIGINT lets `claude` flush a clean result; the 'close' handler guarantees a
         // terminal event regardless of whether it did.
@@ -197,11 +204,18 @@ export class ClaudeCodeHarness implements Harness {
         cleanupMcp();
       };
 
+      const turnHandle: TurnHandle = { sessionId, interrupt };
+
       function resolveHandle(): void {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
-        resolve({ sessionId, interrupt });
+        resolve(turnHandle);
+      }
+
+      function captureSessionId(nextSessionId: string): void {
+        sessionId = nextSessionId;
+        turnHandle.sessionId = nextSessionId;
+        resolveHandle();
       }
 
       function endStream(): void {
@@ -220,6 +234,10 @@ export class ClaudeCodeHarness implements Harness {
       /** Feed parsed objects through the normalization table into the sink. */
       function consume(objects: unknown[]): void {
         for (const obj of objects) {
+          const recordSessionId = extractSessionId(obj);
+          if (recordSessionId !== undefined) {
+            captureSessionId(recordSessionId);
+          }
           const resultText = resultTextFallback(obj);
           if (!textEmitted && resultText !== undefined) {
             textEmitted = true;
@@ -228,8 +246,7 @@ export class ClaudeCodeHarness implements Harness {
           for (const result of normalize(obj)) {
             if (!result) continue;
             if (result.type === 'session') {
-              sessionId = result.sessionId;
-              resolveHandle(); // session known → the handle is now authoritative
+              captureSessionId(result.sessionId);
             } else {
               if (
                 result.event.kind === 'turn_end' ||
@@ -290,14 +307,21 @@ export class ClaudeCodeHarness implements Harness {
         resolveHandle();
         endStream();
       });
+
+      // The preallocated/resumed id is authoritative before any network response.
+      resolveHandle();
     });
   }
 
   private async startPtyTurn(
     opts: StartTurnOpts,
     sink: StreamSink<AgentEvent>,
+    launchSessionId: string,
   ): Promise<TurnHandle> {
-    const args = buildArgs(opts);
+    const args = buildArgs(
+      opts,
+      opts.sessionId === undefined ? launchSessionId : undefined,
+    );
     const cleanupMcp = mcpConfigCleanup(args);
     const command = resolveHarnessExecutable('claude');
     const captureDir = mkdtempSync(join(tmpdir(), 'harness-claude-stream-'));
@@ -336,18 +360,16 @@ export class ClaudeCodeHarness implements Harness {
       logger.warn(`[harness:claude_code] ${msg}`),
     );
 
-    let sessionId = opts.sessionId ?? '';
+    let sessionId = launchSessionId;
     let pendingTerminal: AgentEvent | undefined;
     let terminalEmitted = false;
     let textEmitted = false;
     let settled = false;
     let ended = false;
-    let timer: ReturnType<typeof setTimeout>;
     let poller: ReturnType<typeof setInterval> | undefined;
     let stdoutOffset = 0;
 
     return new Promise<TurnHandle>((resolve) => {
-      timer = setTimeout(resolveHandle, SESSION_RESOLVE_TIMEOUT_MS);
       poller = setInterval(readCapturedStdout, 50);
 
       const interrupt = async (): Promise<void> => {
@@ -360,11 +382,22 @@ export class ClaudeCodeHarness implements Harness {
         cleanupMcp();
       };
 
+      const turnHandle: TurnHandle = {
+        sessionId,
+        interrupt,
+        forceInterrupt,
+      };
+
       function resolveHandle(): void {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
-        resolve({ sessionId, interrupt, forceInterrupt });
+        resolve(turnHandle);
+      }
+
+      function captureSessionId(nextSessionId: string): void {
+        sessionId = nextSessionId;
+        turnHandle.sessionId = nextSessionId;
+        resolveHandle();
       }
 
       function endStream(): void {
@@ -387,6 +420,10 @@ export class ClaudeCodeHarness implements Harness {
 
       function consume(objects: unknown[]): void {
         for (const obj of objects) {
+          const recordSessionId = extractSessionId(obj);
+          if (recordSessionId !== undefined) {
+            captureSessionId(recordSessionId);
+          }
           const resultText = resultTextFallback(obj);
           if (!textEmitted && resultText !== undefined) {
             textEmitted = true;
@@ -395,8 +432,7 @@ export class ClaudeCodeHarness implements Harness {
           for (const result of normalize(obj)) {
             if (!result) continue;
             if (result.type === 'session') {
-              sessionId = result.sessionId;
-              resolveHandle();
+              captureSessionId(result.sessionId);
             } else {
               if (
                 result.event.kind === 'turn_end' ||
@@ -441,6 +477,9 @@ export class ClaudeCodeHarness implements Harness {
         resolveHandle();
         endStream();
       });
+
+      // The preallocated/resumed id is authoritative before any network response.
+      resolveHandle();
     });
   }
 }
@@ -596,6 +635,12 @@ function redactPromptArgs(args: readonly string[]): string[] {
     if (arg === '-p' && i + 1 < args.length) {
       out.push(arg, '<prompt omitted>');
       i += 1;
+    } else if (
+      (arg === '--resume' || arg === '--session-id') &&
+      i + 1 < args.length
+    ) {
+      out.push(arg, '<session omitted>');
+      i += 1;
     } else {
       out.push(arg);
     }
@@ -657,7 +702,10 @@ function fileSize(path: string): number {
  * a written `.mcp.json` + a `--mcp-config` flag, so the MCP-passthrough test asserts
  * against it directly rather than spawning a real `claude`.
  */
-export function buildArgs(opts: StartTurnOpts): string[] {
+export function buildArgs(
+  opts: StartTurnOpts,
+  freshSessionId?: string,
+): string[] {
   const prompt = opts.prompt + serializeAttachments(opts.attachments);
   const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose'];
   const isMetaCoordinator =
@@ -676,6 +724,8 @@ export function buildArgs(opts: StartTurnOpts): string[] {
 
   if (opts.sessionId) {
     args.push('--resume', opts.sessionId);
+  } else if (freshSessionId) {
+    args.push('--session-id', freshSessionId);
   }
 
   // Plan mode must reach Claude as an actual read-only planning turn. The renderer

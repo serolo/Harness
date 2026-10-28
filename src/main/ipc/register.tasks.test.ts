@@ -65,6 +65,7 @@ let workspaceId: string;
 let recorderClear: ReturnType<typeof vi.fn>;
 let pricingReady: ReturnType<typeof vi.fn>;
 let activeContextIds: Set<string>;
+let forceInterruptContext: ReturnType<typeof vi.fn>;
 let appContext: AppContext;
 
 const FAKE_EVENT = { sender: {} } as unknown as IpcMainInvokeEvent;
@@ -109,6 +110,7 @@ beforeEach(async () => {
   recorderClear = vi.fn(async () => undefined);
   pricingReady = vi.fn(async () => null);
   activeContextIds = new Set();
+  forceInterruptContext = vi.fn(async () => undefined);
 
   capturedHandlers.clear();
 
@@ -132,6 +134,7 @@ beforeEach(async () => {
       isActive: () => false,
       isContextActive: (_workspaceId: string, contextId: string) =>
         activeContextIds.has(contextId),
+      forceInterruptContext,
     },
     metaHarness: {
       assertWorkspaceAvailable: vi.fn(async () => undefined),
@@ -347,8 +350,8 @@ describe('chat:clear — handler registration', () => {
   });
 });
 
-describe('chat:contexts:close — active turn gating', () => {
-  it('rejects an active context but still closes an idle sibling', async () => {
+describe('chat:contexts:close — active turn cancellation', () => {
+  it('force-stops and closes an active context without affecting an idle sibling', async () => {
     const contexts = new ChatContextsRepo(db);
     const active = await contexts.create({ workspaceId, label: 'Active' });
     const idle = await contexts.create({ workspaceId, label: 'Idle' });
@@ -361,14 +364,83 @@ describe('chat:contexts:close — active turn gating', () => {
       contextId: idle.id,
     });
 
-    expect(activeResult).toBe('conflict');
-    expect(await contexts.get(active.id)).toEqual(active);
+    expect(activeResult).toBe('OK');
+    expect(forceInterruptContext).toHaveBeenCalledWith(workspaceId, active.id);
+    expect(await contexts.get(active.id)).toBeNull();
     expect(idleResult).toBe('OK');
+    expect(forceInterruptContext).toHaveBeenCalledTimes(1);
     expect(await contexts.get(idle.id)).toBeNull();
   });
 });
 
 describe('turn:start — instant terminal framing', () => {
+  it('does not start a model when its context closes during turn preparation', async () => {
+    const contexts = new ChatContextsRepo(db);
+    const context = await contexts.create({
+      workspaceId,
+      label: 'Closing during preparation',
+    });
+    let resolvePreparation!: (value: {
+      workspaceDir: string;
+      prompt: string;
+      attachments: [];
+      mcpConfig: [];
+      permissionPolicy: Record<string, never>;
+    }) => void;
+    const preparation = new Promise<{
+      workspaceDir: string;
+      prompt: string;
+      attachments: [];
+      mcpConfig: [];
+      permissionPolicy: Record<string, never>;
+    }>((resolve) => {
+      resolvePreparation = resolve;
+    });
+    const prepareTurn = vi.fn(() => preparation);
+    const startContextTurn = vi.fn();
+    appContext.turnPreparation.prepareTurn = prepareTurn as never;
+    appContext.harness = {
+      startContextTurn,
+    } as unknown as AppContext['harness'];
+
+    const sender = {
+      send: vi.fn(),
+      isDestroyed: () => false,
+      once: vi.fn(),
+      removeListener: vi.fn(),
+    };
+    const start = capturedHandlers.get('stream:start') as Handler;
+    await start({ sender } as unknown as IpcMainInvokeEvent, {
+      channel: 'turn:start',
+      id: '33333333-3333-4333-8333-333333333333',
+      arg: {
+        workspaceId,
+        contextId: context.id,
+        prompt: 'do not start after close',
+        attachments: [],
+      },
+    });
+    await vi.waitFor(() => expect(prepareTurn).toHaveBeenCalledOnce());
+
+    await contexts.close(context.id);
+    resolvePreparation({
+      workspaceDir: '/tmp/repo/demo-paris',
+      prompt: 'do not start after close',
+      attachments: [],
+      mcpConfig: [],
+      permissionPolicy: {},
+    });
+
+    await vi.waitFor(() => expect(sender.send).toHaveBeenCalled());
+    expect(startContextTurn).not.toHaveBeenCalled();
+    expect(
+      sender.send.mock.calls.some(
+        ([, frame]) =>
+          frame?.t === 'error' && frame.error?.code === 'not_found',
+      ),
+    ).toBe(true);
+  });
+
   it('emits distinct nonempty started turn ids before instant terminal contexts end', async () => {
     const contexts = new ChatContextsRepo(db);
     const first = await contexts.create({ workspaceId, label: 'First' });

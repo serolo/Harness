@@ -130,8 +130,10 @@ describe('TurnPreparationService', () => {
     expect(opts.mcpConfig.map((server) => server.name)).toEqual([
       'project-server',
       'harness-project-knowledge',
+      'harness-questions',
     ]);
     expect(opts.prompt).toContain('search_project_knowledge');
+    expect(opts.prompt).toContain('request_user_input');
     expect(opts.prompt).toContain(KNOWLEDGE_RECONCILIATION_INSTRUCTION);
     expect(opts.knowledgeStatus).toEqual({
       kind: 'knowledge_status',
@@ -199,6 +201,9 @@ describe('TurnPreparationService', () => {
     expect(opts.mcpConfig.map((server) => server.name)).toContain(
       'harness-project-knowledge',
     );
+    expect(opts.mcpConfig.map((server) => server.name)).not.toContain(
+      'harness-questions',
+    );
   });
 
   it('starts the turn without retrieval when automatic initialization fails', async () => {
@@ -208,6 +213,7 @@ describe('TurnPreparationService', () => {
 
     expect(opts.mcpConfig.map((server) => server.name)).toEqual([
       'project-server',
+      'harness-questions',
     ]);
     expect(opts.prompt).not.toContain('search_project_knowledge');
     expect(opts.prompt).toContain(KNOWLEDGE_RECONCILIATION_INSTRUCTION);
@@ -277,6 +283,7 @@ describe('TurnPreparationService', () => {
     expect(initializeProject).toHaveBeenCalledWith(project.id);
     expect(opts.mcpConfig.map((server) => server.name)).toEqual([
       'project-server',
+      'harness-questions',
     ]);
     expect(opts.prompt).not.toContain('search_project_knowledge');
   });

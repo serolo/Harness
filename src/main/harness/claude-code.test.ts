@@ -3,7 +3,7 @@
 // Claude Code adapter as a written `.mcp.json` + a `--mcp-config` flag. Asserts
 // against `buildArgs` directly (no real `claude` spawn).
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { readFileSync, writeFileSync } from 'node:fs';
 
 import type { AgentEvent, StartTurnOpts } from '@shared/harness';
@@ -354,20 +354,29 @@ describe('Claude Code adapter — PTY JSON stream fallback', () => {
     expect(launchConfig.command).toMatch(/claude(?:\.exe)?$/);
     expect(launchConfig.args).toContain('--output-format');
 
-    appendCapturedStdout(
-      fake,
-      '{"type":"system","subtype":"init","session_id":"sess-pty-1"}\r\n',
+    // The session id must be known before Claude emits any stream output. Otherwise a
+    // slow provider/network startup can resolve the handle with an empty resume id.
+    const sessionArgIndex = launchConfig.args.indexOf('--session-id');
+    expect(sessionArgIndex).toBeGreaterThanOrEqual(0);
+    const allocatedSessionId = launchConfig.args[sessionArgIndex + 1];
+    expect(allocatedSessionId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
     );
     const handle = await handlePromise;
-    expect(handle.sessionId).toBe('sess-pty-1');
+    expect(handle.sessionId).toBe(allocatedSessionId);
 
     appendCapturedStdout(
       fake,
-      '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"hello"}]},"session_id":"sess-pty-1"}\r\n',
+      `{"type":"system","subtype":"init","session_id":"${allocatedSessionId}"}\r\n`,
+    );
+
+    appendCapturedStdout(
+      fake,
+      `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"hello"}]},"session_id":"${allocatedSessionId}"}\r\n`,
     );
     appendCapturedStdout(
       fake,
-      '{"type":"result","subtype":"success","session_id":"sess-pty-1","usage":{"input_tokens":1,"output_tokens":2},"is_error":false}\r\n',
+      `{"type":"result","subtype":"success","session_id":"${allocatedSessionId}","usage":{"input_tokens":1,"output_tokens":2},"is_error":false}\r\n`,
     );
     fake.exit(0);
 
@@ -376,6 +385,75 @@ describe('Claude Code adapter — PTY JSON stream fallback', () => {
       { kind: 'turn_end', usage: { inputTokens: 1, outputTokens: 2 } },
     ]);
     expect(rec.endCount()).toBe(1);
+  });
+
+  it('uses --resume without allocating a competing fresh session id', async () => {
+    const fake = fakeSpawner();
+    const harness = new ClaudeCodeHarness(fake.spawner);
+    const rec = recordingSink();
+
+    const handle = await harness.startTurn(
+      opts([], { sessionId: 'existing-session' }),
+      rec.sink,
+    );
+    const configPath = fake.spawnOptions()?.env?.['HARNESS_PTY_COMMAND_CONFIG'];
+    expect(configPath).toBeDefined();
+    const launchConfig = JSON.parse(readFileSync(configPath!, 'utf8')) as {
+      args: string[];
+    };
+
+    expect(launchConfig.args).toContain('--resume');
+    expect(launchConfig.args).toContain('existing-session');
+    expect(launchConfig.args).not.toContain('--session-id');
+    expect(handle.sessionId).toBe('existing-session');
+    fake.exit(0);
+  });
+
+  it('keeps a fresh turn resumable when provider startup exceeds 15 seconds', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeSpawner();
+      const harness = new ClaudeCodeHarness(fake.spawner);
+      const rec = recordingSink();
+
+      const handle = await harness.startTurn(opts([]), rec.sink);
+      const allocatedSessionId = handle.sessionId;
+
+      await vi.advanceTimersByTimeAsync(15_001);
+
+      expect(handle.sessionId).toBe(allocatedSessionId);
+      expect(handle.sessionId).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      );
+      expect(rec.events).toEqual([]);
+      fake.exit(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('updates the returned handle when session metadata arrives late', async () => {
+    const fake = fakeSpawner();
+    const harness = new ClaudeCodeHarness(fake.spawner);
+    const rec = recordingSink();
+
+    const handle = await harness.startTurn(opts([]), rec.sink);
+    const initiallyAllocated = handle.sessionId;
+    expect(initiallyAllocated).not.toBe('late-provider-session');
+
+    appendCapturedStdout(
+      fake,
+      '{"type":"assistant","sessionId":"late-provider-session","message":{"role":"assistant","content":[{"type":"text","text":"connected"}]}}\r\n',
+    );
+    await vi.waitFor(() =>
+      expect(handle.sessionId).toBe('late-provider-session'),
+    );
+    fake.exit(0);
+
+    expect(rec.events).toEqual([
+      { kind: 'text', delta: 'connected' },
+      { kind: 'turn_end' },
+    ]);
   });
 
   it('renders result.result as text when Claude emits only a final result', async () => {

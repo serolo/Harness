@@ -252,6 +252,7 @@ function installApi(opts: {
 }
 
 beforeEach(() => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
   window.localStorage.clear();
   useChatStore.setState({
     byWorkspace: {},
@@ -799,6 +800,89 @@ describe('ChatPanel reconstruction', () => {
     });
   });
 
+  it('recovers conversational text when persisted turns have no session id', async () => {
+    const stream = vi.fn(
+      (
+        _channel: string,
+        _arg: unknown,
+        onChunk: (chunk: TurnStreamChunk) => void,
+      ) => {
+        onChunk({
+          kind: 'started',
+          turnId: 'recovered-turn',
+          sessionId: 'new-session',
+          mode: 'default',
+        });
+        onChunk({ kind: 'event', event: { kind: 'turn_end' } });
+        return Promise.resolve();
+      },
+    );
+    installApi({
+      stream,
+      history: {
+        turns: [
+          {
+            id: 'missing-session-turn',
+            workspaceId: 'ws1',
+            idx: 0,
+            status: 'completed',
+            sessionId: null,
+            mode: 'default',
+            startedAt: 1,
+            endedAt: 2,
+            inputTokens: null,
+            outputTokens: null,
+            contextId: 'ctx-ws1-1',
+            events: [
+              {
+                id: 'missing-session-user',
+                turnId: 'missing-session-turn',
+                kind: 'user_message',
+                ts: 1,
+                event: { kind: 'user_message', text: 'Original requirement' },
+              },
+              {
+                id: 'missing-session-assistant',
+                turnId: 'missing-session-turn',
+                kind: 'text',
+                ts: 2,
+                event: { kind: 'text', delta: 'Earlier analysis' },
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    render(<ChatPanel workspaceId="ws1" />);
+
+    expect(await screen.findByText('Earlier analysis')).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId('composer-input'), {
+      target: { value: 'Continue from there' },
+    });
+    fireEvent.click(screen.getByTestId('composer-send'));
+
+    await waitFor(() => expect(stream).toHaveBeenCalledTimes(1));
+    const turnArg = stream.mock.calls[0]?.[1] as {
+      prompt: string;
+      displayPrompt?: string;
+      sessionId?: string | null;
+    };
+    expect(turnArg.sessionId).toBeUndefined();
+    expect(turnArg.displayPrompt).toBe('Continue from there');
+    expect(turnArg.prompt).toContain('Original requirement');
+    expect(turnArg.prompt).toContain('Earlier analysis');
+    expect(turnArg.prompt).toContain(
+      'Current user message:\nContinue from there',
+    );
+    const latestUserMessage = screen.getAllByTestId('chat-user-message').at(-1);
+    expect(latestUserMessage).toBeDefined();
+    expect(latestUserMessage!).toHaveTextContent('Continue from there');
+    expect(latestUserMessage!).not.toHaveTextContent(
+      'recovered_conversation_json',
+    );
+  });
+
   it('uses the latest provider usage snapshot instead of summing resumed contexts', async () => {
     const turn = (
       id: string,
@@ -1148,6 +1232,182 @@ describe('ChatPanel reconstruction', () => {
     });
   });
 
+  it('recovers the structured-question-disabled fallback without leaking the notice', async () => {
+    installApi({
+      history: {
+        turns: [
+          {
+            id: 't-disabled-question',
+            workspaceId: 'ws1',
+            idx: 0,
+            status: 'completed',
+            sessionId: 'sess-disabled-question',
+            mode: 'default',
+            startedAt: 1,
+            endedAt: 2,
+            inputTokens: null,
+            outputTokens: null,
+            contextId: 'ctx-ws1-1',
+            events: [
+              {
+                id: 'disabled-question',
+                turnId: 't-disabled-question',
+                kind: 'text',
+                ts: 1,
+                event: {
+                  kind: 'text',
+                  delta:
+                    "The structured-question tool is disabled this session, so I'll ask in text. Which database should I use?",
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    render(<ChatPanel workspaceId="ws1" />);
+
+    expect(await screen.findByTestId('question-card')).toHaveTextContent(
+      'Which database should I use?',
+    );
+    expect(
+      screen.queryByText(/structured-question tool is disabled/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it('turns an inline numbered fallback into mouse-selectable decisions', async () => {
+    const api = installApi({
+      history: {
+        turns: [
+          {
+            id: 't-inline-decisions',
+            workspaceId: 'ws1',
+            idx: 0,
+            status: 'completed',
+            sessionId: 'sess-inline-decisions',
+            mode: 'default',
+            startedAt: 1,
+            endedAt: 2,
+            inputTokens: null,
+            outputTokens: null,
+            contextId: 'ctx-ws1-1',
+            events: [
+              {
+                id: 'inline-decisions',
+                turnId: 't-inline-decisions',
+                kind: 'text',
+                ts: 1,
+                event: {
+                  kind: 'text',
+                  delta:
+                    "The structured-question tool is disabled this session, so I'll ask in text. Here are the choices. **1. Data store** Pick the persistence layer. - **(a) PostgreSQL** — durable and scalable *(recommended)* - (b) SQLite — simple local storage. **2. Deployment** Where should it run? - (a) Local process - **(b) Kubernetes** — matches production *(recommended)*",
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    render(<ChatPanel workspaceId="ws1" />);
+
+    const card = await screen.findByTestId('question-card');
+    expect(card).toHaveTextContent('Question 1 of 2');
+    expect(card).toHaveTextContent('Data store');
+    expect(card).not.toHaveTextContent('Kubernetes');
+    expect(
+      screen.queryByText(/structured-question tool is disabled/i),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /PostgreSQL/i }));
+    fireEvent.click(screen.getByTestId('question-next'));
+    expect(card).toHaveTextContent('Question 2 of 2');
+    expect(card).not.toHaveTextContent('Data store');
+    expect(card).toHaveTextContent('Kubernetes');
+    fireEvent.click(screen.getByRole('button', { name: /Kubernetes/i }));
+    fireEvent.click(screen.getByTestId('question-submit'));
+
+    await waitFor(() => expect(api.stream).toHaveBeenCalled());
+    expect(api.stream.mock.calls[0]?.[1]).toMatchObject({
+      prompt: expect.stringContaining('Decision 1: PostgreSQL'),
+      sessionId: 'sess-inline-decisions',
+    });
+    expect(api.stream.mock.calls[0]?.[1]).toMatchObject({
+      prompt: expect.stringContaining('Decision 2: Kubernetes'),
+    });
+  });
+
+  it('prioritizes a trailing A/B choice over earlier numbered analysis', async () => {
+    const api = installApi({
+      history: {
+        turns: [
+          {
+            id: 't-trailing-choice',
+            workspaceId: 'ws1',
+            idx: 0,
+            status: 'completed',
+            sessionId: 'sess-trailing-choice',
+            mode: 'default',
+            startedAt: 1,
+            endedAt: 2,
+            inputTokens: null,
+            outputTokens: null,
+            contextId: 'ctx-ws1-1',
+            events: [
+              {
+                id: 'trailing-choice',
+                turnId: 't-trailing-choice',
+                kind: 'text',
+                ts: 1,
+                event: {
+                  kind: 'text',
+                  delta: [
+                    '**Two ways to get the clean value:**',
+                    '',
+                    '1. **Re-fetch search info** -- one extra network call.',
+                    '2. **Save the pre-invite value** -- unavailable at boot.',
+                    '',
+                    'The cleanest frontend-only approach is a refresh.',
+                    '',
+                    'Would you prefer:',
+                    '- **(A)** Refetch search-info when leaving the invite flow (one extra API call, reliable)',
+                    '- **(B)** The original backend fix (no extra calls, but touches backend + frontend)',
+                  ].join('\n'),
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    render(<ChatPanel workspaceId="ws1" />);
+
+    const card = await screen.findByTestId('question-card');
+    expect(card).not.toHaveTextContent('Question 1 of 2');
+    expect(card).toHaveTextContent('Which option do you prefer?');
+    expect(screen.queryByText('Would you prefer:')).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Refetch search-info when leaving/i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /The original backend fix/i }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /The original backend fix/i }),
+    );
+    fireEvent.click(screen.getByTestId('question-submit'));
+
+    await waitFor(() => expect(api.stream).toHaveBeenCalled());
+    expect(api.stream.mock.calls[0]?.[1]).toMatchObject({
+      prompt:
+        'The original backend fix (no extra calls, but touches backend + frontend)',
+      sessionId: 'sess-trailing-choice',
+    });
+  });
+
   it('does not offer plan approval when plan-mode prose asks for clarification', async () => {
     installApi({
       history: {
@@ -1439,6 +1699,7 @@ describe('ChatPanel reconstruction', () => {
     fireEvent.click(
       screen.getByRole('button', { name: /b - A plan to reconcile/i }),
     );
+    fireEvent.click(screen.getByTestId('question-next'));
     fireEvent.change(
       screen.getByLabelText(
         'Should the email reflect invite-level auto-action?',
@@ -2453,6 +2714,22 @@ describe('ChatPanel reconstruction', () => {
     ).toBeInTheDocument();
   });
 
+  it('warns that session work will be lost and keeps the tab when close is cancelled', async () => {
+    const api = installApi({});
+    vi.mocked(window.confirm).mockReturnValue(false);
+    render(<ChatPanel workspaceId="ws1" />);
+
+    fireEvent.click(await screen.findByTestId('chat-context-close-0'));
+
+    expect(window.confirm).toHaveBeenCalledWith(
+      expect.stringContaining('All work in this session will be lost'),
+    );
+    expect(api.invoke).not.toHaveBeenCalledWith('chat:contexts:close', {
+      contextId: 'ctx-ws1-1',
+    });
+    expect(screen.getByTestId('chat-tab')).toBeInTheDocument();
+  });
+
   it('renames a chat context inline', async () => {
     installApi({});
     render(<ChatPanel workspaceId="ws1" />);
@@ -2924,6 +3201,52 @@ describe('ChatPanel streaming', () => {
     await act(async () => capturedResolve?.());
   });
 
+  it('confirms and closes a busy tab instead of blocking its close action', async () => {
+    let resolveStream: (() => void) | undefined;
+    const stream = vi.fn(
+      (
+        _channel: string,
+        _arg: unknown,
+        onChunk: (chunk: TurnStreamChunk) => void,
+      ) => {
+        onChunk({
+          kind: 'started',
+          turnId: 'closing-turn',
+          sessionId: 'closing-session',
+          mode: 'default',
+        });
+        return new Promise<void>((resolve) => {
+          resolveStream = resolve;
+        });
+      },
+    );
+    const api = installApi({ stream });
+
+    render(<ChatPanel workspaceId="ws1" />);
+    fireEvent.change(await screen.findByTestId('composer-input'), {
+      target: { value: 'keep working' },
+    });
+    fireEvent.click(screen.getByTestId('composer-send'));
+    await screen.findByTestId('composer-interrupt');
+
+    const close = screen.getByTestId('chat-context-close-0');
+    expect(close).toBeEnabled();
+    fireEvent.click(close);
+
+    expect(window.confirm).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'The running agent and any model interaction will be stopped',
+      ),
+    );
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('chat:contexts:close', {
+        contextId: 'ctx-ws1-1',
+      }),
+    );
+
+    await act(async () => resolveStream?.());
+  });
+
   it('lets a second manual chat tab send while the first tab is streaming', async () => {
     const capturedResolves: (() => void)[] = [];
     const stream = vi.fn(
@@ -2958,7 +3281,7 @@ describe('ChatPanel streaming', () => {
 
     expect(screen.queryByTestId('composer-interrupt')).not.toBeInTheDocument();
     expect(screen.getByTestId('composer-input')).toBeEnabled();
-    expect(screen.getByTestId('chat-context-close-0')).toBeDisabled();
+    expect(screen.getByTestId('chat-context-close-0')).toBeEnabled();
     expect(screen.getByTestId('chat-context-close-1')).toBeEnabled();
     fireEvent.change(screen.getByTestId('composer-input'), {
       target: { value: 'run independently' },

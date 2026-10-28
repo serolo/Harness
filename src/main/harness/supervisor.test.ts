@@ -85,6 +85,7 @@ async function makeHarness(
   mock: Harness,
   getWatchdogTimeouts?: (mode: StartTurnOpts['mode']) => TurnWatchdogTimeouts,
   stopHardDeadlineMs?: number,
+  getWorkspaceOverride?: (workspace: Workspace) => Promise<Workspace | null>,
 ): Promise<Harness2> {
   const workspace = await seedWorkspace(handle);
   const recorder = new TurnRecorder({
@@ -96,7 +97,10 @@ async function makeHarness(
   const notify = { turnDone: vi.fn() };
   const supervisor = new HarnessSupervisor({
     recorder,
-    getWorkspace: async (id) => (id === workspace.id ? workspace : null),
+    getWorkspace: async (id) =>
+      id === workspace.id
+        ? (getWorkspaceOverride?.(workspace) ?? workspace)
+        : null,
     setStatus: async (_id, status) => {
       statusCalls.push(status);
     },
@@ -1069,6 +1073,72 @@ describe('HarnessSupervisor turn lifecycle', () => {
     );
   });
 
+  it('delivers a context force-stop requested while the turn is still being reserved', async () => {
+    db = openDb(join(tmpDir, 'test.db'));
+    let resolveWorkspace!: (workspace: Workspace) => void;
+    const workspaceReady = new Promise<Workspace>((resolve) => {
+      resolveWorkspace = resolve;
+    });
+    let activeSink: StreamSink<AgentEvent> | undefined;
+    const forceInterrupt = vi.fn(async () => {
+      activeSink?.push({ kind: 'turn_end' });
+      activeSink?.end();
+    });
+    const adapter: Harness = {
+      id: 'claude_code',
+      capabilities: () => ({
+        supportsResume: true,
+        supportsMcp: true,
+        supportsPlanMode: true,
+        rawTerminalFallback: false,
+      }),
+      detect: async () => ({ installed: true, authenticated: true }),
+      startTurn: async (_opts, sink) => {
+        activeSink = sink;
+        return {
+          sessionId: 'reserved-session',
+          interrupt: vi.fn(async () => undefined),
+          forceInterrupt,
+        };
+      },
+    };
+    const h = await makeHarness(
+      db,
+      adapter,
+      undefined,
+      undefined,
+      () => workspaceReady,
+    );
+    const context = await new ChatContextsRepo(db).create({
+      workspaceId: h.workspace.id,
+      label: 'Closing context',
+    });
+    const contextId = context.id;
+    const collected = collectSink();
+    const startPromise = h.supervisor.startContextTurn(
+      h.workspace.id,
+      contextId,
+      baseOpts,
+      collected.sink,
+    );
+
+    await waitUntil(() =>
+      h.supervisor.isContextActive(h.workspace.id, contextId),
+    );
+    await h.supervisor.forceInterruptContext(h.workspace.id, contextId);
+    expect(forceInterrupt).not.toHaveBeenCalled();
+
+    resolveWorkspace(h.workspace);
+    await startPromise;
+    await collected.done;
+    await waitForFinalized(h.recorder, h.workspace.id);
+
+    expect(forceInterrupt).toHaveBeenCalledOnce();
+    expect((await h.recorder.history(h.workspace.id))[0]?.status).toBe(
+      'interrupted',
+    );
+  });
+
   it('delivers one provider interrupt across repeated interrupt and quit requests', async () => {
     db = openDb(join(tmpDir, 'test.db'));
     const interrupt = vi.fn(async () => undefined);
@@ -1134,5 +1204,41 @@ describe('HarnessSupervisor turn lifecycle', () => {
     await waitForFinalized(h.recorder, h.workspace.id);
 
     expect(seen[1]).toBe('mock-session-1');
+  });
+
+  it('persists a session id that becomes available after the handle resolves', async () => {
+    db = openDb(join(tmpDir, 'test.db'));
+    let providerSink: StreamSink<AgentEvent> | undefined;
+    const handle: TurnHandle = {
+      sessionId: '',
+      interrupt: async () => undefined,
+    };
+    const adapter: Harness = {
+      id: 'claude_code',
+      capabilities: () => ({
+        supportsResume: true,
+        supportsMcp: true,
+        supportsPlanMode: true,
+        rawTerminalFallback: false,
+      }),
+      detect: async () => ({ installed: true, authenticated: true }),
+      startTurn: async (_opts, sink) => {
+        providerSink = sink;
+        return handle;
+      },
+    };
+    const h = await makeHarness(db, adapter);
+    const collected = collectSink();
+
+    await h.supervisor.startTurn(h.workspace.id, baseOpts, collected.sink);
+    handle.sessionId = 'late-provider-session';
+    providerSink?.push({ kind: 'turn_end' });
+    providerSink?.end();
+    await collected.done;
+    await waitForFinalized(h.recorder, h.workspace.id);
+
+    expect((await h.recorder.history(h.workspace.id))[0].sessionId).toBe(
+      'late-provider-session',
+    );
   });
 });

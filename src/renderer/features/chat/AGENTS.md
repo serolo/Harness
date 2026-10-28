@@ -1,0 +1,19 @@
+# Chat session continuity
+
+- Resume a manual chat from its latest persisted provider `sessionId`.
+- If historical turns exist but the latest turn has no provider session id, the next
+  request must use `prepareSessionRecoveryPrompt`: replay only user/assistant text,
+  preserve role boundaries, keep the recovery transcript bounded, and leave the visible
+  user message unchanged. Never replay tool payloads, attachments, or file contents.
+- Render `question_request` options as full-width, keyboard-accessible selectable rows.
+  Show one question at a time with explicit Back/Next navigation, preserving answers
+  between steps and exposing Submit only on the final answered step. When a provider
+  falls back to inline numbered prose, recover `(a)`/`(b)` choices into the same
+  `QuestionCard`; require at least two choices so ordinary numbered plans remain ordinary
+  transcript text.
+- When a prose response ends in `Would you prefer:` plus lettered choices, treat that final
+  prompt as authoritative over numbered analysis earlier in the message. Keep the analysis
+  visible, but remove the duplicated trailing prompt and choices once they are in the card.
+- Chat-session close is always available. Confirm that the session's work will be lost; once
+  confirmed, stop any active model interaction for that tab and close it without an active-turn
+  conflict. Cancelling the confirmation leaves both the tab and its turn untouched.

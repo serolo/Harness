@@ -151,6 +151,19 @@ const FILE_EDIT_OPS: Readonly<Record<string, 'create' | 'modify'>> = {
 };
 
 /**
+ * Read the provider session id from any stream record. Claude's durable transcript
+ * uses `sessionId` while stream-json historically used `session_id`; accepting both
+ * keeps session continuity independent of which record carries the metadata.
+ */
+export function extractSessionId(obj: unknown): string | undefined {
+  if (!isRecord(obj)) return undefined;
+  const sessionId = asString(obj.session_id) ?? asString(obj.sessionId);
+  return sessionId !== undefined && sessionId.trim() !== ''
+    ? sessionId
+    : undefined;
+}
+
+/**
  * Map a single parsed stream-JSON object to zero-or-more `AgentEvent`s (wrapped
  * as `NormalizeResult`s, plus the session-capture result). Pure and total:
  * unrecognized or malformed input yields `[]`, never a throw.
@@ -182,7 +195,7 @@ function normalizeSystem(obj: Record<string, unknown>): NormalizeResult[] {
   if (asString(obj.subtype) !== 'init') {
     return [];
   }
-  const sessionId = asString(obj.session_id);
+  const sessionId = extractSessionId(obj);
   const model = asString(obj.model);
   return [
     ...(sessionId ? [{ type: 'session' as const, sessionId }] : []),

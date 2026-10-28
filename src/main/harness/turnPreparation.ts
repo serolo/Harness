@@ -16,6 +16,10 @@ import {
   prepareMcpTurnKnowledge,
   usesKnowledgeMcp,
 } from '../knowledge/retrieval';
+import {
+  STRUCTURED_QUESTION_INSTRUCTION,
+  structuredQuestionMcp,
+} from './questions';
 
 export type TurnOrigin =
   'manual' | 'scheduled' | 'meta-coordinator' | 'meta-child';
@@ -113,6 +117,10 @@ export class TurnPreparationService {
             settings.knowledge.search.max_context_tokens,
           )
         : undefined;
+    const questionServer =
+      origin === 'manual' && harness === 'codex'
+        ? structuredQuestionMcp()
+        : undefined;
 
     if (mcpKnowledge !== undefined) {
       knowledgeStatus = {
@@ -150,10 +158,11 @@ export class TurnPreparationService {
         mode,
         permissionPolicy:
           rawOpts.permissionPolicy ?? settings.agent.permissionPolicy,
-        mcpConfig:
-          mcpKnowledge === undefined
-            ? baseMcp
-            : [...baseMcp, mcpKnowledge.server],
+        mcpConfig: [
+          ...baseMcp,
+          ...(mcpKnowledge === undefined ? [] : [mcpKnowledge.server]),
+          ...(questionServer === undefined ? [] : [questionServer]),
+        ],
         knowledgeSources: selection.sources,
         ...(selection.retrieval === undefined
           ? {}
@@ -164,6 +173,7 @@ export class TurnPreparationService {
         knowledgeStatus,
         prompt: [
           rawOpts.prompt,
+          questionServer === undefined ? '' : STRUCTURED_QUESTION_INSTRUCTION,
           mcpKnowledge?.instruction ?? '',
           selection.context,
           reconcile ? KNOWLEDGE_RECONCILIATION_INSTRUCTION : '',

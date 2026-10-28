@@ -58,6 +58,7 @@ import { createJsonLineSplitter } from './parser';
 import type { RawPtyHandle, RawPtySpawner } from './raw-terminal';
 import {
   asRecord,
+  isInteractionToolName,
   normalizeInteractionTool,
   stringField,
 } from './interactions';
@@ -671,6 +672,24 @@ function normalizeCurrentItem(
         },
       },
     ];
+  }
+
+  if (type === 'mcp_tool_call') {
+    const tool = stringField(item, 'tool') ?? stringField(item, 'name');
+    const requestId = stringField(item, 'id');
+    if (!completed && tool) {
+      const interaction = normalizeInteractionTool(
+        tool,
+        item.arguments ?? item.input,
+        requestId,
+      );
+      if (interaction) return [{ type: 'event', event: interaction }];
+    }
+    // The completed question call only acknowledges UI delivery. Emitting it as a
+    // normal tool result would create a second, internal-looking transcript card.
+    if (completed && tool && isInteractionToolName(tool)) {
+      return [];
+    }
   }
 
   if (type === 'file_change' && completed) {

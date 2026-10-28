@@ -15,6 +15,7 @@ import { FilePathMenu } from './FilePathMenu';
 import { Markdown } from './markdown';
 import { WorkspaceCreationTerminal } from './WorkspaceCreationTerminal';
 import { WorkspaceArchiveTerminal } from './WorkspaceArchiveTerminal';
+import { prepareSessionRecoveryPrompt } from './sessionRecovery';
 import { useChatStore, type RenderedTurn } from '@renderer/stores/chat';
 import { useWorkspacesStore } from '@renderer/stores/workspaces';
 
@@ -788,10 +789,29 @@ export function ChatPanel({
 
   const closeChatContext = async (id: string): Promise<void> => {
     const closingContext = chatContexts.find((context) => context.id === id);
-    if (!closingContext || isContextBusy(closingContext)) return;
+    if (!closingContext) return;
+    const confirmed = window.confirm(
+      `Close "${closingContext.label}"? All work in this session will be lost.${
+        isContextBusy(closingContext)
+          ? ' The running agent and any model interaction will be stopped.'
+          : ''
+      }`,
+    );
+    if (!confirmed) return;
     // Task tabs have no `chat_contexts` row — they are reconstructed from `task:list` —
-    // so closing one is purely local.
-    if (!id.startsWith('task:')) {
+    // so closing one is local after its workspace-owned model turn is stopped. Durable
+    // chat contexts are stopped authoritatively by the main-side close handler, avoiding
+    // a renderer race between separate stop and close commands.
+    if (id.startsWith('task:')) {
+      if (isContextBusy(closingContext)) {
+        try {
+          await forceInterrupt(id);
+        } catch {
+          // Closing the UI must not be gated on process teardown. The stop is best-effort;
+          // a transport failure is surfaced by the turn stream rather than trapping the tab.
+        }
+      }
+    } else {
       try {
         await invoke('chat:contexts:close', { contextId: id });
       } catch {
@@ -869,8 +889,15 @@ export function ChatPanel({
       : activeContext.id.startsWith('task:')
         ? turns.filter((turn) => activeTurnIds.has(turn.turnId))
         : turns.filter((turn) => turn.contextId === activeContext.id);
+  // `initialSessionId` seeds a newly forked tab only. Once that tab has turns, the
+  // latest turn is authoritative; falling back to the seed after a missing id would
+  // resume stale provider state and skip the transcript-recovery path below.
   const contextSessionId =
-    contextTurns.at(-1)?.sessionId ?? activeContext?.initialSessionId;
+    contextTurns.length === 0
+      ? activeContext?.initialSessionId
+      : contextTurns.at(-1)?.sessionId;
+  const promptForActiveContext = (prompt: string) =>
+    prepareSessionRecoveryPrompt(prompt, contextTurns, contextSessionId);
   // The `contextId` a new turn should be filed under. A `task:` tab is synthetic — it has
   // no `chat_contexts` row (scheduler-fired turns are always `context_id = NULL`) — so
   // never send its id to `turn:start`, which validates the id and would reject the turn.
@@ -971,10 +998,9 @@ export function ChatPanel({
               </button>
               <button
                 type="button"
-                className="ml-1 rounded-1 p-1 text-fg-3 opacity-0 transition-opacity hover:bg-bg-3 hover:text-fg-1 focus:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed"
+                className="ml-1 rounded-1 p-1 text-fg-3 opacity-0 transition-opacity hover:bg-bg-3 hover:text-fg-1 focus:opacity-100 group-hover:opacity-100"
                 aria-label={`Close ${context.label}`}
                 data-testid={`chat-context-close-${index}`}
-                disabled={isContextBusy(context)}
                 onClick={() => void closeChatContext(context.id)}
               >
                 <X className="h-3 w-3" aria-hidden />
@@ -1093,20 +1119,27 @@ export function ChatPanel({
             onOpenFile={openFile}
             isBusy={isActiveContextBusy}
             onAnswerQuestion={(answer) =>
-              sendTurn(
-                answer,
-                [],
-                contextTurns.at(-1)?.mode ?? 'default',
-                contextTurns.at(-1)?.harness,
-                contextSessionId,
-                contextTurns.at(-1)?.model,
-                undefined,
-                activeContextId,
-              )
+              (() => {
+                const prepared = promptForActiveContext(answer);
+                return sendTurn(
+                  prepared.prompt,
+                  [],
+                  contextTurns.at(-1)?.mode ?? 'default',
+                  contextTurns.at(-1)?.harness,
+                  contextSessionId,
+                  contextTurns.at(-1)?.model,
+                  undefined,
+                  activeContextId,
+                  prepared.recovered ? answer : undefined,
+                );
+              })()
             }
-            onApprovePlan={() =>
-              sendTurn(
-                'The plan is approved. Start implementing it now.',
+            onApprovePlan={() => {
+              const approval =
+                'The plan is approved. Start implementing it now.';
+              const prepared = promptForActiveContext(approval);
+              return sendTurn(
+                prepared.prompt,
                 [],
                 'default',
                 undefined,
@@ -1114,8 +1147,9 @@ export function ChatPanel({
                 undefined,
                 undefined,
                 activeContextId,
-              )
-            }
+                prepared.recovered ? approval : undefined,
+              );
+            }}
             onHandoffPlan={(plan) => void handoffPlan(plan)}
           />
           <WorkspaceCreationTerminal workspaceId={workspaceId} />
@@ -1136,8 +1170,9 @@ export function ChatPanel({
               displayPrompt,
             ) => {
               nameContextFromFirstMessage(displayPrompt ?? prompt);
+              const prepared = promptForActiveContext(prompt);
               return sendTurn(
-                prompt,
+                prepared.prompt,
                 attachments,
                 mode,
                 harness,
@@ -1145,7 +1180,7 @@ export function ChatPanel({
                 model,
                 effort,
                 activeContextId,
-                displayPrompt,
+                prepared.recovered ? (displayPrompt ?? prompt) : displayPrompt,
               );
             }}
             onInterrupt={() => interrupt(activeContext?.id)}

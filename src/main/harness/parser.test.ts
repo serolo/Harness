@@ -15,6 +15,7 @@ import { describe, it, expect } from 'vitest';
 import type { AgentEvent } from '@shared/harness';
 import {
   createJsonLineSplitter,
+  extractSessionId,
   normalize,
   type NormalizeResult,
 } from './parser';
@@ -112,6 +113,25 @@ describe('createJsonLineSplitter', () => {
 });
 
 describe('normalize — normalization table', () => {
+  it('extracts snake_case and camelCase session ids from any stream record', () => {
+    expect(
+      extractSessionId({
+        type: 'assistant',
+        session_id: 'session-from-assistant',
+      }),
+    ).toBe('session-from-assistant');
+    expect(
+      extractSessionId({
+        type: 'result',
+        sessionId: 'session-from-result',
+      }),
+    ).toBe('session-from-result');
+    expect(extractSessionId({ type: 'assistant', session_id: '' })).toBe(
+      undefined,
+    );
+    expect(extractSessionId(null)).toBeUndefined();
+  });
+
   it('captures the session id from the system/init event (text fixture)', () => {
     const { events, sessionIds } = run(readFixture('text.jsonl'));
     expect(sessionIds).toEqual(['sess-text-001']);

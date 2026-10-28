@@ -684,6 +684,71 @@ describe('WorkspaceManager.archive', () => {
     expect(stopSpy).toHaveBeenCalledWith(ws.id);
   });
 
+  it('previews and archives leftover files from an externally removed worktree', async () => {
+    const manager = buildManager('echo ok');
+    const ws = await manager.create({ projectId });
+    const worktreePath = ws.worktreePath!;
+    const git = new GitService();
+    await git.removeWorktree(sourceRepoPath, worktreePath, true);
+    mkdirSync(worktreePath, { recursive: true });
+    writeFileSync(join(worktreePath, 'leftover.log'), 'generated output');
+
+    await expect(manager.archivePreview(ws.id)).resolves.toEqual({
+      hasUncommittedChanges: true,
+      changedFileCount: 1,
+      willDeleteWorktree: true,
+    });
+
+    await manager.archive(ws.id);
+
+    expect(existsSync(worktreePath)).toBe(false);
+    expect(await manager.get(ws.id)).toMatchObject({
+      status: 'archived',
+      worktreePath: null,
+    });
+  });
+
+  it('repairs a registered worktree whose git pointer file is missing', async () => {
+    const manager = buildManager('echo ok');
+    const ws = await manager.create({ projectId });
+    const worktreePath = ws.worktreePath!;
+    rmSync(join(worktreePath, '.git'), { force: true });
+
+    await expect(manager.archivePreview(ws.id)).resolves.toEqual({
+      hasUncommittedChanges: false,
+      changedFileCount: 0,
+      willDeleteWorktree: true,
+    });
+    expect(existsSync(join(worktreePath, '.git'))).toBe(true);
+    rmSync(join(worktreePath, '.git'), { force: true });
+
+    await manager.archive(ws.id);
+
+    expect(existsSync(worktreePath)).toBe(false);
+  });
+
+  it('refuses to delete an unregistered checkout outside managed storage', async () => {
+    const manager = buildManager('echo ok');
+    const ws = await manager.create({ projectId });
+    const git = new GitService();
+    await git.removeWorktree(sourceRepoPath, ws.worktreePath!, true);
+    const outsidePath = join(tmpRoot, 'outside-checkout');
+    mkdirSync(outsidePath);
+    writeFileSync(join(outsidePath, 'keep.txt'), 'keep me');
+    await workspacesRepo.update(ws.id, { worktreePath: outsidePath });
+
+    await expect(manager.archivePreview(ws.id)).rejects.toMatchObject({
+      code: 'conflict',
+      details: { worktreePath: outsidePath },
+    });
+    await expect(manager.archive(ws.id)).rejects.toMatchObject({
+      code: 'conflict',
+      details: { worktreePath: outsidePath },
+    });
+
+    expect(existsSync(join(outsidePath, 'keep.txt'))).toBe(true);
+  });
+
   it('preserves and reuses a managed worktree when deletion is disabled', async () => {
     const manager = buildManager('echo ok', false);
     const ws = await manager.create({ projectId });

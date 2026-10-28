@@ -15,8 +15,15 @@
 //   - Broadcast events are emitted ONLY AFTER the corresponding DB write commits.
 //   - Exactly one code path (`setStatus`) emits `workspace:status`.
 
-import { join, resolve } from 'node:path';
-import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import {
+  existsSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  type Dir,
+} from 'node:fs';
+import { opendir, rm } from 'node:fs/promises';
 
 import { AppError } from '@shared/errors';
 import type { CreateWorkspaceReq, Project, Workspace } from '@shared/models';
@@ -30,7 +37,7 @@ import type {
 
 import { legacyWorktreePath, worktreesDir } from '../paths';
 import { buildEnv } from '../process/env';
-import type { GitService } from '../git';
+import type { GitService, GitStatus } from '../git';
 import type { ProjectsRepo } from '../db/repos/projects';
 import type { WorkspacesRepo } from '../db/repos/workspaces';
 import type { SettingsService } from '../settings';
@@ -81,6 +88,56 @@ function worktreeDestinationIsOccupied(path: string): boolean {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
   }
+}
+
+async function countDirectoryFiles(root: string): Promise<number> {
+  const pending = [root];
+  let count = 0;
+  while (pending.length > 0) {
+    const directory = pending.pop()!;
+    let entries: Dir;
+    try {
+      entries = await opendir(directory);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
+    for await (const entry of entries) {
+      if (entry.isDirectory()) {
+        pending.push(join(directory, entry.name));
+      } else {
+        count += 1;
+      }
+    }
+  }
+  return count;
+}
+
+function isAppManagedWorktreePath(
+  project: { id: string; directoryName: string },
+  worktreePath: string,
+): boolean {
+  const parent = dirname(worktreePath);
+  const currentRoot = worktreesDir(project.directoryName);
+  const legacyRoot = dirname(
+    legacyWorktreePath(project.id, '__managed-worktree__'),
+  );
+  return (
+    sameFilesystemPath(parent, currentRoot) ||
+    sameFilesystemPath(parent, legacyRoot)
+  );
+}
+
+function assertAppManagedWorktreePath(
+  project: { id: string; directoryName: string },
+  worktreePath: string,
+): void {
+  if (isAppManagedWorktreePath(project, worktreePath)) return;
+  throw new AppError(
+    'conflict',
+    'refusing to remove an unregistered checkout outside the managed worktree directory',
+    { worktreePath },
+  );
 }
 
 function branchSlug(name: string): string {
@@ -173,6 +230,16 @@ export interface WorkspaceManagerDeps {
  */
 export class WorkspaceManager {
   constructor(private readonly deps: WorkspaceManagerDeps) {}
+
+  private async isRegisteredWorktree(
+    repoPath: string,
+    worktreePath: string,
+  ): Promise<boolean> {
+    const registered = await this.deps.git.worktreeList(repoPath);
+    return registered.some((entry) =>
+      sameFilesystemPath(entry.path, worktreePath),
+    );
+  }
 
   /**
    * Create a workspace (spec §5.1, reconciled): resolve the project → best-effort
@@ -713,7 +780,38 @@ export class WorkspaceManager {
       };
     }
 
-    const status = await this.deps.git.status(ws.worktreePath);
+    if (
+      project !== null &&
+      (ws.location ?? 'worktree') === 'worktree' &&
+      !(await this.isRegisteredWorktree(project.repoPath, ws.worktreePath))
+    ) {
+      if (willDeleteWorktree) {
+        assertAppManagedWorktreePath(project, ws.worktreePath);
+      }
+      const changedFileCount = await countDirectoryFiles(ws.worktreePath);
+      return {
+        hasUncommittedChanges: changedFileCount > 0,
+        changedFileCount,
+        willDeleteWorktree,
+      };
+    }
+
+    let status: GitStatus;
+    try {
+      status = await this.deps.git.status(ws.worktreePath);
+    } catch (error) {
+      if (project === null || (ws.location ?? 'worktree') !== 'worktree') {
+        throw error;
+      }
+      // A registered linked worktree can lose only its small `.git` pointer file
+      // while its checkout remains. Git reconstructs that pointer safely, but some
+      // versions still exit non-zero after doing so; the following status call is
+      // the authoritative repair check.
+      await this.deps.git
+        .repairWorktrees(project.repoPath, [ws.worktreePath])
+        .catch(() => {});
+      status = await this.deps.git.status(ws.worktreePath);
+    }
     return {
       hasUncommittedChanges: !status.clean,
       changedFileCount: status.files.length,
@@ -796,13 +894,27 @@ export class WorkspaceManager {
         phase: 'worktree',
         message: 'Removing managed worktree…',
       });
-      const project = await this.deps.repos.projects.getById(ws.projectId);
-      if (project !== null) {
+      if (project === null) {
+        throw new AppError('not_found', `project not found: ${ws.projectId}`);
+      }
+      if (await this.isRegisteredWorktree(project.repoPath, ws.worktreePath)) {
+        // Repair a missing linked-worktree `.git` pointer before asking Git to
+        // perform its normal validated removal. Git may report a repair warning
+        // with a non-zero exit after recreating the pointer; removal verifies it.
+        await this.deps.git
+          .repairWorktrees(project.repoPath, [ws.worktreePath])
+          .catch(() => {});
         await this.deps.git.removeWorktree(
           project.repoPath,
           ws.worktreePath,
           true,
         );
+      } else {
+        // Git may already have removed the worktree while ignored/generated files
+        // kept its directory alive. Only clean those leftovers from an exact,
+        // app-owned worktree child; never recurse through an arbitrary DB path.
+        assertAppManagedWorktreePath(project, ws.worktreePath);
+        await rm(ws.worktreePath, { recursive: true, force: true });
       }
     }
 

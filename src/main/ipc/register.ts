@@ -1285,6 +1285,24 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
           },
         };
 
+        // Revalidate immediately before the supervisor's synchronous reservation. A tab
+        // may be confirmed closed while `prepareTurn` awaits project context; without
+        // this second read that stale request could spawn a model behind the closed tab.
+        if (contextId !== undefined) {
+          const currentContext = await new ChatContextsRepo(ctx.db).get(
+            contextId,
+          );
+          if (
+            !currentContext ||
+            currentContext.workspaceId !== arg.workspaceId
+          ) {
+            throw new AppError('not_found', 'chat context not found', {
+              contextId,
+              workspaceId: arg.workspaceId,
+            });
+          }
+        }
+
         const handle =
           contextId === undefined
             ? await ctx.harness.startTurn(
@@ -2126,7 +2144,9 @@ export function registerIpc(ctx: AppContext): void {
     await new ChatContextsRepo(ctx.db).rename(req.contextId, req.label.trim());
   });
 
-  // chat:contexts:close — orphan the tab's turns then delete it (no-op if already gone).
+  // chat:contexts:close — stop an active model turn, then orphan the tab's turns and
+  // delete it (no-op if already gone). Closing is a user-confirmed terminal action and
+  // must never be rejected merely because the context is active.
   handle('chat:contexts:close', async (req) => {
     assertChatContextId(req.contextId);
     const contexts = new ChatContextsRepo(ctx.db);
@@ -2135,7 +2155,7 @@ export function registerIpc(ctx: AppContext): void {
       context &&
       ctx.harness.isContextActive(context.workspaceId, context.id)
     ) {
-      throw new AppError('conflict', 'cannot close an active chat context');
+      await ctx.harness.forceInterruptContext(context.workspaceId, context.id);
     }
     await contexts.close(req.contextId);
   });

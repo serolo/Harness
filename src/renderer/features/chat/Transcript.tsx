@@ -327,10 +327,15 @@ function renderEvent(
         if (visibleText.trim() === '') return null;
         const directQuestion = directQuestionFallback(visibleText);
         if (directQuestion) {
+          const recoveredQuestions = proseQuestionFallback(directQuestion);
           return (
             <QuestionCard
               key={key}
-              questions={[{ question: directQuestion }]}
+              questions={
+                recoveredQuestions ?? [
+                  { question: cleanQuestionText(directQuestion) },
+                ]
+              }
               disabled={questionDisabled}
               onSubmit={onAnswerQuestion}
             />
@@ -338,9 +343,12 @@ function renderEvent(
         }
         const proseQuestions = proseQuestionFallback(visibleText);
         if (proseQuestions) {
+          const leadIn = textBeforeTrailingChoicePrompt(visibleText);
           return (
             <div key={key} className="space-y-3">
-              <TextMessage delta={visibleText} onOpenFile={onOpenFile} />
+              {leadIn ? (
+                <TextMessage delta={leadIn} onOpenFile={onOpenFile} />
+              ) : null}
               <QuestionCard
                 questions={proseQuestions}
                 disabled={questionDisabled}
@@ -532,7 +540,7 @@ function renderEvent(
  */
 function directQuestionFallback(text: string): string | null {
   const match =
-    /(?:AskUserQuestion|request_user_input)\s+(?:isn't|is not)\s+available here,\s*(?:so\s+)?I(?:'ll| will)\s+just ask directly\s*(?:[:—–-]\s*)?([\s\S]+)/i.exec(
+    /(?:(?:AskUserQuestion|request_user_input)\s+(?:isn't|is not)\s+available here,\s*(?:so\s+)?I(?:'ll| will)\s+just ask directly|(?:the\s+)?structured-question tool is disabled this session,\s*so I(?:'ll| will) ask in text)\s*(?:[.:—–-]\s*)?([\s\S]+)/i.exec(
       text,
     );
   return match?.[1]?.trim() || null;
@@ -541,9 +549,131 @@ function directQuestionFallback(text: string): string | null {
 function cleanQuestionText(text: string): string {
   return text
     .replace(/^\s*\d+\.\s*/, '')
-    .replace(/\*\*/g, '')
+    .replace(/\*+/g, '')
+    .replace(/^\s*[-–—]\s*/, '')
+    .replace(/\s*[-–—]\s*$/, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function optionFromProse(
+  raw: string,
+): { label: string; description?: string } | null {
+  const trimmed = raw.trim().replace(/^[-–—]\s*/, '');
+  if (trimmed === '') return null;
+
+  const boldEnd = trimmed.indexOf('**');
+  let rawLabel = '';
+  let rawDescription = '';
+  if (boldEnd > 0) {
+    rawLabel = trimmed.slice(0, boldEnd);
+    rawDescription = trimmed.slice(boldEnd + 2);
+  } else {
+    const divider = /\s+[—–]\s+/.exec(trimmed);
+    if (divider?.index !== undefined) {
+      rawLabel = trimmed.slice(0, divider.index);
+      rawDescription = trimmed.slice(divider.index + divider[0].length);
+    } else {
+      rawLabel = trimmed;
+    }
+  }
+
+  const label = cleanQuestionText(rawLabel);
+  const description = cleanQuestionText(rawDescription);
+  if (label === '') return null;
+  return {
+    label,
+    ...(description ? { description } : {}),
+  };
+}
+
+function trailingChoicePromptIndex(lines: string[]): number {
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    if (/^would you prefer\s*:\s*$/i.test(cleanQuestionText(lines[index]))) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+/** Prefer an explicit final A/B choice over numbered analysis earlier in the message. */
+function trailingLetteredChoice(text: string): AgentQuestion[] | null {
+  const lines = text.split('\n');
+  const questionIndex = trailingChoicePromptIndex(lines);
+  if (questionIndex < 0) return null;
+
+  const options = lines.slice(questionIndex + 1).flatMap((line) => {
+    const match = /^\s*(?:[-*]\s*)?\*{0,2}\(([a-z])\)\*{0,2}\s*(.+)$/i.exec(
+      line,
+    );
+    if (!match) return [];
+    const option = optionFromProse(match[2]);
+    return option ? [option] : [];
+  });
+  if (options.length < 2) return null;
+
+  return [
+    {
+      header: 'Decision',
+      question: 'Which option do you prefer?',
+      multiSelect: false,
+      options,
+    },
+  ];
+}
+
+function textBeforeTrailingChoicePrompt(text: string): string {
+  const lines = text.split('\n');
+  const questionIndex = trailingChoicePromptIndex(lines);
+  return questionIndex < 0
+    ? text
+    : lines.slice(0, questionIndex).join('\n').trim();
+}
+
+/**
+ * Models occasionally serialize a whole questionnaire onto one Markdown line. Split
+ * numbered decisions first, then recover their lettered options. Requiring at least
+ * one decision with two options avoids turning ordinary numbered prose into a form.
+ */
+function inlineNumberedQuestions(text: string): AgentQuestion[] | null {
+  const marker = /(?:^|\s)\*{0,2}(\d{1,2})\.\s+/g;
+  const matches = [...text.matchAll(marker)].slice(0, 12);
+  if (matches.length === 0) return null;
+
+  const questions = matches.map((match, index): AgentQuestion => {
+    const start = (match.index ?? 0) + match[0].length;
+    const end = matches[index + 1]?.index ?? text.length;
+    const body = text.slice(start, end).trim();
+    const optionMarker = /(?:^|\s)-?\s*\*{0,2}\(([a-z])\)\s*/gi;
+    const optionMatches = [...body.matchAll(optionMarker)].slice(0, 8);
+    const preludeEnd = optionMatches[0]?.index ?? body.length;
+    const question = cleanQuestionText(body.slice(0, preludeEnd));
+    const options = optionMatches
+      .map((optionMatch, optionIndex) => {
+        const optionStart = (optionMatch.index ?? 0) + optionMatch[0].length;
+        const optionEnd = optionMatches[optionIndex + 1]?.index ?? body.length;
+        return optionFromProse(body.slice(optionStart, optionEnd));
+      })
+      .filter(
+        (option): option is { label: string; description?: string } =>
+          option !== null,
+      );
+
+    return {
+      id: `prose-question-${match[1]}`,
+      header: `Decision ${match[1]}`,
+      question,
+      ...(options.length >= 2 ? { options } : {}),
+    };
+  });
+
+  if (
+    !questions.some((question) => (question.options?.length ?? 0) >= 2) ||
+    questions.some((question) => question.question === '')
+  ) {
+    return null;
+  }
+  return questions;
 }
 
 /**
@@ -553,6 +683,12 @@ function cleanQuestionText(text: string): string {
  * out of the interaction UI.
  */
 function proseQuestionFallback(text: string): AgentQuestion[] | null {
+  const trailingChoice = trailingLetteredChoice(text);
+  if (trailingChoice) return trailingChoice;
+
+  const inlineQuestions = inlineNumberedQuestions(text);
+  if (inlineQuestions) return inlineQuestions;
+
   const lines = text.split('\n');
   const questionIndex = lines.findIndex(
     (line) =>

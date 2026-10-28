@@ -157,6 +157,8 @@ export class HarnessSupervisor {
   private readonly adapters = new Map<HarnessId, Harness>();
   private readonly registry = new Map<string, LiveTurn>();
   private readonly starting = new Map<string, string>();
+  /** Force-stops received after reservation but before a LiveTurn exists. */
+  private readonly pendingForceInterrupts = new Set<string>();
   private readonly finalizingByWorkspace = new Map<string, number>();
   private readonly startedTurnIds = new Map<string, string>();
   private shuttingDown = false;
@@ -293,11 +295,13 @@ export class HarnessSupervisor {
       workspace = await this.deps.getWorkspace(workspaceId);
     } catch (error) {
       this.starting.delete(registryKey);
+      this.pendingForceInterrupts.delete(registryKey);
       discardKnowledge();
       throw error;
     }
     if (!workspace) {
       this.starting.delete(registryKey);
+      this.pendingForceInterrupts.delete(registryKey);
       discardKnowledge();
       throw new AppError('not_found', 'workspace not found', { workspaceId });
     }
@@ -305,6 +309,7 @@ export class HarnessSupervisor {
     const adapter = this.adapters.get(harnessId);
     if (!adapter) {
       this.starting.delete(registryKey);
+      this.pendingForceInterrupts.delete(registryKey);
       discardKnowledge();
       throw new AppError(
         'harness',
@@ -326,23 +331,26 @@ export class HarnessSupervisor {
       });
     } catch (error) {
       this.starting.delete(registryKey);
+      this.pendingForceInterrupts.delete(registryKey);
       discardKnowledge();
       throw error;
     }
 
+    const forceInterruptRequested =
+      this.pendingForceInterrupts.delete(registryKey);
     const live: LiveTurn = {
       workspaceId,
       contextId,
       turnId,
-      interrupted: false,
-      stopRequested: false,
+      interrupted: forceInterruptRequested,
+      stopRequested: forceInterruptRequested,
       interruptDelivered: false,
       workspaceName: workspace.name,
       writeChain: Promise.resolve(),
       handleReady: Promise.resolve(),
       resolveHandleReady: () => undefined,
       terminalSeen: false,
-      forceInterruptRequested: false,
+      forceInterruptRequested,
       forceInterruptDelivered: false,
     };
     live.handleReady = new Promise<void>((resolve) => {
@@ -480,6 +488,7 @@ export class HarnessSupervisor {
       wrapped.push({ kind: 'turn_end' });
       wrapped.end();
     };
+    if (live.forceInterruptRequested) this.armStopDeadline(live, true);
 
     let handle: TurnHandle;
     try {
@@ -617,8 +626,15 @@ export class HarnessSupervisor {
     workspaceId: string,
     contextId: string,
   ): Promise<void> {
-    const live = this.registry.get(this.registryKey(workspaceId, contextId));
-    if (!live) return;
+    const key = this.registryKey(workspaceId, contextId);
+    const live = this.registry.get(key);
+    if (!live) {
+      // `isContextActive` intentionally includes the synchronous reservation window.
+      // Remember a close/force-stop arriving in that window so the provider is killed
+      // as soon as its handle becomes available instead of spawning behind a closed tab.
+      if (this.starting.has(key)) this.pendingForceInterrupts.add(key);
+      return;
+    }
     await this.stopLive(live, true, true);
   }
 
@@ -672,6 +688,7 @@ export class HarnessSupervisor {
     );
     this.registry.clear();
     this.starting.clear();
+    this.pendingForceInterrupts.clear();
     this.startedTurnIds.clear();
   }
 
@@ -758,6 +775,15 @@ export class HarnessSupervisor {
         : 'completed';
 
     try {
+      // A provider may publish its session metadata after startTurn() resolves (for
+      // example after a slow network handshake). Adapters keep the handle current;
+      // persisting again at the terminal boundary prevents that late id from being lost.
+      if (live.handle?.sessionId) {
+        await this.deps.recorder.setSessionId(
+          live.turnId,
+          live.handle.sessionId,
+        );
+      }
       // Preserve an error message in the transcript (turn_end usage → the turn row).
       if (terminal.kind === 'error' && !live.interrupted) {
         await this.deps.recorder.record(live.turnId, terminal);

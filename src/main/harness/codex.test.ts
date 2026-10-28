@@ -148,6 +148,108 @@ describe('normalizeCodex — normalization table (ASSUMED codex format)', () => 
     ]);
   });
 
+  it('maps the Harness MCP question tool to a structured question request', () => {
+    const item = {
+      id: 'question-call-1',
+      type: 'mcp_tool_call',
+      server: 'harness-questions',
+      tool: 'request_user_input',
+      arguments: {
+        questions: [
+          {
+            id: 'database',
+            header: 'Database',
+            question: 'Which database should I use?',
+            options: [
+              {
+                label: 'PostgreSQL',
+                description: 'Recommended for production',
+              },
+              { label: 'SQLite', description: 'Simpler local setup' },
+            ],
+          },
+        ],
+      },
+    };
+
+    expect(normalizeCodex({ type: 'item.started', item })).toEqual([
+      {
+        type: 'event',
+        event: {
+          kind: 'question_request',
+          requestId: 'question-call-1',
+          questions: [
+            {
+              id: 'database',
+              header: 'Database',
+              question: 'Which database should I use?',
+              multiSelect: undefined,
+              options: [
+                {
+                  label: 'PostgreSQL',
+                  description: 'Recommended for production',
+                },
+                { label: 'SQLite', description: 'Simpler local setup' },
+              ],
+            },
+          ],
+        },
+      },
+    ]);
+    expect(normalizeCodex({ type: 'item.completed', item })).toEqual([]);
+  });
+
+  it('collapses choice-shaped decision prompts into one single-select question', () => {
+    const item = {
+      id: 'question-call-choice-batch',
+      type: 'mcp_tool_call',
+      server: 'harness-questions',
+      tool: 'request_user_input',
+      arguments: {
+        questions: [
+          {
+            header: 'Decision 1',
+            question:
+              'Re-fetch search info when leaving the invite -- one extra network call, but reliable',
+          },
+          {
+            header: 'Decision 2',
+            question:
+              'Use the backend fix -- no extra calls, but touches backend and frontend',
+          },
+        ],
+      },
+    };
+
+    expect(normalizeCodex({ type: 'item.started', item })).toEqual([
+      {
+        type: 'event',
+        event: {
+          kind: 'question_request',
+          requestId: 'question-call-choice-batch',
+          questions: [
+            {
+              header: 'Decision',
+              question: 'Which option do you prefer?',
+              multiSelect: false,
+              options: [
+                {
+                  label: 'Re-fetch search info when leaving the invite',
+                  description: 'one extra network call, but reliable',
+                },
+                {
+                  label: 'Use the backend fix',
+                  description:
+                    'no extra calls, but touches backend and frontend',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ]);
+  });
+
   it('maps app-server questions and approvals to distinct interactions', () => {
     expect(
       normalizeCodex({

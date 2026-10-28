@@ -27,6 +27,7 @@ export default defineConfig({
           index: resolve(__dirname, 'src/main/index.ts'),
           'mcp-stdio': resolve(__dirname, 'src/main/meta-harness/mcp-stdio.ts'),
           'knowledge-mcp': resolve(__dirname, 'src/main/knowledge-mcp.ts'),
+          'question-mcp': resolve(__dirname, 'src/main/question-mcp.ts'),
           'mcp-launcher': resolve(__dirname, 'src/main/mcp-launcher.ts'),
           'pty-command-launcher': resolve(
             __dirname,

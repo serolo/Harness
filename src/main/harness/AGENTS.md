@@ -29,3 +29,16 @@
 - Curated model choices must reach the provider as exact runtime IDs. Codex model selections use the
   native `--model` argv pair on both fresh and resumed `exec` turns. Keep the narrow legacy mapping
   for UI-only model IDs already persisted by older scheduled tasks.
+- Fresh Claude turns preallocate a UUID and pass it with `--session-id`; never wait on provider
+  output to learn the resumable id. Keep the returned handle mutable for provider-reported session
+  metadata and persist it again at finalization so delayed startup cannot split one chat into fresh
+  sessions.
+- A force-stop for a reserved manual context must survive until its provider handle exists. Tab
+  close revalidates context ownership immediately before reservation so a request prepared during
+  close cannot spawn a model behind the closed tab.
+- Codex `exec` does not support its native blocking `request_user_input` request. Manual Codex turns
+  receive Harness's `harness-questions` MCP tool instead; normalize its `mcp_tool_call` arguments to
+  `question_request`, suppress the acknowledgement result, and resume with the answer next turn.
+- A mutually-exclusive choice is one `question_request` question with an `options` array, never one
+  free-response question per option. Narrowly collapse numbered `Decision 1`/`Decision 2` batches
+  from providers so the renderer can present a single selector plus its free-form fallback.

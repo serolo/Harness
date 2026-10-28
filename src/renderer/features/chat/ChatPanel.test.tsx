@@ -31,7 +31,8 @@ import type {
 import type { SlashCommand } from '@shared/slash';
 import type { FileDiff } from '@shared/review';
 import type { ScheduledTask } from '@shared/tasks';
-import type { ChatContextRecord } from '@shared/models';
+import type { ChatContextRecord, Workspace } from '@shared/models';
+import type { PrSummary } from '@shared/github';
 
 interface ApiStub {
   invoke: ReturnType<typeof vi.fn>;
@@ -275,6 +276,149 @@ afterEach(() => {
 });
 
 describe('ChatPanel reconstruction', () => {
+  it('shows live pull request context and opens the PR through narrow IPC', async () => {
+    const api = installApi({});
+    const pullRequest: PrSummary = {
+      number: 42,
+      url: 'https://github.com/acme/repo/pull/42',
+      title: 'Improve workspace context',
+      draft: false,
+      mergeableState: 'clean',
+      state: 'open',
+      author: 'octocat',
+      updatedAt: '2026-10-28T20:00:00Z',
+    };
+
+    render(<ChatPanel workspaceId="ws1" workspacePr={pullRequest} />);
+
+    const banner = await screen.findByTestId('chat-pr-banner');
+    expect(banner).toHaveTextContent('#42');
+    expect(banner).toHaveTextContent('Improve workspace context');
+    expect(banner).toHaveTextContent('@octocat');
+    expect(banner).toHaveTextContent('Open');
+    expect(banner).toHaveTextContent('Mergeable');
+    expect(banner).toHaveClass('border-border-1', 'bg-surface-panel');
+    expect(screen.getByText('Open')).toHaveClass('text-pr-open');
+
+    fireEvent.click(banner);
+    expect(api.invoke).toHaveBeenCalledWith('github:openPrUrl', {
+      url: pullRequest.url,
+    });
+  });
+
+  it('uses the linked Jira workflow color in the chat header', async () => {
+    const api = installApi({});
+    const jiraWorkspace = {
+      id: 'ws1',
+      projectId: 'project-1',
+      name: 'QA workspace',
+      branch: 'agent/qa-workspace',
+      baseBranch: 'main',
+      worktreePath: '/tmp/qa-workspace',
+      status: 'idle',
+      sourceKind: 'none',
+      sourceRef: null,
+      harness: 'claude_code',
+      port: null,
+      createdAt: 1,
+      archivedAt: null,
+      prNumber: null,
+      location: 'worktree',
+      jiraIssue: {
+        site: 'https://example.atlassian.net',
+        key: 'W2BT-18107',
+        title: 'Verify shared trip behavior',
+        status: 'Ready For QA',
+        url: 'https://example.atlassian.net/browse/W2BT-18107',
+        attachedAt: 1,
+        refreshedAt: 1,
+      },
+    } satisfies Workspace;
+    useWorkspacesStore.setState({ workspaces: [jiraWorkspace] });
+
+    render(<ChatPanel workspaceId="ws1" />);
+
+    const banner = await screen.findByTestId('chat-jira-banner');
+    expect(banner).toHaveClass('border-border-1', 'bg-surface-panel');
+    expect(within(banner).getByText('Ready For QA')).toHaveClass(
+      'text-jira-orange',
+    );
+
+    fireEvent.click(banner);
+    expect(api.invoke).toHaveBeenCalledWith('jira:openIssue', {
+      workspaceId: 'ws1',
+    });
+  });
+
+  it.each([
+    ['merged', false, 'Merged', 'text-pr-merged'],
+    ['closed', false, 'Closed', 'text-pr-closed'],
+    ['open', true, 'Draft', 'text-pr-draft'],
+    ['queued', false, 'Queued', 'text-pr-queued'],
+  ])(
+    'uses the %s PR lifecycle color inside the neutral chat header',
+    async (state, draft, statusLabel, statusClass) => {
+      installApi({});
+      render(
+        <ChatPanel
+          workspaceId="ws1"
+          workspacePr={{
+            number: 44,
+            url: 'https://github.com/acme/repo/pull/44',
+            title: 'Lifecycle colors',
+            draft,
+            mergeableState: 'clean',
+            state,
+          }}
+        />,
+      );
+
+      expect(await screen.findByTestId('chat-pr-banner')).toHaveClass(
+        'border-border-1',
+        'bg-surface-panel',
+      );
+      expect(screen.getByText(statusLabel)).toHaveClass(statusClass);
+    },
+  );
+
+  it('surfaces draft and merge-queue status in the PR context banner', async () => {
+    installApi({});
+    const { rerender } = render(
+      <ChatPanel
+        workspaceId="ws1"
+        workspacePr={{
+          number: 43,
+          url: 'https://github.com/acme/repo/pull/43',
+          title: 'Draft changes',
+          draft: true,
+          mergeableState: 'blocked',
+          state: 'open',
+        }}
+      />,
+    );
+    expect(await screen.findByTestId('chat-pr-banner')).toHaveTextContent(
+      'Draft',
+    );
+
+    rerender(
+      <ChatPanel
+        workspaceId="ws1"
+        workspacePr={{
+          number: 43,
+          url: 'https://github.com/acme/repo/pull/43',
+          title: 'Queued changes',
+          draft: false,
+          mergeableState: 'clean',
+          state: 'open',
+          mergeQueueState: 'AWAITING_CHECKS',
+        }}
+      />,
+    );
+    expect(screen.getByTestId('chat-pr-banner')).toHaveTextContent(
+      'Queue: Awaiting Checks',
+    );
+  });
+
   it('shows a GitHub PR refresh error in chat and offers an explicit retry', async () => {
     installApi({});
     const retry = vi.fn();
@@ -528,13 +672,35 @@ describe('ChatPanel reconstruction', () => {
           archivedAt: null,
           prNumber: 42,
           location: 'worktree',
+          jiraIssue: {
+            site: 'https://example.atlassian.net',
+            key: 'W2BT-24758',
+            title: 'Sync supplier calls outside DB transaction',
+            status: 'Ready For QA',
+            url: 'https://example.atlassian.net/browse/W2BT-24758',
+            attachedAt: 1,
+            refreshedAt: 1,
+          },
         },
       ],
       selectedWorkspaceId: 'ws1',
       selectedProjectId: 'project-1',
     });
 
-    render(<ChatPanel workspaceId="ws1" />);
+    render(
+      <ChatPanel
+        workspaceId="ws1"
+        workspacePr={{
+          number: 42,
+          url: 'https://github.com/acme/w2-platform/pull/42',
+          title: 'Move supplier calls outside transaction',
+          draft: false,
+          mergeableState: 'clean',
+          state: 'open',
+          author: 'octocat',
+        }}
+      />,
+    );
 
     expect(screen.getByTestId('transcript')).toHaveClass('pb-8');
     expect(screen.getByTestId('composer')).toHaveClass('pt-4', 'px-6');
@@ -548,7 +714,18 @@ describe('ChatPanel reconstruction', () => {
     expect(context).toHaveTextContent('w2-platform');
     expect(context).toHaveTextContent('Worktreefeatureflag-context');
     expect(context).not.toHaveTextContent('/src/worktrees/featureflag-context');
-    expect(context).toHaveTextContent('PR #42');
+    const pr = within(context).getByTestId('new-chat-pr-context');
+    expect(pr).toHaveTextContent(
+      'Pull request#42OpenMove supplier calls outside transaction · @octocatMergeable',
+    );
+    expect(within(pr).getByText('Open')).toHaveClass('text-pr-open');
+    const jira = within(context).getByTestId('new-chat-jira-context');
+    expect(jira).toHaveTextContent(
+      'Jira issueW2BT-24758Ready For QASync supplier calls outside DB transaction',
+    );
+    expect(within(jira).getByText('Ready For QA')).toHaveClass(
+      'text-jira-orange',
+    );
   });
 
   it('shows workspace creation progress in a chat terminal', async () => {

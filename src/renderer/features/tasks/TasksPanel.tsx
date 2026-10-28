@@ -25,6 +25,7 @@ import { KnowledgeFolderBrowser } from '../knowledge/KnowledgeFolderBrowser';
 import { Markdown } from '../chat/markdown';
 import { AgentsPanel } from '../agents/AgentsPanel';
 import { SkillsPanel } from '../skills/SkillsPanel';
+import { JiraPanel } from '../jira/JiraPanel';
 
 export interface TasksPanelProps {
   workspaceId: string | null;
@@ -52,7 +53,7 @@ export function TasksPanel({
     string
   > | null>(null);
   const [activeTab, setActiveTab] = useState<
-    'tasks' | 'agents' | 'skills' | 'knowledge'
+    'tasks' | 'agents' | 'skills' | 'knowledge' | 'jira'
   >('tasks');
   const [expandedKnowledgeFolders, setExpandedKnowledgeFolders] = useState<
     Set<string>
@@ -195,6 +196,13 @@ export function TasksPanel({
           Skills
         </PanelTab>
         <PanelTab
+          active={activeTab === 'jira'}
+          testId="workspace-tab-jira"
+          onClick={() => setActiveTab('jira')}
+        >
+          Jira
+        </PanelTab>
+        <PanelTab
           active={activeTab === 'knowledge'}
           testId="workspace-tab-knowledge"
           onClick={() => setActiveTab('knowledge')}
@@ -207,6 +215,8 @@ export function TasksPanel({
         <AgentsPanel projectId={projectId} workspaceId={workspaceId} />
       ) : activeTab === 'skills' ? (
         <SkillsPanel workspaceId={workspaceId} />
+      ) : activeTab === 'jira' ? (
+        <JiraPanel workspaceId={workspaceId} projectId={projectId} />
       ) : activeTab === 'knowledge' ? (
         <WorkspaceKnowledgeStatus
           projectId={projectId}

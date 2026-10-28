@@ -11,6 +11,9 @@
 - Every project-backed turn producer must call `TurnPreparationService.prepareTurn`; do not duplicate
   project settings or knowledge injection in IPC, scheduler, or meta-harness code. The supervisor
   owns an accepted knowledge trace, while a producer must call `discard` if start-up fails first.
+- Linked Jira metadata is optional turn enrichment: refresh caches older than 60 seconds,
+  fall back without blocking, and inject only key/title/status/URL under an explicit untrusted-
+  metadata marker. Never inject descriptions, comments, account details, or CLI output.
 - `HarnessSupervisor` closes accepted knowledge traces exactly once on every terminal, stream-end,
   stream-error, or start-failure path. It persists detailed sanitized retrieval events followed by
   one turn-level outcome; an MCP configuration being prepared is never evidence that it was used.

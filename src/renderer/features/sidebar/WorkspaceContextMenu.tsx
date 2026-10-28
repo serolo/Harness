@@ -11,6 +11,7 @@ import {
   Pencil,
   Pin,
   PinOff,
+  Ticket,
 } from 'lucide-react';
 import type { Workspace, WorkspaceStatus } from '@shared/models';
 
@@ -28,6 +29,7 @@ export interface WorkspaceContextMenuProps {
   onSetStatus: (status: WorkspaceStatus) => void;
   onRename: () => void;
   onCopyLink: () => void;
+  onJira: () => void;
   onArchive: () => void;
 }
 
@@ -59,6 +61,7 @@ export function WorkspaceContextMenu({
   onSetStatus,
   onRename,
   onCopyLink,
+  onJira,
   onArchive,
 }: WorkspaceContextMenuProps): React.JSX.Element {
   const menuRef = useRef<HTMLDivElement>(null);
@@ -121,6 +124,19 @@ export function WorkspaceContextMenu({
       className="fixed z-50 w-72 rounded-4 border border-border-2 bg-surface-overlay p-1.5 shadow-4"
       style={{ left: position.x, top: position.y }}
     >
+      <button
+        type="button"
+        role="menuitem"
+        className={MENU_ITEM}
+        data-testid="workspace-menu-jira"
+        onClick={() => run(onJira)}
+      >
+        <Ticket className="h-5 w-5 text-fg-2" aria-hidden="true" />
+        <span>
+          {workspace.jiraIssue ? 'Change Jira issue' : 'Attach Jira issue'}
+        </span>
+      </button>
+
       <button
         type="button"
         role="menuitem"

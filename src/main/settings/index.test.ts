@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { SettingsService } from './index';
+import { DEFAULT_JIRA_STATUS_COLORS } from '@shared/settings';
 
 let tmpDir: string;
 
@@ -76,6 +77,10 @@ describe('SettingsService — defaults (0 file layers)', () => {
     expect(s.appearance).toEqual({
       theme: 'dark',
     });
+    expect(s.jira).toEqual({
+      projectKeys: [],
+      statusColors: DEFAULT_JIRA_STATUS_COLORS,
+    });
   });
 
   it('accepts a supported completion sound and rejects unknown sound names', () => {
@@ -109,6 +114,60 @@ describe('SettingsService — defaults (0 file layers)', () => {
     writeFileSync(
       userFile(),
       ['[appearance]', 'theme = "sepia"'].join('\n'),
+      'utf8',
+    );
+    expect(() => svc.load({ userPath: userFile() })).toThrow();
+  });
+
+  it('accepts bounded uppercase Jira project keys and rejects unsafe values', () => {
+    writeFileSync(
+      userFile(),
+      ['[jira]', 'projectKeys = ["TEAM", "DEV2"]'].join('\n'),
+      'utf8',
+    );
+    const svc = new SettingsService();
+    svc.load({ userPath: userFile() });
+    expect(svc.get().jira.projectKeys).toEqual(['TEAM', 'DEV2']);
+
+    writeFileSync(
+      userFile(),
+      ['[jira]', 'projectKeys = ["TEAM) OR resolution IS EMPTY"]'].join('\n'),
+      'utf8',
+    );
+    expect(() => svc.load({ userPath: userFile() })).toThrow();
+  });
+
+  it('accepts bounded Jira status colors and rejects unknown or duplicate rules', () => {
+    writeFileSync(
+      userFile(),
+      [
+        '[jira]',
+        'statusColors = [{ status = "Ready For QA", color = "orange" }, { status = "On QA", color = "teal" }]',
+      ].join('\n'),
+      'utf8',
+    );
+    const svc = new SettingsService();
+    svc.load({ userPath: userFile() });
+    expect(svc.get().jira.statusColors).toEqual([
+      { status: 'Ready For QA', color: 'orange' },
+      { status: 'On QA', color: 'teal' },
+    ]);
+
+    writeFileSync(
+      userFile(),
+      ['[jira]', 'statusColors = [{ status = "On QA", color = "neon" }]'].join(
+        '\n',
+      ),
+      'utf8',
+    );
+    expect(() => svc.load({ userPath: userFile() })).toThrow();
+
+    writeFileSync(
+      userFile(),
+      [
+        '[jira]',
+        'statusColors = [{ status = "On QA", color = "teal" }, { status = "on qa", color = "blue" }]',
+      ].join('\n'),
       'utf8',
     );
     expect(() => svc.load({ userPath: userFile() })).toThrow();

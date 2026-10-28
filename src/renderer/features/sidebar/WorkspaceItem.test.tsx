@@ -87,6 +87,58 @@ describe('WorkspaceItem context menu', () => {
   });
 
   it.each([
+    ['To Do', 'text-jira-gray'],
+    ['In Progress', 'text-jira-blue'],
+    ['Code Review', 'text-jira-purple'],
+    ['Ready For QA', 'text-jira-orange'],
+    ['On QA', 'text-jira-teal'],
+    ['Needs Attention', 'text-jira-red'],
+    ['Done', 'text-jira-green'],
+  ])(
+    'shows the linked Jira issue icon for status %s',
+    async (status, colorClass) => {
+      renderItem({
+        ...WORKSPACE,
+        jiraIssue: {
+          site: 'https://example.atlassian.net',
+          key: 'W2BT-18107',
+          title: 'Share Trip remains in needs attention',
+          status,
+          url: 'https://example.atlassian.net/browse/W2BT-18107',
+          attachedAt: 1,
+          refreshedAt: 1,
+        },
+      });
+
+      expect(
+        screen.getByLabelText(`Jira issue W2BT-18107 is ${status}`),
+      ).toHaveClass(colorClass);
+    },
+  );
+
+  it('shows Jira key, state, and title in the issue icon tooltip', async () => {
+    renderItem({
+      ...WORKSPACE,
+      jiraIssue: {
+        site: 'https://example.atlassian.net',
+        key: 'W2BT-18107',
+        title: 'Share Trip remains in needs attention',
+        status: 'Code Review',
+        url: 'https://example.atlassian.net/browse/W2BT-18107',
+        attachedAt: 1,
+        refreshedAt: 1,
+      },
+    });
+
+    fireEvent.pointerMove(screen.getByTestId('workspace-jira-icon'), {
+      pointerType: 'mouse',
+    });
+    const tooltip = await screen.findByRole('tooltip');
+    expect(tooltip).toHaveTextContent('W2BT-18107 · Code Review');
+    expect(tooltip).toHaveTextContent('Share Trip remains in needs attention');
+  });
+
+  it.each([
     ['open', false, 'Pull request #42 is open', 'text-pr-open'],
     ['open', true, 'Pull request #42 is draft', 'text-pr-draft'],
     ['closed', false, 'Pull request #42 is closed', 'text-pr-closed'],
@@ -256,7 +308,9 @@ describe('WorkspaceItem context menu', () => {
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
 
     fireEvent.pointerMove(icon, { pointerType: 'mouse' });
-    expect(await screen.findByRole('tooltip')).toHaveTextContent(label);
+    const tooltip = await screen.findByRole('tooltip');
+    expect(tooltip).toHaveTextContent(`#42 · ${label}`);
+    expect(tooltip).toHaveTextContent('Improve workspace list');
   });
 
   it('refreshes a mounted row when the live pull request state changes', async () => {

@@ -126,6 +126,11 @@ describe('onboardingLoginCommand', () => {
       args: ['login'],
       display: 'codex login',
     });
+    expect(onboardingLoginCommand('jira')).toEqual({
+      executable: 'acli',
+      args: ['jira', 'auth', 'login', '--web'],
+      display: 'acli jira auth login --web',
+    });
   });
 
   it('uses fixed provider-specific auth method switches', () => {

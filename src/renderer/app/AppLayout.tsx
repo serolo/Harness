@@ -632,6 +632,7 @@ export function AppLayout(): React.JSX.Element {
           <div className="min-h-0 flex-1">
             <ChatPanel
               workspaceId={selectedWorkspaceId}
+              workspacePr={selectedWorkspacePr.data ?? null}
               workspacePrError={selectedWorkspacePr.error}
               workspacePrRefreshing={selectedWorkspacePr.isFetching}
               onRetryWorkspacePr={() => void selectedWorkspacePr.refetch()}

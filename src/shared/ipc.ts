@@ -20,6 +20,11 @@ import type {
 } from './github';
 import type { LinearAccount, LinearIssue, LinearConnectStatus } from './linear';
 import type {
+  JiraCliStatus,
+  JiraIssueSummary,
+  WorkspaceJiraIssue,
+} from './jira';
+import type {
   AgentEvent,
   AgentMode,
   Attachment,
@@ -469,6 +474,43 @@ export interface Commands {
   };
   /** Settings-gated workflow-state transition (e.g. on PR open/merge). */
   'linear:transition': { req: { issueId: string; stateId: string }; res: void };
+
+  // --- Jira Cloud via official Atlassian CLI (APPEND-ONLY) ---
+  /** Inspect the local `acli` install and active Jira Cloud OAuth session. */
+  'jira:cliStatus': { req: void; res: JiraCliStatus };
+  /** Log out the currently active Jira CLI account. */
+  'jira:logout': { req: void; res: void };
+  /** List recent unresolved work items for a project's configured Jira keys. */
+  'jira:listIssues': { req: { projectId: string }; res: JiraIssueSummary[] };
+  /** Resolve one exact issue key or active-site browse URL. */
+  'jira:getIssue': {
+    req: { issueKeyOrUrl: string };
+    res: JiraIssueSummary;
+  };
+  /** Attach or replace the primary Jira work item on a workspace. */
+  'jira:attach': {
+    req: { workspaceId: string; issueKeyOrUrl: string };
+    res: WorkspaceJiraIssue;
+  };
+  /** Detach the active Jira association while preserving creation provenance. */
+  'jira:detach': { req: { workspaceId: string }; res: void };
+  /** Refresh the cached Jira summary for a workspace. */
+  'jira:refresh': {
+    req: { workspaceId: string };
+    res: WorkspaceJiraIssue;
+  };
+  /** Add an explicit user-authored comment to the persisted Jira work item. */
+  'jira:comment': {
+    req: { workspaceId: string; body: string };
+    res: WorkspaceJiraIssue;
+  };
+  /** Explicitly transition the persisted Jira work item to a named status. */
+  'jira:transition': {
+    req: { workspaceId: string; targetStatus: string };
+    res: WorkspaceJiraIssue;
+  };
+  /** Open the persisted Jira work item in the system browser. */
+  'jira:openIssue': { req: { workspaceId: string }; res: void };
 
   // --- Workspace archive safety (APPEND-ONLY) ---
   /** Inspect dirty state and deletion behavior before confirming an archive. */
@@ -1116,7 +1158,7 @@ export interface OnboardingState {
 }
 
 /** Provider whose allowlisted login command may run in the onboarding terminal. */
-export type OnboardingLoginProvider = 'github' | 'claude' | 'codex';
+export type OnboardingLoginProvider = 'github' | 'claude' | 'codex' | 'jira';
 
 /** Initial dimensions for an interactive provider-login terminal. */
 export interface OnboardingLoginArg {

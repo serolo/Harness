@@ -30,6 +30,8 @@ import type {
 import {
   APPEARANCE_THEMES,
   COMPLETION_SOUNDS,
+  DEFAULT_JIRA_STATUS_COLORS,
+  JIRA_STATUS_COLORS,
   type EffectiveSettings as SharedEffectiveSettings,
 } from '@shared/settings';
 
@@ -217,6 +219,58 @@ const knowledgeSchema = z
   })
   .default({});
 
+const jiraProjectKeySchema = z
+  .string()
+  .regex(
+    /^[A-Z][A-Z0-9]{1,19}$/,
+    'Jira project keys must be 2-20 uppercase letters or numbers and start with a letter',
+  );
+
+const jiraStatusColorSchema = z.object({
+  status: z
+    .string()
+    .trim()
+    .min(1)
+    .max(120)
+    .refine(
+      (status) =>
+        !Array.from(status).some((character) => {
+          const code = character.charCodeAt(0);
+          return code <= 0x1f || code === 0x7f;
+        }),
+      'Jira status names cannot contain control characters',
+    ),
+  color: z.enum(JIRA_STATUS_COLORS),
+});
+
+const jiraStatusColorsSchema = z
+  .array(jiraStatusColorSchema)
+  .max(50)
+  .superRefine((rules, ctx) => {
+    const seen = new Set<string>();
+    rules.forEach((rule, index) => {
+      const normalized = rule.status.toLocaleLowerCase();
+      if (seen.has(normalized)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Duplicate Jira status: ${rule.status}`,
+          path: [index, 'status'],
+        });
+      }
+      seen.add(normalized);
+    });
+  });
+
+/** `[jira]` — bounded repository project-key scope for the native issue picker. */
+const jiraSchema = z
+  .object({
+    projectKeys: z.array(jiraProjectKeySchema).max(20).default([]),
+    statusColors: jiraStatusColorsSchema.default(() =>
+      DEFAULT_JIRA_STATUS_COLORS.map((rule) => ({ ...rule })),
+    ),
+  })
+  .default({});
+
 // --- Top-level EffectiveSettings ---------------------------------------------
 
 /**
@@ -239,6 +293,8 @@ export const EffectiveSettingsSchema = z
     appearance: appearanceSchema,
     /** `[knowledge]` — disabled by default; local OKF v0.1 bundle when enabled. */
     knowledge: knowledgeSchema,
+    /** `[jira]` — Jira Cloud project keys used by the work-item picker. */
+    jira: jiraSchema,
   })
   .default({});
 

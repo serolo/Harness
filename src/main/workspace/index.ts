@@ -28,6 +28,7 @@ import { opendir, rm } from 'node:fs/promises';
 import { AppError } from '@shared/errors';
 import type { CreateWorkspaceReq, Project, Workspace } from '@shared/models';
 import type { EffectiveSettings } from '@shared/settings';
+import type { WorkspaceJiraIssue } from '@shared/jira';
 import type {
   EventChannel,
   EventPayload,
@@ -263,6 +264,8 @@ export class WorkspaceManager {
     onCreated?: (workspace: Workspace) => void,
     /** Main-only reservation hook; runs after commit but before any visible event. */
     onPersistedBeforeEmit?: (workspace: Workspace) => void,
+    /** Main-only Jira snapshot resolved through ACLI before Git work begins. */
+    trustedJiraIssue?: WorkspaceJiraIssue,
   ): Promise<Workspace> {
     const project = await this.deps.repos.projects.getById(req.projectId);
     if (project === null) {
@@ -519,6 +522,7 @@ export class WorkspaceManager {
         prNumber,
         port,
         location,
+        jiraIssue: trustedJiraIssue,
       });
     } catch (error) {
       if (createdManagedWorktree) {

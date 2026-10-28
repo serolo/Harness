@@ -84,6 +84,14 @@ const EFFECTIVE: EffectiveSettings = {
       rerank: true,
     },
   },
+  jira: {
+    projectKeys: [],
+    statusColors: [
+      { status: 'To Do', color: 'gray' },
+      { status: 'Ready For QA', color: 'orange' },
+      { status: 'On QA', color: 'teal' },
+    ],
+  },
 };
 
 const PROVENANCE: SettingsProvenance = {
@@ -182,6 +190,16 @@ function installApi(
       case 'github:connectGhCli':
         return Promise.resolve({ id: 'gh-1', login: 'octo', kind: 'github' });
       case 'github:logoutGhCli':
+        return Promise.resolve(undefined);
+      case 'jira:cliStatus':
+        return Promise.resolve({
+          available: true,
+          authenticated: true,
+          site: 'https://example.atlassian.net',
+          email: 'engineer@example.com',
+          version: 'acli version 1.3.19',
+        });
+      case 'jira:logout':
         return Promise.resolve(undefined);
       case 'agent:revealClaudeApiKey':
         return Promise.resolve({ apiKey: 'sk-ant-revealed-secret-LI0A' });
@@ -657,6 +675,90 @@ describe('SettingsPanel rendering', () => {
 });
 
 describe('SettingsPanel writes', () => {
+  it('shows the active ACLI Jira Cloud account without exposing credentials', async () => {
+    installApi();
+    render(<SettingsPanel />);
+
+    fireEvent.click(await screen.findByTestId('settings-nav-integrations'));
+
+    expect(await screen.findByTestId('jira-auth-panel')).toHaveTextContent(
+      'https://example.atlassian.net',
+    );
+    expect(screen.getByTestId('jira-auth-panel')).toHaveTextContent(
+      'engineer@example.com',
+    );
+    expect(screen.getByTestId('jira-login')).toHaveTextContent('Sign in again');
+  });
+
+  it('validates and saves repository Jira project keys', async () => {
+    const { api } = installApi();
+    render(<SettingsPanel />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Projects' }));
+    fireEvent.click(await screen.findByTestId('repo-settings-tab-jira'));
+    fireEvent.change(screen.getByTestId('jira-project-keys'), {
+      target: { value: 'team, dev2' },
+    });
+    fireEvent.click(screen.getByTestId('jira-project-keys-save'));
+
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('settings:setProject', {
+        projectId: 'project-1',
+        keyPath: 'jira.projectKeys',
+        value: ['TEAM', 'DEV2'],
+      }),
+    );
+  });
+
+  it('adds repository Jira statuses and saves their assigned colors', async () => {
+    const { api } = installApi();
+    render(<SettingsPanel />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Projects' }));
+    fireEvent.click(await screen.findByTestId('repo-settings-tab-jira'));
+    expect(screen.getByTestId('jira-status-color-1')).toHaveValue('orange');
+    expect(screen.getByTestId('jira-status-color-2')).toHaveValue('teal');
+
+    fireEvent.click(screen.getByTestId('jira-status-add'));
+    fireEvent.change(screen.getByTestId('jira-status-name-3'), {
+      target: { value: 'UX Review' },
+    });
+    fireEvent.change(screen.getByTestId('jira-status-color-3'), {
+      target: { value: 'pink' },
+    });
+    fireEvent.click(screen.getByTestId('jira-status-colors-save'));
+
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('settings:setProject', {
+        projectId: 'project-1',
+        keyPath: 'jira.statusColors',
+        value: [
+          { status: 'To Do', color: 'gray' },
+          { status: 'Ready For QA', color: 'orange' },
+          { status: 'On QA', color: 'teal' },
+          { status: 'UX Review', color: 'pink' },
+        ],
+      }),
+    );
+  });
+
+  it('rejects duplicate Jira status names ignoring capitalization', async () => {
+    installApi();
+    render(<SettingsPanel />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Projects' }));
+    fireEvent.click(await screen.findByTestId('repo-settings-tab-jira'));
+    fireEvent.click(screen.getByTestId('jira-status-add'));
+    fireEvent.change(screen.getByTestId('jira-status-name-3'), {
+      target: { value: 'to do' },
+    });
+    fireEvent.click(screen.getByTestId('jira-status-colors-save'));
+
+    expect(screen.getByTestId('jira-status-colors-error')).toHaveTextContent(
+      'Each Jira status name must be unique.',
+    );
+  });
+
   it('separates repository scripts from project knowledge with top tabs', async () => {
     installApi();
     render(<SettingsPanel />);

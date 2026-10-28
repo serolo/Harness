@@ -112,6 +112,44 @@ export interface KnowledgeSettings {
   };
 }
 
+/** `[jira]` — repository-scoped Jira issue-picker configuration. */
+export interface JiraSettings {
+  /** Jira Cloud project keys shown in the recent-work picker. */
+  projectKeys: string[];
+  /** Repository-specific exact Jira status names and their presentation colors. */
+  statusColors: JiraStatusColorRule[];
+}
+
+/** Allowlisted Jira status colors; values are semantic names, never arbitrary CSS. */
+export const JIRA_STATUS_COLORS = [
+  'gray',
+  'blue',
+  'purple',
+  'orange',
+  'teal',
+  'red',
+  'green',
+  'pink',
+] as const;
+
+export type JiraStatusColor = (typeof JIRA_STATUS_COLORS)[number];
+
+export interface JiraStatusColorRule {
+  status: string;
+  color: JiraStatusColor;
+}
+
+/** Editable defaults used until a repository saves its own atomic mapping list. */
+export const DEFAULT_JIRA_STATUS_COLORS: readonly JiraStatusColorRule[] = [
+  { status: 'To Do', color: 'gray' },
+  { status: 'In Progress', color: 'blue' },
+  { status: 'Code Review', color: 'purple' },
+  { status: 'Ready For QA', color: 'orange' },
+  { status: 'On QA', color: 'teal' },
+  { status: 'Needs Attention', color: 'red' },
+  { status: 'Done', color: 'green' },
+];
+
 /**
  * The full merged settings object. The layered merge (`src/main/settings`) fills
  * every section from defaults, so a consumer always receives a fully-populated
@@ -129,6 +167,8 @@ export interface EffectiveSettings {
   appearance: AppearanceSettings;
   /** `[knowledge]` — project wiki, opt-in and local-first. */
   knowledge: KnowledgeSettings;
+  /** `[jira]` — project-key scope for Jira work-item discovery. */
+  jira: JiraSettings;
 }
 
 /**

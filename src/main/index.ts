@@ -67,6 +67,7 @@ import { ChecksService } from './checks';
 import { IntegrationService } from './integrations';
 import { githubCliAuthStatus } from './integrations/github/ghCli';
 import { LinearService } from './integrations/linear';
+import { JiraCliService } from './integrations/jira';
 import { OnboardingService } from './onboarding';
 import { qmdStatus } from './knowledge/qmd';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -399,11 +400,13 @@ async function createAppContext(): Promise<AppContext> {
   });
   const todos = new TodosRepo(db);
   const knowledge = new WikiService(db);
+  const jira = new JiraCliService({ workspaces: workspacesRepo });
   const turnPreparation = new TurnPreparationService({
     getProject: (projectId) => projectsRepo.getById(projectId),
     settingsForProject: settingsForStoredProject,
     knowledge,
     warn: (message) => logger.warn(message),
+    jiraIssueForTurn: (workspace) => jira.issueForTurn(workspace),
   });
 
   // Native turn notifications; clicks route the workspace deep link (log-only nav).
@@ -832,6 +835,7 @@ async function createAppContext(): Promise<AppContext> {
     metaHarness,
     turnPreparation,
     telemetry,
+    jira,
   };
 
   return ctx;

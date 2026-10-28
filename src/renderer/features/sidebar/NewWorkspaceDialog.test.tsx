@@ -17,6 +17,7 @@ import { useComposerStore } from '@renderer/stores/composer';
 import { useWorkspacesStore } from '@renderer/stores/workspaces';
 import { useWorkspaceCreationStore } from '@renderer/stores/workspaceCreation';
 import type { IssueListItem, PrListItem } from '@shared/github';
+import type { JiraIssueSummary } from '@shared/jira';
 
 interface ApiStub {
   invoke: ReturnType<typeof vi.fn>;
@@ -42,6 +43,15 @@ const ISSUES: IssueListItem[] = [
     title: 'Fix the bug',
     url: 'https://github.com/x/y/issues/7',
     state: 'open',
+  },
+];
+const JIRA_ISSUES: JiraIssueSummary[] = [
+  {
+    key: 'TEAM-123',
+    title: 'Fix Workspace Integration',
+    status: 'In Progress',
+    site: 'https://example.atlassian.net',
+    url: 'https://example.atlassian.net/browse/TEAM-123',
   },
 ];
 
@@ -113,6 +123,8 @@ function installApi(opts?: {
         ? Promise.reject(new Error('no GitHub account'))
         : Promise.resolve(ISSUES);
     }
+    if (channel === 'jira:listIssues') return Promise.resolve(JIRA_ISSUES);
+    if (channel === 'jira:getIssue') return Promise.resolve(JIRA_ISSUES[0]);
     return Promise.resolve(undefined);
   });
 
@@ -664,6 +676,74 @@ describe('NewWorkspaceDialog — From issue tab', () => {
     expect(
       useComposerStore.getState().takePendingPrompt('ws-issue'),
     ).toBeUndefined();
+  });
+});
+
+describe('NewWorkspaceDialog — separate Jira association', () => {
+  it('keeps Jira outside Create From and combines it with the selected Git source', async () => {
+    const api = installApi({ createdId: 'ws-jira' });
+    render(<NewWorkspaceDialog projectId={PROJECT_ID} onClose={() => {}} />);
+
+    expect(screen.queryByTestId('source-tab-jira')).toBeNull();
+    const sourceSection = screen.getByTestId('source-section');
+    const jiraSection = screen.getByTestId('jira-section');
+    expect(
+      sourceSection.compareDocumentPosition(jiraSection) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('source-tab-pr'));
+    fireEvent.click((await screen.findAllByTestId('pr-item'))[0]);
+    fireEvent.click(screen.getByTestId('jira-link-toggle'));
+    fireEvent.click(await screen.findByTestId('jira-issue-item'));
+
+    expect(screen.getByTestId('workspace-name-input')).toHaveValue(
+      'TEAM-123-fix-workspace-integration',
+    );
+    expect(screen.getByTestId('worktree-name-input')).toHaveValue(
+      'team-123-fix-workspace-integration',
+    );
+    expect(screen.getByTestId('branch-name-input')).toHaveValue(
+      'team-123-fix-workspace-integration',
+    );
+
+    fireEvent.click(screen.getByTestId('create-workspace-submit'));
+    await waitFor(() => {
+      expect(api.stream).toHaveBeenCalledWith(
+        'workspace:create',
+        expect.objectContaining({
+          sourceKind: 'pr',
+          sourceRef: '3',
+          jiraIssueKeyOrUrl: 'TEAM-123',
+        }),
+        expect.any(Function),
+        expect.any(Object),
+      );
+    });
+  });
+
+  it('supports exact key lookup when no project-key picker result is used', async () => {
+    const api = installApi();
+    render(<NewWorkspaceDialog projectId={PROJECT_ID} onClose={() => {}} />);
+    fireEvent.click(screen.getByTestId('jira-link-toggle'));
+
+    fireEvent.change(await screen.findByTestId('jira-exact-input'), {
+      target: { value: 'TEAM-123' },
+    });
+    fireEvent.click(screen.getByTestId('jira-exact-load'));
+
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('jira:getIssue', {
+        issueKeyOrUrl: 'TEAM-123',
+      }),
+    );
+    expect(screen.getByTestId('selected-jira-issue')).toHaveTextContent(
+      'TEAM-123',
+    );
+    expect(screen.getByTestId('source-tab-branch')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
   });
 });
 

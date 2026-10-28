@@ -17,3 +17,7 @@
 - Chat-session close is always available. Confirm that the session's work will be lost; once
   confirmed, stop any active model interaction for that tab and close it without an active-turn
   conflict. Cancelling the confirmation leaves both the tab and its turn untouched.
+- Linked Jira and pull-request banners keep the neutral panel background. Their lifecycle
+  presentation helpers color the icon and status badges only; keep those elements aligned with
+  the workspace-list indicators. Jira colors come from the repository's exact, case-insensitive
+  status mappings; unknown statuses use the bounded fallback palette.

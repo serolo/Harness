@@ -68,6 +68,12 @@ export interface WorkspacesTable {
   location: WorkspaceLocation; // TEXT NOT NULL — worktree|project, migration 0008
   is_unread: number; // INTEGER NOT NULL — 0/1, migration 0009
   is_pinned: number; // INTEGER NOT NULL — 0/1, migration 0009
+  jira_site: string | null; // TEXT — active Jira Cloud site, migration 0020
+  jira_issue_key: string | null; // TEXT — primary work item key
+  jira_issue_title: string | null; // TEXT — bounded cached summary
+  jira_issue_status: string | null; // TEXT — bounded cached status name
+  jira_attached_at: number | null; // INTEGER — epoch millis
+  jira_refreshed_at: number | null; // INTEGER — epoch millis
 }
 
 /**

@@ -143,6 +143,10 @@ function makeSettings(setupScript: string): EffectiveSettings {
         rerank: true,
       },
     },
+    jira: {
+      projectKeys: [],
+      statusColors: [],
+    },
   };
 }
 
@@ -226,6 +230,36 @@ describe('WorkspaceManager.create', () => {
     expect(ws.status).toBe('idle');
     expect(ws.port).not.toBeNull();
     expect(typeof ws.port).toBe('number');
+  });
+
+  it('persists a Jira association without replacing Git creation provenance', async () => {
+    const manager = buildManager('echo setup-ran');
+    const jiraIssue = {
+      site: 'https://example.atlassian.net',
+      key: 'TEAM-123',
+      title: 'Fix workspace integration',
+      status: 'In Progress',
+      url: 'https://example.atlassian.net/browse/TEAM-123',
+      attachedAt: 100,
+      refreshedAt: 100,
+    };
+    const ws = await manager.create(
+      {
+        projectId,
+        sourceKind: 'github_issue',
+        sourceRef: '7',
+      },
+      undefined,
+      undefined,
+      undefined,
+      jiraIssue,
+    );
+
+    expect(ws).toMatchObject({
+      sourceKind: 'github_issue',
+      sourceRef: '7',
+      jiraIssue,
+    });
   });
 
   it('worktreePath exists on disk', async () => {

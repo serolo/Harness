@@ -9,9 +9,12 @@ import {
   GitFork,
   GitPullRequest,
   MapPin,
+  Ticket,
 } from 'lucide-react';
+import type { PrSummary } from '@shared/github';
 import type { AgentEvent, AgentQuestion, Usage } from '@shared/harness';
 import type { Project, Workspace } from '@shared/models';
+import type { JiraStatusColorRule } from '@shared/settings';
 import type { RenderedTurn } from '@renderer/stores/chat';
 import { TextMessage } from './TextMessage';
 import { ToolCard } from './ToolCard';
@@ -34,6 +37,12 @@ import { invoke } from '@renderer/ipc';
 import { KnowledgeProposalCard } from './KnowledgeProposalCard';
 import { KnowledgeContextCard } from './KnowledgeContextCard';
 import { KnowledgeStatusCard } from './KnowledgeStatusCard';
+import {
+  pullRequestPresentation,
+  pullRequestStatus,
+  pullRequestWorkSignal,
+} from '@renderer/features/github/prPresentation';
+import { jiraStatusPresentation } from '@renderer/features/jira/statusPresentation';
 
 function visibleUserText(text: string): string {
   const marker = text.indexOf('\n\n<project_knowledge>');
@@ -121,14 +130,20 @@ export interface TranscriptProps {
   isBusy?: boolean;
   workspace?: Workspace;
   project?: Project;
+  workspacePr?: PrSummary | null;
+  jiraStatusColors?: readonly JiraStatusColorRule[];
 }
 
 function NewChatWorkspaceContext({
   workspace,
   project,
+  workspacePr,
+  jiraStatusColors,
 }: {
   workspace: Workspace;
   project?: Project;
+  workspacePr?: PrSummary | null;
+  jiraStatusColors?: readonly JiraStatusColorRule[];
 }): React.JSX.Element {
   const [baseBranch, setBaseBranch] = useState(workspace.baseBranch);
 
@@ -147,8 +162,9 @@ function NewChatWorkspaceContext({
     };
   }, [workspace.id, workspace.baseBranch]);
 
-  const source =
-    workspace.prNumber !== null
+  const source = workspacePr
+    ? null
+    : workspace.prNumber !== null
       ? `PR #${workspace.prNumber}`
       : workspace.sourceKind === 'github_issue' && workspace.sourceRef
         ? `Issue #${workspace.sourceRef}`
@@ -160,6 +176,12 @@ function NewChatWorkspaceContext({
   const checkoutName =
     workspace.worktreePath?.split(/[\\/]/).filter(Boolean).at(-1) ??
     'Checkout unavailable';
+  const jiraPresentation = workspace.jiraIssue
+    ? jiraStatusPresentation(workspace.jiraIssue.status, jiraStatusColors)
+    : null;
+  const prPresentation = workspacePr
+    ? pullRequestPresentation(workspacePr)
+    : null;
 
   return (
     <section
@@ -237,6 +259,74 @@ function NewChatWorkspaceContext({
             <div className="min-w-0">
               <dt className="text-xs text-fg-3">Linked source</dt>
               <dd className="truncate text-sm text-fg-2">{source}</dd>
+            </div>
+          </div>
+        ) : null}
+        {workspacePr ? (
+          <div
+            className="flex min-w-0 items-start gap-2"
+            data-testid="new-chat-pr-context"
+          >
+            <GitPullRequest
+              className={`mt-0.5 h-4 w-4 shrink-0 ${prPresentation?.iconClass ?? 'text-fg-3'}`}
+              aria-hidden
+            />
+            <div className="min-w-0">
+              <dt className="text-xs text-fg-3">Pull request</dt>
+              <dd className="mt-0.5 flex min-w-0 items-center gap-2">
+                <span className="shrink-0 text-sm font-semibold text-fg-1">
+                  #{workspacePr.number}
+                </span>
+                <span
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-2xs ${prPresentation?.badgeClass ?? 'bg-bg-4 text-fg-2'}`}
+                >
+                  {pullRequestStatus(workspacePr)}
+                </span>
+              </dd>
+              <p
+                className="truncate text-xs text-fg-2"
+                title={workspacePr.title}
+              >
+                {workspacePr.title}
+                {workspacePr.author ? ` · @${workspacePr.author}` : ''}
+              </p>
+              {pullRequestWorkSignal(workspacePr) ? (
+                <p
+                  className={`text-2xs ${prPresentation?.iconClass ?? 'text-fg-3'}`}
+                >
+                  {pullRequestWorkSignal(workspacePr)}
+                </p>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+        {workspace.jiraIssue ? (
+          <div
+            className="flex min-w-0 items-start gap-2"
+            data-testid="new-chat-jira-context"
+          >
+            <Ticket
+              className={`mt-0.5 h-4 w-4 shrink-0 ${jiraPresentation?.iconClass ?? 'text-fg-3'}`}
+              aria-hidden
+            />
+            <div className="min-w-0">
+              <dt className="text-xs text-fg-3">Jira issue</dt>
+              <dd className="mt-0.5 flex min-w-0 items-center gap-2">
+                <span className="shrink-0 text-sm font-semibold text-fg-1">
+                  {workspace.jiraIssue.key}
+                </span>
+                <span
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-2xs ${jiraPresentation?.badgeClass ?? 'bg-bg-4 text-fg-2'}`}
+                >
+                  {workspace.jiraIssue.status}
+                </span>
+              </dd>
+              <p
+                className="truncate text-xs text-fg-2"
+                title={workspace.jiraIssue.title}
+              >
+                {workspace.jiraIssue.title}
+              </p>
             </div>
           </div>
         ) : null}
@@ -1134,6 +1224,8 @@ export function Transcript({
   isBusy = false,
   workspace,
   project,
+  workspacePr,
+  jiraStatusColors,
 }: TranscriptProps): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement>(null);
   const pinnedToBottom = useRef(true);
@@ -1170,7 +1262,12 @@ export function Transcript({
     >
       <div className="mx-auto flex w-full max-w-[1120px] flex-col gap-8">
         {turns.length === 0 && workspace ? (
-          <NewChatWorkspaceContext workspace={workspace} project={project} />
+          <NewChatWorkspaceContext
+            workspace={workspace}
+            project={project}
+            workspacePr={workspacePr}
+            jiraStatusColors={jiraStatusColors}
+          />
         ) : null}
         {turns.map((turn, index) => {
           const openTurnFile = onOpenFile

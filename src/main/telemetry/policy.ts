@@ -14,7 +14,12 @@ export type TelemetryEvent =
   | 'terminal started'
   | 'diff opened'
   | 'checks completed'
-  | 'pull request opened';
+  | 'pull request opened'
+  | 'jira issue attached'
+  | 'jira issue detached'
+  | 'jira issue refreshed'
+  | 'jira comment created'
+  | 'jira issue transitioned';
 
 export type TelemetryProperties = Readonly<
   Record<string, string | number | boolean | undefined>
@@ -33,6 +38,11 @@ const EVENT_PROPERTIES: Record<TelemetryEvent, readonly string[]> = {
   'diff opened': ['file_count'],
   'checks completed': ['status'],
   'pull request opened': ['draft'],
+  'jira issue attached': [],
+  'jira issue detached': [],
+  'jira issue refreshed': [],
+  'jira comment created': [],
+  'jira issue transitioned': [],
 };
 
 export function allowlistedProperties(

@@ -78,6 +78,12 @@ import {
   githubCliLogout,
   githubCliToken,
 } from '../integrations/github/ghCli';
+import {
+  assertJiraIssueKey,
+  assertJiraProjectKeys,
+  jiraCliExecutable,
+  normalizeJiraCloudSite,
+} from '../integrations/jira/cli';
 import { installGithubCli } from '../integrations/github/ghInstaller';
 import { installClaudeCli } from '../harness/claudeInstaller';
 import { installCodexCli } from '../harness/codexInstaller';
@@ -85,6 +91,7 @@ import { resolveHarnessExecutable } from '../harness/executable';
 import { discoverGitSshKeys } from '../git/sshKeys';
 import type { GithubAccount } from '@shared/github';
 import type { LinearAccount } from '@shared/linear';
+import type { Workspace } from '@shared/models';
 import type { DiffQuery, DiffScope } from '@shared/review';
 import type { GitDiff } from '../git';
 import {
@@ -553,6 +560,14 @@ function emitKnowledgeChanged(projectId: string): void {
   );
 }
 
+function emitWorkspaceUpdated(workspace: Workspace): void {
+  emitAll(
+    BrowserWindow.getAllWindows().map((window) => window.webContents),
+    'workspace:updated',
+    { workspace },
+  );
+}
+
 /**
  * Snapshot of the workspace ids to recompute checks for on window focus. Returned as an
  * array copy so the caller can iterate without racing further `checks:get` calls that
@@ -740,6 +755,9 @@ async function onboardingProviderAuthenticated(
   ctx: AppContext,
   expectedMethod?: Exclude<AgentAuthMethod, 'none'>,
 ): Promise<boolean> {
+  if (provider === 'jira') {
+    return (await ctx.jira.status()).authenticated;
+  }
   if (provider === 'github') {
     const status = await githubCliAuthStatus();
     if (!status.authenticated) return false;
@@ -1104,10 +1122,45 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
           phase: 'fetching',
           message: 'Preparing repository and worktree…',
         });
+        let createArg = arg;
+        let jiraIssue:
+          ReturnType<AppContext['jira']['associationForCreate']> | undefined;
+        const legacyJiraReference =
+          arg.sourceKind === 'jira_issue' ? arg.sourceRef : undefined;
+        const jiraReference = arg.jiraIssueKeyOrUrl ?? legacyJiraReference;
+        if (jiraReference !== undefined) {
+          if (
+            typeof jiraReference !== 'string' ||
+            jiraReference.trim() === ''
+          ) {
+            throw new AppError(
+              'invalid_input',
+              'linked Jira issue requires an issue key or URL',
+            );
+          }
+          if (
+            arg.jiraIssueKeyOrUrl !== undefined &&
+            legacyJiraReference !== undefined &&
+            arg.jiraIssueKeyOrUrl !== legacyJiraReference
+          ) {
+            throw new AppError(
+              'invalid_input',
+              'Jira creation references must identify the same issue',
+            );
+          }
+          const resolved = await ctx.jira.getIssue(jiraReference);
+          jiraIssue = ctx.jira.associationForCreate(resolved);
+          createArg =
+            arg.sourceKind === 'jira_issue'
+              ? { ...arg, sourceRef: resolved.key }
+              : { ...arg, jiraIssueKeyOrUrl: resolved.key };
+        }
         await ctx.workspaces.create(
-          arg,
+          createArg,
           (chunk) => sink.push({ kind: 'setupLog', chunk }),
           (workspace) => sink.push({ kind: 'created', workspace }),
+          undefined,
+          jiraIssue,
         );
         ctx.telemetry.capture('workspace created', {
           harness: arg.harness,
@@ -1574,7 +1627,7 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
 
     void (async () => {
       try {
-        if (!['github', 'claude', 'codex'].includes(arg.provider)) {
+        if (!['github', 'claude', 'codex', 'jira'].includes(arg.provider)) {
           throw new AppError('invalid_input', 'unknown onboarding provider');
         }
         const provider = arg.provider as OnboardingLoginProvider;
@@ -1584,10 +1637,13 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
         ) {
           throw new AppError('invalid_input', 'unknown provider auth method');
         }
-        if (provider === 'github' && arg.method !== undefined) {
+        if (
+          (provider === 'github' || provider === 'jira') &&
+          arg.method !== undefined
+        ) {
           throw new AppError(
             'invalid_input',
-            'GitHub login does not accept a provider auth method',
+            'this provider login does not accept an auth method',
           );
         }
         if (arg.force !== undefined && typeof arg.force !== 'boolean') {
@@ -1604,7 +1660,15 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
           return;
         }
 
-        if (provider === 'github') {
+        if (provider === 'jira') {
+          const status = await ctx.jira.status();
+          if (!status.available) {
+            throw new AppError(
+              'integration',
+              'Atlassian CLI is not installed. Install it from developer.atlassian.com before signing in.',
+            );
+          }
+        } else if (provider === 'github') {
           const status = await githubCliAuthStatus();
           if (!status.available) {
             await installGithubCli({
@@ -1663,7 +1727,9 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
             shell:
               provider === 'github'
                 ? githubCliExecutable()
-                : resolveHarnessExecutable(provider),
+                : provider === 'jira'
+                  ? jiraCliExecutable()
+                  : resolveHarnessExecutable(provider),
             args: command.args,
             cols,
             rows,
@@ -3080,6 +3146,137 @@ export function registerIpc(ctx: AppContext): void {
       throw new AppError('invalid_input', 'stateId is required');
     }
     await ctx.linear.transitionOnPr(req.issueId, req.stateId);
+  });
+
+  // --- Jira Cloud via official Atlassian CLI ---
+  // The renderer supplies identifiers and bounded text only. Issue targets for writes
+  // always come from the persisted workspace association; arbitrary JQL/executables
+  // never cross IPC.
+  handle('jira:cliStatus', async () => ctx.jira.status());
+
+  handle('jira:logout', async () => ctx.jira.logout());
+
+  handle('jira:listIssues', async (req) => {
+    assertProjectId(req.projectId);
+    const project = await new ProjectsRepo(ctx.db).getById(req.projectId);
+    if (!project) {
+      throw new AppError('not_found', 'project not found', {
+        projectId: req.projectId,
+      });
+    }
+    const stored = await loadStoredProjectSettings(ctx.db, project);
+    const service = new SettingsService();
+    const effective = service.loadResult({
+      projectDir: project.repoPath,
+      projectSettings: stored.value,
+    }).settings;
+    return ctx.jira.listIssues(
+      assertJiraProjectKeys(effective.jira.projectKeys),
+    );
+  });
+
+  handle('jira:getIssue', async (req) => {
+    if (
+      typeof req.issueKeyOrUrl !== 'string' ||
+      req.issueKeyOrUrl.trim() === '' ||
+      req.issueKeyOrUrl.length > 2_048
+    ) {
+      throw new AppError(
+        'invalid_input',
+        'a Jira issue key or URL is required',
+      );
+    }
+    return ctx.jira.getIssue(req.issueKeyOrUrl);
+  });
+
+  handle('jira:attach', async (req) => {
+    assertWorkspaceId(req.workspaceId);
+    if (
+      typeof req.issueKeyOrUrl !== 'string' ||
+      req.issueKeyOrUrl.trim() === '' ||
+      req.issueKeyOrUrl.length > 2_048
+    ) {
+      throw new AppError(
+        'invalid_input',
+        'a Jira issue key or URL is required',
+      );
+    }
+    const workspace = await ctx.jira.attach(req.workspaceId, req.issueKeyOrUrl);
+    emitWorkspaceUpdated(workspace);
+    ctx.telemetry.capture('jira issue attached');
+    return workspace.jiraIssue!;
+  });
+
+  handle('jira:detach', async (req) => {
+    assertWorkspaceId(req.workspaceId);
+    const workspace = await ctx.jira.detach(req.workspaceId);
+    emitWorkspaceUpdated(workspace);
+    ctx.telemetry.capture('jira issue detached');
+  });
+
+  handle('jira:refresh', async (req) => {
+    assertWorkspaceId(req.workspaceId);
+    const workspace = await ctx.jira.refresh(req.workspaceId);
+    emitWorkspaceUpdated(workspace);
+    ctx.telemetry.capture('jira issue refreshed');
+    return workspace.jiraIssue!;
+  });
+
+  handle('jira:comment', async (req) => {
+    assertWorkspaceId(req.workspaceId);
+    if (
+      typeof req.body !== 'string' ||
+      req.body.trim() === '' ||
+      req.body.length > 10_000 ||
+      req.body.includes('\0')
+    ) {
+      throw new AppError(
+        'invalid_input',
+        'Jira comment must be 1-10000 characters',
+      );
+    }
+    const workspace = await ctx.jira.comment(req.workspaceId, req.body.trim());
+    emitWorkspaceUpdated(workspace);
+    ctx.telemetry.capture('jira comment created');
+    return workspace.jiraIssue!;
+  });
+
+  handle('jira:transition', async (req) => {
+    assertWorkspaceId(req.workspaceId);
+    const targetStatus =
+      typeof req.targetStatus === 'string' ? req.targetStatus.trim() : '';
+    if (
+      targetStatus === '' ||
+      targetStatus.length > 120 ||
+      /[\p{Cc}\p{Cf}]/u.test(targetStatus)
+    ) {
+      throw new AppError(
+        'invalid_input',
+        'Jira target status must be 1-120 visible characters',
+      );
+    }
+    const workspace = await ctx.jira.transition(req.workspaceId, targetStatus);
+    emitWorkspaceUpdated(workspace);
+    ctx.telemetry.capture('jira issue transitioned');
+    return workspace.jiraIssue!;
+  });
+
+  handle('jira:openIssue', async (req) => {
+    assertWorkspaceId(req.workspaceId);
+    const workspace = await ctx.workspaces.get(req.workspaceId);
+    const issue = workspace?.jiraIssue;
+    if (!issue) {
+      throw new AppError(
+        'conflict',
+        'workspace has no Jira work item attached',
+      );
+    }
+    const site = normalizeJiraCloudSite(issue.site);
+    const key = assertJiraIssueKey(issue.key);
+    if (!site) {
+      throw new AppError('invalid_input', 'stored Jira site is invalid');
+    }
+    await shell.openExternal(`${site}/browse/${key}`);
   });
 
   // checks:get — the aggregated merge-readiness checks for a workspace (spec §5.5).

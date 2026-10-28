@@ -24,9 +24,14 @@ import {
   LoaderCircle,
   Pin,
   RotateCcw,
+  Ticket,
+  TicketCheck,
+  TicketX,
 } from 'lucide-react';
 import type { PrSummary } from '@shared/github';
+import type { WorkspaceJiraIssue } from '@shared/jira';
 import type { Workspace, WorkspaceStatus } from '@shared/models';
+import type { JiraStatusColorRule } from '@shared/settings';
 import { invoke } from '@renderer/ipc';
 import { useWorkspacesStore } from '@renderer/stores/workspaces';
 import { useWorkspaceCreationStore } from '@renderer/stores/workspaceCreation';
@@ -39,6 +44,8 @@ import {
   Tooltip,
 } from '@renderer/components/ui';
 import { useWorkspacePr } from '@renderer/features/github/useWorkspacePr';
+import { jiraStatusPresentation } from '@renderer/features/jira/statusPresentation';
+import { useProjectJiraSettings } from '@renderer/features/jira/useProjectJiraSettings';
 import {
   archiveWorkspaceWithConfirmation,
   workspaceDeepLink,
@@ -58,12 +65,22 @@ function PullRequestStateIcon({
     'aria-label': `Pull request #${pullRequest.number}`,
     'data-testid': 'workspace-pr-icon',
   };
+  const tooltipForStatus = (status: string): React.JSX.Element => (
+    <span className="block max-w-72">
+      <span className="block font-semibold">
+        #{pullRequest.number} · {status}
+      </span>
+      <span className="mt-0.5 block truncate font-normal text-fg-2">
+        {pullRequest.title}
+      </span>
+    </span>
+  );
 
   // Terminal lifecycle states win over draft/queue metadata, which can briefly remain
   // true in cached GitHub payloads after a PR is closed or merged.
   if (state === 'merged') {
     return (
-      <Tooltip content="Merged">
+      <Tooltip content={tooltipForStatus('Merged')}>
         <GitMerge
           {...common}
           className="h-5 w-5 shrink-0 text-pr-merged"
@@ -74,7 +91,7 @@ function PullRequestStateIcon({
   }
   if (state === 'closed') {
     return (
-      <Tooltip content="Closed">
+      <Tooltip content={tooltipForStatus('Closed')}>
         <GitPullRequestClosed
           {...common}
           className="h-5 w-5 shrink-0 text-pr-closed"
@@ -85,7 +102,7 @@ function PullRequestStateIcon({
   }
   if (state === 'queued' || queueState !== undefined) {
     return (
-      <Tooltip content="Queued for merge">
+      <Tooltip content={tooltipForStatus('Queued for merge')}>
         <GitPullRequestArrow
           {...common}
           className="h-5 w-5 shrink-0 text-pr-queued"
@@ -96,7 +113,7 @@ function PullRequestStateIcon({
   }
   if (pullRequest.draft) {
     return (
-      <Tooltip content="Draft">
+      <Tooltip content={tooltipForStatus('Draft')}>
         <GitPullRequestDraft
           {...common}
           className="h-5 w-5 shrink-0 text-pr-draft"
@@ -107,7 +124,7 @@ function PullRequestStateIcon({
   }
   if (state !== 'open') {
     return (
-      <Tooltip content="Unknown state">
+      <Tooltip content={tooltipForStatus('Unknown state')}>
         <CircleQuestionMark
           {...common}
           className="h-5 w-5 shrink-0 text-fg-3"
@@ -117,11 +134,51 @@ function PullRequestStateIcon({
     );
   }
   return (
-    <Tooltip content="Open">
+    <Tooltip content={tooltipForStatus('Open')}>
       <GitPullRequest
         {...common}
         className="h-5 w-5 shrink-0 text-pr-open"
         aria-label={`${common['aria-label']} is open`}
+      />
+    </Tooltip>
+  );
+}
+
+function JiraIssueStateIcon({
+  issue,
+  statusColors,
+}: {
+  issue: WorkspaceJiraIssue;
+  statusColors: readonly JiraStatusColorRule[];
+}): React.JSX.Element {
+  const status = issue.status.trim();
+  const presentation = jiraStatusPresentation(status, statusColors);
+  const common = {
+    'aria-label': `Jira issue ${issue.key} is ${status}`,
+    'data-testid': 'workspace-jira-icon',
+  };
+  const tooltip = (
+    <span className="block max-w-72">
+      <span className="block font-semibold">
+        {issue.key} · {status}
+      </span>
+      <span className="mt-0.5 block truncate font-normal text-fg-2">
+        {issue.title}
+      </span>
+    </span>
+  );
+  const StatusIcon =
+    presentation.color === 'green'
+      ? TicketCheck
+      : presentation.color === 'red'
+        ? TicketX
+        : Ticket;
+
+  return (
+    <Tooltip content={tooltip}>
+      <StatusIcon
+        {...common}
+        className={`h-5 w-5 shrink-0 ${presentation.iconClass}`}
       />
     </Tooltip>
   );
@@ -186,6 +243,9 @@ export function WorkspaceItem({
     prNumber: workspace.prNumber,
     poll: isSelected,
   });
+  const jiraSettings = useProjectJiraSettings(
+    workspace.jiraIssue ? workspace.projectId : null,
+  );
   useEffect(() => {
     if (pullRequest === undefined) return;
     onPullRequestOpenChange?.(workspace.id, isActivePullRequest(pullRequest));
@@ -278,6 +338,34 @@ export function WorkspaceItem({
     }
   }
 
+  async function attachJira(): Promise<void> {
+    const value = window.prompt(
+      workspace.jiraIssue
+        ? `Change Jira issue (currently ${workspace.jiraIssue.key})`
+        : 'Attach Jira issue key or active-site URL',
+      workspace.jiraIssue?.key ?? '',
+    );
+    if (value === null || value.trim() === '') return;
+    try {
+      await invoke('jira:attach', {
+        workspaceId: workspace.id,
+        issueKeyOrUrl: value.trim(),
+      });
+      const updated = await invoke('workspace:get', { id: workspace.id });
+      if (updated) {
+        queryClient.setQueryData<Workspace[]>(
+          ['workspaces', workspace.projectId],
+          (previous) =>
+            previous?.map((row) => (row.id === updated.id ? updated : row)),
+        );
+        upsertWorkspace(updated);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      window.alert(`Failed to attach Jira issue: ${message}`);
+    }
+  }
+
   async function handleRestore(): Promise<void> {
     const ok = window.confirm(
       workspace.worktreePath
@@ -321,6 +409,12 @@ export function WorkspaceItem({
           <div className="flex items-center gap-2">
             {pullRequest ? (
               <PullRequestStateIcon pullRequest={pullRequest} />
+            ) : null}
+            {workspace.jiraIssue ? (
+              <JiraIssueStateIcon
+                issue={workspace.jiraIssue}
+                statusColors={jiraSettings.statusColors}
+              />
             ) : null}
             {workspace.isUnread ? (
               <span
@@ -399,6 +493,7 @@ export function WorkspaceItem({
           onSetStatus={(status) => void updateWorkspace({ status })}
           onRename={startRename}
           onCopyLink={() => void copyLink()}
+          onJira={() => void attachJira()}
           onArchive={() => void handleArchive()}
         />
       ) : null}

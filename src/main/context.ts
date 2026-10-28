@@ -39,6 +39,7 @@ import type { ControlBroker } from './meta-harness/control-broker';
 import type { MetaHarnessService } from './meta-harness';
 import type { TurnPreparationService } from './harness/turnPreparation';
 import type { TelemetryService } from './telemetry';
+import type { JiraCliService } from './integrations/jira';
 
 /**
  * Service singletons + the typed DB handle, shared across the main process.
@@ -102,4 +103,6 @@ export interface AppContext {
   turnPreparation: TurnPreparationService;
   /** App-global, explicitly consented product analytics + crash reporting. */
   telemetry: TelemetryService;
+  /** Official Atlassian CLI-backed Jira Cloud integration. */
+  jira: JiraCliService;
 }

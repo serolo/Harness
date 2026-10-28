@@ -20,6 +20,8 @@ import {
   Palette,
   Pencil,
   Play,
+  Plus,
+  Plug,
   RefreshCw,
   ShieldCheck,
   Settings2,
@@ -36,7 +38,10 @@ import type { HarnessInfo } from '@shared/ipc';
 import type { Project } from '@shared/models';
 import type { QmdStatus } from '@shared/knowledge';
 import {
+  JIRA_STATUS_COLORS,
   isCompletionSound,
+  type JiraStatusColor,
+  type JiraStatusColorRule,
   type ProjectSettingsSnapshot,
   type SettingLayer,
   type SettingsIssue,
@@ -60,6 +65,9 @@ import {
 import { AgentMemoryImport } from '../knowledge/AgentMemoryImport';
 import { OnboardingLoginTerminal } from '../onboarding/OnboardingLoginTerminal';
 import { TelemetryConsentControls } from '../privacy/TelemetryConsentControls';
+import { JiraSettingsPanel } from './JiraSettingsPanel';
+import { jiraColorPresentation } from '../jira/statusPresentation';
+import { publishProjectJiraSettings } from '../jira/useProjectJiraSettings';
 
 export interface SettingsPanelProps {
   /** Close affordance for the overlay host (a header button). */
@@ -205,6 +213,7 @@ export function SettingsPanel({
       .then((snapshot) => {
         if (active) {
           setRepoSettings(snapshot);
+          publishProjectJiraSettings(selectedProjectId, snapshot.settings.jira);
           setRepoError(null);
         }
       })
@@ -228,7 +237,10 @@ export function SettingsPanel({
       keyPath,
       value,
     })
-      .then(setRepoSettings)
+      .then((snapshot) => {
+        setRepoSettings(snapshot);
+        publishProjectJiraSettings(selectedProjectId, snapshot.settings.jira);
+      })
       .catch((err: unknown) =>
         setRepoError(err instanceof Error ? err.message : String(err)),
       );
@@ -544,6 +556,15 @@ export function SettingsPanel({
                 </SettingsSection>
               ) : null}
 
+              {activeSection === 'integrations' ? (
+                <SettingsSection
+                  title="Integrations"
+                  testId="settings-section-integrations"
+                >
+                  <JiraSettingsPanel />
+                </SettingsSection>
+              ) : null}
+
               {activeSection === 'environment' ? (
                 <SettingsSection
                   title="Environment"
@@ -588,6 +609,7 @@ export function SettingsPanel({
               activeSection !== 'models' &&
               activeSection !== 'agents' &&
               activeSection !== 'git' &&
+              activeSection !== 'integrations' &&
               activeSection !== 'environment' &&
               activeSection !== 'appearance' &&
               activeSection !== 'privacy' &&
@@ -641,6 +663,7 @@ type SettingsSectionId =
   | 'models'
   | 'agents'
   | 'environment'
+  | 'integrations'
   | 'git'
   | 'appearance'
   | 'privacy'
@@ -651,6 +674,7 @@ const SECTION_LABELS: Record<SettingsSectionId, string> = {
   models: 'Models',
   agents: 'Agents',
   environment: 'Environment',
+  integrations: 'Integrations',
   git: 'Git',
   appearance: 'Appearance',
   privacy: 'Privacy',
@@ -665,6 +689,7 @@ const PRIMARY_NAV: Array<{
   { id: 'models', icon: Bot },
   { id: 'agents', icon: TerminalSquare },
   { id: 'environment', icon: Laptop },
+  { id: 'integrations', icon: Plug },
   { id: 'git', icon: GitBranch },
   { id: 'appearance', icon: Palette },
   { id: 'privacy', icon: ShieldCheck },
@@ -778,7 +803,7 @@ function RepoSettingsContent({
   qmdStatus: QmdStatus | null;
 }): React.JSX.Element {
   const [activeProjectSection, setActiveProjectSection] = useState<
-    'scripts' | 'knowledge'
+    'scripts' | 'knowledge' | 'jira'
   >('scripts');
   const [knowledgeImporting, setKnowledgeImporting] = useState(false);
   const [knowledgeImportMessage, setKnowledgeImportMessage] = useState<
@@ -911,6 +936,20 @@ function RepoSettingsContent({
         >
           Project knowledge
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeProjectSection === 'jira'}
+          data-testid="repo-settings-tab-jira"
+          onClick={() => setActiveProjectSection('jira')}
+          className={`border-b-2 px-4 py-3 text-sm font-semibold ${
+            activeProjectSection === 'jira'
+              ? 'border-accent text-fg-1'
+              : 'border-transparent text-fg-3 hover:text-fg-1'
+          }`}
+        >
+          Jira
+        </button>
       </div>
       {error ? (
         <div className="mb-5 rounded-2 border border-danger bg-danger-muted px-3 py-2 text-xs text-danger">
@@ -925,6 +964,13 @@ function RepoSettingsContent({
             onSet={onSet}
           />
         </div>
+      ) : activeProjectSection === 'jira' ? (
+        <JiraProjectKeysEditor
+          projectKeys={snapshot.settings.jira.projectKeys}
+          statusColors={snapshot.settings.jira.statusColors}
+          onSetProjectKeys={(keys) => onSet('jira.projectKeys', keys)}
+          onSetStatusColors={(rules) => onSet('jira.statusColors', rules)}
+        />
       ) : (
         <div role="tabpanel" aria-label="Project knowledge">
           <h2 className="font-display text-lg font-semibold text-fg-1">
@@ -2319,6 +2365,260 @@ function GithubAuthPanel({
           >
             {error}
           </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function JiraProjectKeysEditor({
+  projectKeys,
+  statusColors,
+  onSetProjectKeys,
+  onSetStatusColors,
+}: {
+  projectKeys: string[];
+  statusColors: JiraStatusColorRule[];
+  onSetProjectKeys: (keys: string[]) => void;
+  onSetStatusColors: (rules: JiraStatusColorRule[]) => void;
+}): React.JSX.Element {
+  const [draft, setDraft] = useState(projectKeys.join(', '));
+  const [rulesDraft, setRulesDraft] = useState<JiraStatusColorRule[]>(() =>
+    statusColors.map((rule) => ({ ...rule })),
+  );
+  const [keysValidation, setKeysValidation] = useState<string | null>(null);
+  const [statusValidation, setStatusValidation] = useState<string | null>(null);
+
+  useEffect(() => setDraft(projectKeys.join(', ')), [projectKeys]);
+  useEffect(
+    () => setRulesDraft(statusColors.map((rule) => ({ ...rule }))),
+    [statusColors],
+  );
+
+  function saveProjectKeys(): void {
+    const keys = [
+      ...new Set(
+        draft
+          .split(/[\s,]+/)
+          .map((key) => key.trim().toUpperCase())
+          .filter(Boolean),
+      ),
+    ];
+    if (keys.length > 20) {
+      setKeysValidation('Configure at most 20 Jira project keys.');
+      return;
+    }
+    if (keys.some((key) => !/^[A-Z][A-Z0-9]{1,19}$/.test(key))) {
+      setKeysValidation(
+        'Keys must be 2–20 uppercase letters or numbers and start with a letter.',
+      );
+      return;
+    }
+    setKeysValidation(null);
+    setDraft(keys.join(', '));
+    onSetProjectKeys(keys);
+  }
+
+  function updateStatusRule(
+    index: number,
+    patch: Partial<JiraStatusColorRule>,
+  ): void {
+    setRulesDraft((current) =>
+      current.map((rule, ruleIndex) =>
+        ruleIndex === index ? { ...rule, ...patch } : rule,
+      ),
+    );
+  }
+
+  function saveStatusColors(): void {
+    const cleaned = rulesDraft.map((rule) => ({
+      status: rule.status.trim().replace(/\s+/g, ' '),
+      color: rule.color,
+    }));
+    if (cleaned.length > 50) {
+      setStatusValidation('Configure at most 50 Jira statuses.');
+      return;
+    }
+    if (
+      cleaned.some(
+        (rule) =>
+          rule.status === '' ||
+          rule.status.length > 120 ||
+          Array.from(rule.status).some((character) => {
+            const code = character.charCodeAt(0);
+            return code <= 0x1f || code === 0x7f;
+          }),
+      )
+    ) {
+      setStatusValidation(
+        'Status names must be 1–120 characters without control characters.',
+      );
+      return;
+    }
+    const normalized = cleaned.map((rule) => rule.status.toLowerCase());
+    if (new Set(normalized).size !== normalized.length) {
+      setStatusValidation('Each Jira status name must be unique.');
+      return;
+    }
+    setStatusValidation(null);
+    setRulesDraft(cleaned);
+    onSetStatusColors(cleaned);
+  }
+
+  return (
+    <div role="tabpanel" aria-label="Jira">
+      <h2 className="font-display text-lg font-semibold text-fg-1">
+        Jira issue discovery
+      </h2>
+      <p className="mt-1 max-w-2xl text-sm text-fg-3">
+        Limit this repository&apos;s picker to recent unresolved work from these
+        Jira project keys. Exact issue keys and active-site URLs remain
+        available.
+      </p>
+      <label className="mt-5 block max-w-2xl">
+        <span className="mb-1.5 block text-xs font-medium uppercase tracking-caps text-fg-3">
+          Project keys
+        </span>
+        <Input
+          value={draft}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            setKeysValidation(null);
+          }}
+          placeholder="W2BT, DEVOP"
+          data-testid="jira-project-keys"
+          className="w-full"
+        />
+      </label>
+      <div className="mt-3 flex items-center gap-3">
+        <Button
+          type="button"
+          variant="primary"
+          onClick={saveProjectKeys}
+          data-testid="jira-project-keys-save"
+        >
+          Save project keys
+        </Button>
+        <span className="text-xs text-fg-3">
+          {projectKeys.length}/20 configured
+        </span>
+      </div>
+      {keysValidation ? (
+        <p className="mt-2 text-xs text-danger" data-testid="jira-keys-error">
+          {keysValidation}
+        </p>
+      ) : null}
+
+      <div className="mt-8 border-t border-border-1 pt-6">
+        <div className="flex max-w-3xl items-start justify-between gap-4">
+          <div>
+            <h3 className="text-sm font-semibold text-fg-1">Status colors</h3>
+            <p className="mt-1 max-w-2xl text-sm text-fg-3">
+              Match this repository&apos;s exact Jira status names, ignoring
+              capitalization. Add statuses whenever this project&apos;s workflow
+              changes.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => {
+              if (rulesDraft.length >= 50) return;
+              setRulesDraft((current) => [
+                ...current,
+                { status: '', color: 'blue' },
+              ]);
+              setStatusValidation(null);
+            }}
+            disabled={rulesDraft.length >= 50}
+            data-testid="jira-status-add"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden />
+            Add status
+          </Button>
+        </div>
+
+        <div className="mt-4 max-w-3xl space-y-2">
+          {rulesDraft.map((rule, index) => {
+            const presentation = jiraColorPresentation(rule.color);
+            return (
+              <div
+                key={index}
+                className="grid grid-cols-[minmax(0,1fr)_8rem_auto_auto] items-center gap-2"
+              >
+                <Input
+                  value={rule.status}
+                  onChange={(event) => {
+                    updateStatusRule(index, { status: event.target.value });
+                    setStatusValidation(null);
+                  }}
+                  placeholder="Custom Jira status"
+                  aria-label={`Jira status ${index + 1}`}
+                  data-testid={`jira-status-name-${index}`}
+                />
+                <select
+                  value={rule.color}
+                  onChange={(event) => {
+                    updateStatusRule(index, {
+                      color: event.target.value as JiraStatusColor,
+                    });
+                    setStatusValidation(null);
+                  }}
+                  aria-label={`Color for ${rule.status || `status ${index + 1}`}`}
+                  data-testid={`jira-status-color-${index}`}
+                  className="h-9 rounded-2 border border-border-2 bg-bg-2 px-3 text-sm text-fg-1 outline-none focus:border-accent"
+                >
+                  {JIRA_STATUS_COLORS.map((color) => (
+                    <option key={color} value={color}>
+                      {color[0].toUpperCase() + color.slice(1)}
+                    </option>
+                  ))}
+                </select>
+                <span
+                  className={`min-w-20 rounded-full px-2 py-1 text-center text-2xs font-medium ${presentation.badgeClass}`}
+                >
+                  {rule.status.trim() || 'Preview'}
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="w-9 px-0"
+                  aria-label={`Remove ${rule.status || `status ${index + 1}`}`}
+                  onClick={() => {
+                    setRulesDraft((current) =>
+                      current.filter((_, ruleIndex) => ruleIndex !== index),
+                    );
+                    setStatusValidation(null);
+                  }}
+                >
+                  <Trash2 className="h-4 w-4" aria-hidden />
+                </Button>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="mt-4 flex items-center gap-3">
+          <Button
+            type="button"
+            variant="primary"
+            onClick={saveStatusColors}
+            data-testid="jira-status-colors-save"
+          >
+            Save status colors
+          </Button>
+          <span className="text-xs text-fg-3">
+            {rulesDraft.length}/50 configured
+          </span>
+        </div>
+        {statusValidation ? (
+          <p
+            className="mt-2 text-xs text-danger"
+            data-testid="jira-status-colors-error"
+          >
+            {statusValidation}
+          </p>
         ) : null}
       </div>
     </div>

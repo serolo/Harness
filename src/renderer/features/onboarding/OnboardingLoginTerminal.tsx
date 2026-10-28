@@ -16,6 +16,7 @@ const PROVIDER_LABELS: Record<OnboardingLoginProvider, string> = {
   github: 'GitHub',
   claude: 'Claude Code',
   codex: 'Codex',
+  jira: 'Jira',
 };
 
 export function OnboardingLoginTerminal({

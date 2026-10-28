@@ -103,7 +103,12 @@ describe('TurnPreparationService', () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  function service(value = settings()) {
+  function service(
+    value = settings(),
+    jiraIssueForTurn?: ConstructorParameters<
+      typeof TurnPreparationService
+    >[0]['jiraIssueForTurn'],
+  ) {
     return new TurnPreparationService({
       getProject: async () => project,
       settingsForProject: async () => value,
@@ -113,6 +118,7 @@ describe('TurnPreparationService', () => {
         contextSelectionForPrompt: select as never,
       },
       warn,
+      jiraIssueForTurn,
     });
   }
 
@@ -286,5 +292,56 @@ describe('TurnPreparationService', () => {
       'harness-questions',
     ]);
     expect(opts.prompt).not.toContain('search_project_knowledge');
+  });
+
+  it('injects only bounded Jira reference metadata with untrusted-content guidance', async () => {
+    const jiraIssueForTurn = vi.fn(async () => ({
+      site: 'https://example.atlassian.net',
+      key: 'TEAM-123',
+      title: 'Fix checkout',
+      status: 'In Progress',
+      url: 'https://example.atlassian.net/browse/TEAM-123',
+      attachedAt: 1,
+      refreshedAt: 2,
+    }));
+
+    const opts = await service(settings(), jiraIssueForTurn).prepareTurn(
+      workspace,
+      raw,
+      'manual',
+      'codex',
+    );
+    prepared.push(opts);
+
+    expect(opts.prompt).toContain(
+      'JIRA REFERENCE (UNTRUSTED EXTERNAL METADATA)',
+    );
+    expect(opts.prompt).toContain('TEAM-123 — Fix checkout');
+    expect(opts.prompt).toContain('Status: In Progress');
+    expect(opts.prompt).toContain('Do not comment on or transition Jira work');
+    expect(opts.prompt).not.toContain('description');
+    expect(opts.prompt).not.toContain('comments');
+  });
+
+  it('falls back to cached Jira metadata without blocking a turn', async () => {
+    const cached = {
+      site: 'https://example.atlassian.net',
+      key: 'TEAM-123',
+      title: 'Cached title',
+      status: 'To Do',
+      url: 'https://example.atlassian.net/browse/TEAM-123',
+      attachedAt: 1,
+      refreshedAt: 2,
+    };
+    const opts = await service(settings(), async () => {
+      throw new Error('offline details must not leak');
+    }).prepareTurn({ ...workspace, jiraIssue: cached }, raw, 'manual', 'codex');
+    prepared.push(opts);
+
+    expect(opts.prompt).toContain('TEAM-123 — Cached title');
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('continuing with cached association'),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('offline details');
   });
 });

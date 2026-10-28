@@ -501,6 +501,8 @@ export class GithubClient {
       draft: pr.draft ?? false,
       mergeableState: pr.mergeable_state ?? 'unknown',
       state: pr.merged_at ? 'merged' : pr.state,
+      author: pr.user?.login,
+      updatedAt: pr.updated_at,
     };
   }
 

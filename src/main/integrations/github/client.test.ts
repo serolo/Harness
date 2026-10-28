@@ -144,6 +144,8 @@ describe('GithubClient PRs', () => {
       draft: false,
       mergeableState: 'clean',
       state: 'open',
+      author: 'alice',
+      updatedAt: '2026-01-01T00:00:00Z',
     });
     // head filter + owner scoping is sent correctly
     const [route, params] = octokit.request.mock.calls[0];

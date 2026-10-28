@@ -47,6 +47,10 @@ export interface PrSummary {
   state?: string;
   /** Active GitHub merge-queue entry state, when the PR is currently queued. */
   mergeQueueState?: string;
+  /** GitHub login that opened the pull request, when available. */
+  author?: string;
+  /** ISO-8601 last-updated timestamp from GitHub. */
+  updatedAt?: string;
 }
 
 /** A row in the project's PR list (`github:listPrs`). */

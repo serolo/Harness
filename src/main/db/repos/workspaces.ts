@@ -12,6 +12,7 @@ import type {
   WorkspaceStatus,
 } from '@shared/models';
 import type { HarnessId } from '@shared/harness';
+import type { WorkspaceJiraIssue } from '@shared/jira';
 import type { AppDatabase } from '../index';
 import type { WorkspacesTable } from '../schema';
 
@@ -34,6 +35,7 @@ export interface CreateWorkspaceInput {
   location?: WorkspaceLocation;
   isUnread?: boolean;
   isPinned?: boolean;
+  jiraIssue?: WorkspaceJiraIssue | null;
 }
 
 /**
@@ -55,10 +57,28 @@ export interface UpdateWorkspaceInput {
   location?: WorkspaceLocation;
   isUnread?: boolean;
   isPinned?: boolean;
+  jiraIssue?: WorkspaceJiraIssue | null;
 }
 
 /** Map a DB row to the shared `Workspace` DTO (snake_case → camelCase). */
 function rowToWorkspace(row: WorkspacesTable): Workspace {
+  const jiraIssue =
+    row.jira_site !== null &&
+    row.jira_issue_key !== null &&
+    row.jira_issue_title !== null &&
+    row.jira_issue_status !== null &&
+    row.jira_attached_at !== null &&
+    row.jira_refreshed_at !== null
+      ? {
+          site: row.jira_site,
+          key: row.jira_issue_key,
+          title: row.jira_issue_title,
+          status: row.jira_issue_status,
+          url: `${row.jira_site}/browse/${row.jira_issue_key}`,
+          attachedAt: row.jira_attached_at,
+          refreshedAt: row.jira_refreshed_at,
+        }
+      : null;
   return {
     id: row.id,
     projectId: row.project_id,
@@ -77,6 +97,7 @@ function rowToWorkspace(row: WorkspacesTable): Workspace {
     location: row.location,
     isUnread: row.is_unread === 1,
     isPinned: row.is_pinned === 1,
+    jiraIssue,
   };
 }
 
@@ -105,6 +126,12 @@ export class WorkspacesRepo {
       location: input.location ?? 'worktree',
       is_unread: input.isUnread ? 1 : 0,
       is_pinned: input.isPinned ? 1 : 0,
+      jira_site: input.jiraIssue?.site ?? null,
+      jira_issue_key: input.jiraIssue?.key ?? null,
+      jira_issue_title: input.jiraIssue?.title ?? null,
+      jira_issue_status: input.jiraIssue?.status ?? null,
+      jira_attached_at: input.jiraIssue?.attachedAt ?? null,
+      jira_refreshed_at: input.jiraIssue?.refreshedAt ?? null,
       created_at: Date.now(),
       archived_at: null,
     };
@@ -178,6 +205,14 @@ export class WorkspacesRepo {
     if (patch.location !== undefined) set.location = patch.location;
     if (patch.isUnread !== undefined) set.is_unread = patch.isUnread ? 1 : 0;
     if (patch.isPinned !== undefined) set.is_pinned = patch.isPinned ? 1 : 0;
+    if (patch.jiraIssue !== undefined) {
+      set.jira_site = patch.jiraIssue?.site ?? null;
+      set.jira_issue_key = patch.jiraIssue?.key ?? null;
+      set.jira_issue_title = patch.jiraIssue?.title ?? null;
+      set.jira_issue_status = patch.jiraIssue?.status ?? null;
+      set.jira_attached_at = patch.jiraIssue?.attachedAt ?? null;
+      set.jira_refreshed_at = patch.jiraIssue?.refreshedAt ?? null;
+    }
 
     // Nothing to change → return the current row unmodified.
     if (Object.keys(set).length === 0) {

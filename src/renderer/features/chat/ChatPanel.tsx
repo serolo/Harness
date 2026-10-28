@@ -3,8 +3,19 @@
 // workspace is selected.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Copy, FileText, History, Pencil, Plus, X } from 'lucide-react';
+import {
+  Copy,
+  ExternalLink,
+  FileText,
+  GitPullRequest,
+  History,
+  Pencil,
+  Plus,
+  Ticket,
+  X,
+} from 'lucide-react';
 import { invoke, onEvent } from '@renderer/ipc';
+import type { PrSummary } from '@shared/github';
 import type { ChatContextRecord } from '@shared/models';
 import type { DiffQuery, FileDiff } from '@shared/review';
 import type { ScheduledTask } from '@shared/tasks';
@@ -18,9 +29,17 @@ import { WorkspaceArchiveTerminal } from './WorkspaceArchiveTerminal';
 import { prepareSessionRecoveryPrompt } from './sessionRecovery';
 import { useChatStore, type RenderedTurn } from '@renderer/stores/chat';
 import { useWorkspacesStore } from '@renderer/stores/workspaces';
+import {
+  pullRequestPresentation,
+  pullRequestStatus,
+  pullRequestWorkSignal,
+} from '@renderer/features/github/prPresentation';
+import { jiraStatusPresentation } from '@renderer/features/jira/statusPresentation';
+import { useProjectJiraSettings } from '@renderer/features/jira/useProjectJiraSettings';
 
 export interface ChatPanelProps {
   workspaceId: string | null;
+  workspacePr?: PrSummary | null;
   workspacePrError?: Error | null;
   workspacePrRefreshing?: boolean;
   onRetryWorkspacePr?: () => void;
@@ -360,6 +379,7 @@ function FileViewer({
 
 export function ChatPanel({
   workspaceId,
+  workspacePr = null,
   workspacePrError = null,
   workspacePrRefreshing = false,
   onRetryWorkspacePr,
@@ -373,6 +393,18 @@ export function ChatPanel({
   const project = useWorkspacesStore((state) =>
     state.projects.find((candidate) => candidate.id === workspace?.projectId),
   );
+  const jiraSettings = useProjectJiraSettings(
+    workspace?.jiraIssue ? workspace.projectId : null,
+  );
+  const prPresentation = workspacePr
+    ? pullRequestPresentation(workspacePr)
+    : null;
+  const jiraPresentation = workspace?.jiraIssue
+    ? jiraStatusPresentation(
+        workspace.jiraIssue.status,
+        jiraSettings.statusColors,
+      )
+    : null;
   const [fileTabs, setFileTabs] = useState<FileTab[]>([]);
   const [chatContexts, setChatContexts] = useState<ChatContext[]>([]);
   const [activeTab, setActiveTab] = useState<ActiveTab | null>(null);
@@ -1077,6 +1109,67 @@ export function ChatPanel({
           ) : null}
         </div>
       ) : null}
+      {workspacePr ? (
+        <button
+          type="button"
+          onClick={() =>
+            void invoke('github:openPrUrl', { url: workspacePr.url })
+          }
+          className="flex shrink-0 items-center gap-2 border-b border-border-1 bg-surface-panel px-4 py-1.5 text-left text-xs text-fg-2 hover:bg-bg-3 hover:text-fg-1"
+          data-testid="chat-pr-banner"
+          title={`Open pull request #${workspacePr.number}: ${workspacePr.title}${workspacePr.updatedAt ? ` · updated ${workspacePr.updatedAt}` : ''}`}
+        >
+          <GitPullRequest
+            className={`h-3.5 w-3.5 ${prPresentation?.iconClass ?? 'text-fg-3'}`}
+            aria-hidden
+          />
+          <span className="font-semibold text-fg-1">#{workspacePr.number}</span>
+          <span className="min-w-0 flex-1 truncate">{workspacePr.title}</span>
+          {workspacePr.author ? (
+            <span className="hidden shrink-0 text-fg-3 sm:inline">
+              @{workspacePr.author}
+            </span>
+          ) : null}
+          <span
+            className={`shrink-0 rounded-full px-2 py-0.5 text-2xs ${prPresentation?.badgeClass ?? 'bg-bg-4 text-fg-2'}`}
+          >
+            {pullRequestStatus(workspacePr)}
+          </span>
+          {pullRequestWorkSignal(workspacePr) ? (
+            <span
+              className={`hidden shrink-0 rounded-full px-2 py-0.5 text-2xs lg:inline ${prPresentation?.badgeClass ?? 'bg-bg-4 text-fg-2'}`}
+            >
+              {pullRequestWorkSignal(workspacePr)}
+            </span>
+          ) : null}
+          <ExternalLink className="h-3 w-3 shrink-0 text-fg-3" aria-hidden />
+        </button>
+      ) : null}
+      {workspace?.jiraIssue ? (
+        <button
+          type="button"
+          onClick={() => void invoke('jira:openIssue', { workspaceId })}
+          className="flex shrink-0 items-center gap-2 border-b border-border-1 bg-surface-panel px-4 py-1.5 text-left text-xs text-fg-2 hover:bg-bg-3 hover:text-fg-1"
+          data-testid="chat-jira-banner"
+          title={workspace.jiraIssue.title}
+        >
+          <Ticket
+            className={`h-3.5 w-3.5 ${jiraPresentation?.iconClass ?? 'text-fg-3'}`}
+            aria-hidden
+          />
+          <span className="font-semibold text-fg-1">
+            {workspace.jiraIssue.key}
+          </span>
+          <span className="min-w-0 flex-1 truncate">
+            {workspace.jiraIssue.title}
+          </span>
+          <span
+            className={`rounded-full px-2 py-0.5 text-2xs ${jiraPresentation?.badgeClass ?? 'bg-bg-4 text-fg-2'}`}
+          >
+            {workspace.jiraIssue.status}
+          </span>
+        </button>
+      ) : null}
       {activeFile ? (
         <FileViewer
           key={activeFile.id}
@@ -1116,6 +1209,8 @@ export function ChatPanel({
             workspaceId={workspaceId}
             workspace={workspace}
             project={project}
+            workspacePr={workspacePr}
+            jiraStatusColors={jiraSettings.statusColors}
             onOpenFile={openFile}
             isBusy={isActiveContextBusy}
             onAnswerQuestion={(answer) =>

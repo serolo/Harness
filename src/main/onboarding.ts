@@ -98,7 +98,7 @@ export class OnboardingService {
 }
 
 export interface OnboardingLoginCommand {
-  executable: 'gh' | 'claude' | 'codex';
+  executable: 'gh' | 'claude' | 'codex' | 'acli';
   args: string[];
   display: string;
 }
@@ -135,6 +135,12 @@ export function onboardingLoginCommand(
             display: 'codex login --with-api-key',
           }
         : { executable: 'codex', args: ['login'], display: 'codex login' };
+    case 'jira':
+      return {
+        executable: 'acli',
+        args: ['jira', 'auth', 'login', '--web'],
+        display: 'acli jira auth login --web',
+      };
   }
 }
 

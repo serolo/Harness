@@ -30,6 +30,7 @@ import { migration0016ChatContexts } from './0016_chat_contexts';
 import { migration0017ProjectDirectoryName } from './0017_project_directory_name';
 import { migration0018LiveWorkspaceNames } from './0018_live_workspace_names';
 import { migration0019MetaSkillUsage } from './0019_meta_skill_usage';
+import { migration0020WorkspaceJira } from './0020_workspace_jira';
 
 /**
  * One numbered migration. `up` receives the raw better-sqlite3 handle and runs
@@ -69,6 +70,7 @@ const migrations: readonly Migration[] = [
   migration0017ProjectDirectoryName,
   migration0018LiveWorkspaceNames,
   migration0019MetaSkillUsage,
+  migration0020WorkspaceJira,
 ];
 
 /** Read the current schema version from `PRAGMA user_version`. */

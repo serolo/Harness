@@ -4,7 +4,7 @@
 //
 // Location and worktree naming are shared by every source and stay mounted above the
 // source picker. Switching source changes only the source-specific content below it.
-// Source tabs:
+// Git source tabs:
 //   - Branch  : base branch.
 //   - From PR : lists the project's open PRs (`github:listPrs`); selecting one creates
 //               a workspace seeded from the PR head (`sourceKind:'pr'`).
@@ -12,7 +12,9 @@
 //               creates a normal (branch-from-base) workspace tagged `github_issue` AND
 //               seeds a one-time `pendingPrompt` (the issue text) for the chat composer.
 //
-// All three funnel through `runCreate`, which drives the `workspace:create` stream.
+// Jira is deliberately separate from those tabs: it is an optional workspace
+// association and can be combined with any Git source (or the current checkout).
+// All sources funnel through `runCreate`, which drives the `workspace:create` stream.
 // Creation is handed to the app-level workspace-creation store. The dialog closes only
 // after successful creation, explicit cancellation, or a click outside the modal panel.
 //
@@ -30,9 +32,16 @@
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { GitBranch, GitPullRequest, CircleDot, Check } from 'lucide-react';
+import {
+  GitBranch,
+  GitPullRequest,
+  CircleDot,
+  Check,
+  Ticket,
+} from 'lucide-react';
 import type { CreateWorkspaceReq } from '@shared/models';
 import type { IssueListItem, PrListItem } from '@shared/github';
+import type { JiraIssueSummary } from '@shared/jira';
 import { invoke, subscribeStream } from '@renderer/ipc';
 import { useWorkspacesStore } from '@renderer/stores/workspaces';
 import { useComposerStore } from '@renderer/stores/composer';
@@ -199,6 +208,9 @@ export function NewWorkspaceDialog({
   const [selectedIssue, setSelectedIssue] = useState<IssueListItem | null>(
     null,
   );
+  const [selectedJira, setSelectedJira] = useState<JiraIssueSummary | null>(
+    null,
+  );
   const [location, setLocation] = useState<'project' | 'worktree'>('worktree');
   const [workspaceName, setWorkspaceName] = useState('');
   const [worktreeName, setWorktreeName] = useState('');
@@ -212,6 +224,13 @@ export function NewWorkspaceDialog({
   // PR / issue list state (loaded lazily when the matching tab opens).
   const [prs, setPrs] = useState<PrListItem[] | null>(null);
   const [issues, setIssues] = useState<IssueListItem[] | null>(null);
+  const [jiraIssues, setJiraIssues] = useState<JiraIssueSummary[] | null>(null);
+  const [jiraExpanded, setJiraExpanded] = useState(false);
+  const [jiraFilter, setJiraFilter] = useState('');
+  const [jiraExact, setJiraExact] = useState('');
+  const [jiraExactLoading, setJiraExactLoading] = useState(false);
+  const [jiraListLoading, setJiraListLoading] = useState(false);
+  const [jiraListError, setJiraListError] = useState<string | null>(null);
   const [listLoading, setListLoading] = useState(false);
   // Set when a list fetch rejects (typically "no account connected") → empty state.
   const [listError, setListError] = useState<string | null>(null);
@@ -367,6 +386,35 @@ export function NewWorkspaceDialog({
     };
   }, [activeTab, projectId, githubReload]);
 
+  // Jira is an optional association, not a Git source. Load its bounded picker
+  // independently when the separate Jira section is expanded.
+  useEffect(() => {
+    if (projectId === null || !jiraExpanded) return;
+
+    let active = true;
+    setJiraListLoading(true);
+    setJiraListError(null);
+    void invoke('jira:listIssues', { projectId })
+      .then((rows) => {
+        if (active) setJiraIssues(rows);
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setJiraIssues([]);
+          setJiraListError(
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setJiraListLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [jiraExpanded, projectId]);
+
   function handleClose(): void {
     onClose();
   }
@@ -436,6 +484,31 @@ export function NewWorkspaceDialog({
     setSelectedIssue(issue);
   }
 
+  function handleSelectJira(issue: JiraIssueSummary): void {
+    setSelectedJira(issue);
+    setJiraExpanded(false);
+    const titleSlug = normalizeWorktreeName(issue.title) || 'issue';
+    const displayName = `${issue.key}-${titleSlug}`.slice(0, 96);
+    const gitName = normalizeWorktreeName(displayName);
+    setWorkspaceName(displayName);
+    setWorktreeName(gitName);
+    setBranchName(gitName);
+  }
+
+  async function loadExactJira(): Promise<void> {
+    const value = jiraExact.trim();
+    if (value === '' || jiraExactLoading) return;
+    setJiraExactLoading(true);
+    setJiraListError(null);
+    try {
+      handleSelectJira(await invoke('jira:getIssue', { issueKeyOrUrl: value }));
+    } catch (error) {
+      setJiraListError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setJiraExactLoading(false);
+    }
+  }
+
   function handleCreate(): void {
     if (
       customWorkspaceNameInvalid ||
@@ -443,10 +516,14 @@ export function NewWorkspaceDialog({
       customBranchInvalid
     )
       return;
+    const jiraAssociation = selectedJira
+      ? { jiraIssueKeyOrUrl: selectedJira.key }
+      : {};
     if (selectedLocation === 'project') {
       runCreate({
         ...locationOptions(),
         sourceKind: 'branch',
+        ...jiraAssociation,
       });
       return;
     }
@@ -455,6 +532,7 @@ export function NewWorkspaceDialog({
         ...locationOptions(),
         baseBranch: selectedBranch.ref,
         sourceKind: 'branch',
+        ...jiraAssociation,
       });
       return;
     }
@@ -463,6 +541,7 @@ export function NewWorkspaceDialog({
         ...locationOptions(),
         sourceKind: 'pr',
         sourceRef: String(selectedPr.number),
+        ...jiraAssociation,
       });
       return;
     }
@@ -473,9 +552,11 @@ export function NewWorkspaceDialog({
           ...locationOptions(),
           sourceKind: 'github_issue',
           sourceRef: String(selectedIssue.number),
+          ...jiraAssociation,
         },
         (workspaceId) => setPendingPrompt(workspaceId, prompt),
       );
+      return;
     }
   }
 
@@ -546,6 +627,16 @@ export function NewWorkspaceDialog({
       ),
     [issues, sourceFilter],
   );
+  const jiraRows = useMemo(
+    () =>
+      (jiraIssues ?? []).filter((issue) =>
+        matchesFilter(
+          `${issue.key} ${issue.title} ${issue.status}`,
+          jiraFilter,
+        ),
+      ),
+    [jiraIssues, jiraFilter],
+  );
   const canCreate =
     !isStreaming &&
     !customWorkspaceNameInvalid &&
@@ -587,7 +678,7 @@ export function NewWorkspaceDialog({
         }}
       >
         <div
-          className="relative w-full max-w-md rounded-4 border border-border-1 bg-surface-overlay shadow-4"
+          className="relative max-h-[calc(100vh-2rem)] w-full max-w-md overflow-y-auto rounded-4 border border-border-1 bg-surface-overlay shadow-4"
           onClick={(e) => e.stopPropagation()}
         >
           {/* Header */}
@@ -1070,6 +1161,168 @@ export function NewWorkspaceDialog({
                 )}
               </>
             ) : null}
+
+            <section
+              className="mt-4 border-t border-border-1 pt-4"
+              data-testid="jira-section"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-xs font-medium uppercase tracking-caps text-fg-3">
+                    Jira issue
+                  </h3>
+                  <p className="mt-1 text-xs text-fg-3">
+                    Optional link, independent of the Git source above.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={isStreaming}
+                  onClick={() => setJiraExpanded((expanded) => !expanded)}
+                  data-testid="jira-link-toggle"
+                >
+                  {jiraExpanded
+                    ? 'Done'
+                    : selectedJira
+                      ? 'Change'
+                      : 'Link issue'}
+                </Button>
+              </div>
+
+              {selectedJira ? (
+                <div
+                  className="mt-3 flex items-center gap-3 rounded-2 border border-accent bg-accent-muted px-3 py-2"
+                  data-testid="selected-jira-issue"
+                >
+                  <Ticket
+                    className="h-4 w-4 shrink-0 text-accent"
+                    aria-hidden
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm text-fg-1">
+                      {selectedJira.title}
+                    </span>
+                    <span className="text-xs text-fg-3">
+                      {selectedJira.key} · {selectedJira.status}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    className="text-xs font-medium text-fg-2 hover:text-fg-1 disabled:opacity-50"
+                    disabled={isStreaming}
+                    onClick={() => setSelectedJira(null)}
+                    data-testid="jira-unlink"
+                  >
+                    Remove
+                  </button>
+                </div>
+              ) : null}
+
+              {jiraExpanded ? (
+                <div
+                  className="mt-3 rounded-2 border border-border-1 bg-surface-well p-3"
+                  data-testid="jira-picker"
+                >
+                  <label className="text-xs font-medium text-fg-2">
+                    Exact issue key or active-site URL
+                  </label>
+                  <div className="mt-2 flex gap-2">
+                    <Input
+                      value={jiraExact}
+                      onChange={(event) => setJiraExact(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault();
+                          void loadExactJira();
+                        }
+                      }}
+                      placeholder="TEAM-123"
+                      disabled={isStreaming || jiraExactLoading}
+                      data-testid="jira-exact-input"
+                      className="min-w-0 flex-1"
+                    />
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => void loadExactJira()}
+                      disabled={
+                        isStreaming ||
+                        jiraExactLoading ||
+                        jiraExact.trim() === ''
+                      }
+                      data-testid="jira-exact-load"
+                    >
+                      {jiraExactLoading ? 'Loading…' : 'Load'}
+                    </Button>
+                  </div>
+
+                  <Input
+                    value={jiraFilter}
+                    onChange={(event) => setJiraFilter(event.target.value)}
+                    placeholder="Search recent Jira issues"
+                    disabled={isStreaming}
+                    data-testid="jira-filter"
+                    className="mt-3"
+                  />
+
+                  {jiraListLoading ? (
+                    <p className="py-4 text-center text-xs text-fg-3">
+                      Loading Jira issues…
+                    </p>
+                  ) : null}
+
+                  {!jiraListLoading && jiraListError ? (
+                    <p
+                      className="mt-3 rounded-2 border border-danger/30 bg-danger-muted px-3 py-2 text-xs text-danger"
+                      data-testid="jira-list-error"
+                    >
+                      {jiraListError}
+                    </p>
+                  ) : null}
+
+                  {!jiraListLoading && jiraListError === null ? (
+                    jiraRows.length > 0 ? (
+                      <ul
+                        className="mt-3 max-h-40 space-y-1 overflow-y-auto"
+                        data-testid="jira-issue-list"
+                      >
+                        {jiraRows.map((issue) => (
+                          <li key={issue.key}>
+                            <button
+                              type="button"
+                              disabled={isStreaming}
+                              onClick={() => handleSelectJira(issue)}
+                              data-testid="jira-issue-item"
+                              data-issue-key={issue.key}
+                              className="group flex w-full items-center gap-3 rounded-2 border border-transparent bg-surface-overlay px-3 py-2 text-left transition-colors duration-fast ease-out hover:bg-bg-4 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              <Ticket
+                                className="h-4 w-4 shrink-0 text-fg-3"
+                                aria-hidden
+                              />
+                              <span className="min-w-0 flex-1">
+                                <span className="block truncate text-sm text-fg-1">
+                                  {issue.title}
+                                </span>
+                                <span className="text-xs text-fg-3">
+                                  {issue.key} · {issue.status}
+                                </span>
+                              </span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="py-4 text-center text-xs text-fg-3">
+                        No recent Jira work items. Configure project keys in
+                        Project Settings or load an exact issue above.
+                      </p>
+                    )
+                  ) : null}
+                </div>
+              ) : null}
+            </section>
 
             <div className="mt-4 flex justify-end gap-2 border-t border-border-1 pt-4">
               {creationRunId !== null && creation?.runId === creationRunId ? (

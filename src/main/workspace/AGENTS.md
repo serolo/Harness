@@ -8,3 +8,8 @@
   current or legacy app-managed worktree root.
 - Never fall back to filesystem deletion for an arbitrary persisted path. Paths outside those
   managed roots must fail closed with a typed error.
+- Create-from-Jira resolves the work item through ACLI before Git work starts and passes a
+  main-only trusted snapshot into workspace persistence. The workspace row and Jira cache
+  columns are inserted together; renderer-provided summaries are never persisted.
+- `sourceKind/sourceRef` are immutable creation provenance for Jira-seeded workspaces.
+  Detaching or replacing the active `jiraIssue` association must not rewrite that history.

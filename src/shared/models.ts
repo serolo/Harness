@@ -5,6 +5,7 @@
 // (e.g. INTEGER booleans) to/from these DTOs explicitly.
 
 import type { AgentEvent, AgentMode, HarnessId } from './harness';
+import type { WorkspaceJiraIssue } from './jira';
 
 /** Lifecycle status of a workspace (spec §3 `workspaces.status`, §5.1). */
 export type WorkspaceStatus =
@@ -12,7 +13,7 @@ export type WorkspaceStatus =
 
 /** Where a workspace was created from (spec §3 `workspaces.source_kind`). */
 export type WorkspaceSourceKind =
-  'none' | 'branch' | 'pr' | 'github_issue' | 'linear_issue';
+  'none' | 'branch' | 'pr' | 'github_issue' | 'linear_issue' | 'jira_issue';
 
 /** Whether Harness owns an added git worktree or uses the project's checkout. */
 export type WorkspaceLocation = 'worktree' | 'project';
@@ -52,6 +53,8 @@ export interface Workspace {
   isUnread?: boolean;
   /** User-controlled pin; pinned workspaces sort before unpinned siblings. */
   isPinned?: boolean;
+  /** Primary Jira work item associated with this workspace, when present. */
+  jiraIssue?: WorkspaceJiraIssue | null;
 }
 
 /**
@@ -80,6 +83,8 @@ export interface CreateWorkspaceReq {
   sourceRef?: string;
   /** Create an isolated worktree (default), or use the project's current checkout. */
   location?: WorkspaceLocation;
+  /** Optional Jira work item to associate atomically, independent of Git provenance. */
+  jiraIssueKeyOrUrl?: string;
 }
 
 /**

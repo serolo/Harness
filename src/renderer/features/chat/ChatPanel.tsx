@@ -981,112 +981,6 @@ export function ChatPanel({
       className="flex h-full min-h-0 flex-col bg-surface-app"
       data-testid="chat-panel"
     >
-      <div className="flex h-9 shrink-0 items-center justify-between border-b border-border-1 bg-surface-panel px-3">
-        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-          {chatContexts.map((context, index) => (
-            <div
-              key={context.id}
-              className={`group flex h-7 shrink-0 items-center border-b-2 pl-2 text-xs font-medium transition-colors ${
-                activeTab === context.id
-                  ? 'border-accent text-fg-1'
-                  : 'border-transparent text-fg-3 hover:text-fg-1'
-              }`}
-              data-testid={index === 0 ? 'chat-tab' : 'chat-context-tab'}
-              role="tab"
-              aria-selected={activeTab === context.id}
-            >
-              {editingContextId === context.id ? (
-                <input
-                  autoFocus
-                  value={contextNameDraft}
-                  aria-label="Chat context name"
-                  data-testid="chat-context-name-input"
-                  className="h-6 w-28 rounded-1 border border-border-2 bg-surface-well px-1.5 text-xs text-fg-1 outline-none focus:border-accent"
-                  onChange={(event) => setContextNameDraft(event.target.value)}
-                  onBlur={() => void finishRenameContext()}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') void finishRenameContext();
-                    if (event.key === 'Escape') setEditingContextId(null);
-                  }}
-                />
-              ) : (
-                <button
-                  type="button"
-                  className="h-full max-w-32 truncate"
-                  title={`${context.label} — double-click to rename`}
-                  onClick={() => selectChatTab(context.id)}
-                  onDoubleClick={() => beginRenameContext(context)}
-                >
-                  {context.label}
-                </button>
-              )}
-              <button
-                type="button"
-                className="ml-1 rounded-1 p-1 text-fg-3 opacity-0 transition-opacity hover:bg-bg-3 hover:text-fg-1 focus:opacity-100 group-hover:opacity-100"
-                aria-label={`Rename ${context.label}`}
-                onClick={() => beginRenameContext(context)}
-              >
-                <Pencil className="h-3 w-3" aria-hidden />
-              </button>
-              <button
-                type="button"
-                className="ml-1 rounded-1 p-1 text-fg-3 opacity-0 transition-opacity hover:bg-bg-3 hover:text-fg-1 focus:opacity-100 group-hover:opacity-100"
-                aria-label={`Close ${context.label}`}
-                data-testid={`chat-context-close-${index}`}
-                onClick={() => void closeChatContext(context.id)}
-              >
-                <X className="h-3 w-3" aria-hidden />
-              </button>
-            </div>
-          ))}
-          {fileTabs.map((tab) => (
-            <div
-              key={tab.id}
-              className={`flex h-7 max-w-48 shrink-0 items-center gap-1 border-b-2 px-2 text-xs transition-colors ${
-                activeTab === tab.id
-                  ? 'border-accent text-fg-1'
-                  : 'border-transparent text-fg-3 hover:text-fg-1'
-              }`}
-              data-testid="chat-file-tab"
-            >
-              <button
-                type="button"
-                className="flex min-w-0 items-center gap-1"
-                title={tab.path}
-                aria-selected={activeTab === tab.id}
-                onClick={() => setActiveTab(tab.id)}
-              >
-                <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                <span className="truncate">{labelForPath(tab.path)}</span>
-              </button>
-              <button
-                type="button"
-                className="rounded-1 p-0.5 text-fg-3 hover:bg-bg-3 hover:text-fg-1"
-                aria-label={`Close ${tab.path}`}
-                onClick={() => closeFileTab(tab.id)}
-              >
-                <X className="h-3 w-3" aria-hidden />
-              </button>
-            </div>
-          ))}
-          <button
-            type="button"
-            className="ml-1 rounded-1 p-1 text-fg-3 transition-colors duration-fast ease-out hover:bg-bg-3 hover:text-fg-1 disabled:cursor-not-allowed disabled:opacity-40"
-            aria-label="New chat"
-            data-testid="chat-new"
-            onClick={() => void startNewChat()}
-          >
-            <Plus className="h-4 w-4" aria-hidden />
-          </button>
-        </div>
-        <button
-          type="button"
-          className="rounded-1 p-1 text-fg-3 transition-colors duration-fast ease-out hover:bg-bg-3 hover:text-fg-1"
-          aria-label="Chat history"
-        >
-          <History className="h-4 w-4" aria-hidden />
-        </button>
-      </div>
       {workspacePrError ? (
         <div
           className="flex shrink-0 items-start justify-between gap-3 border-b border-danger bg-danger-muted px-4 py-2 text-sm text-danger"
@@ -1170,6 +1064,146 @@ export function ChatPanel({
           </span>
         </button>
       ) : null}
+      <div
+        className="flex h-10 shrink-0 items-center gap-1 border-b border-border-1 bg-surface-panel p-1.5"
+        data-testid="center-tabs"
+      >
+        <div
+          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto rounded-full bg-bg-3 p-0.5"
+          role="tablist"
+          aria-label="Workspace chat tabs"
+        >
+          {chatContexts.map((context, index) => {
+            const selected = activeTab === context.id;
+            const busy = isContextBusy(context);
+            return (
+              <div
+                key={context.id}
+                className={`group relative flex h-7 min-w-40 flex-1 basis-0 items-center rounded-full border px-8 text-center text-xs font-medium transition-colors ${
+                  selected
+                    ? 'border-border-2 bg-surface-card text-fg-1 shadow-1'
+                    : 'border-transparent text-fg-3 hover:bg-surface-card hover:text-fg-1'
+                }`}
+                data-testid={index === 0 ? 'chat-tab' : 'chat-context-tab'}
+                role="tab"
+                aria-selected={selected}
+              >
+                {editingContextId === context.id ? (
+                  <input
+                    autoFocus
+                    value={contextNameDraft}
+                    aria-label="Chat context name"
+                    data-testid="chat-context-name-input"
+                    className="h-6 min-w-0 flex-1 rounded-1 border border-border-2 bg-surface-well px-1.5 text-center text-xs text-fg-1 outline-none focus:border-accent"
+                    onChange={(event) =>
+                      setContextNameDraft(event.target.value)
+                    }
+                    onBlur={() => void finishRenameContext()}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') void finishRenameContext();
+                      if (event.key === 'Escape') setEditingContextId(null);
+                    }}
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    className="h-full min-w-0 flex-1 truncate text-center"
+                    title={`${context.label} — double-click to rename`}
+                    onClick={() => selectChatTab(context.id)}
+                    onDoubleClick={() => beginRenameContext(context)}
+                  >
+                    {context.label}
+                  </button>
+                )}
+                {!selected || busy ? (
+                  <span
+                    className={`absolute right-3 h-2 w-2 rounded-full transition-opacity group-hover:opacity-0 ${
+                      busy ? 'animate-pulse bg-accent' : 'bg-fg-3'
+                    }`}
+                    data-testid="chat-tab-status"
+                    aria-hidden="true"
+                  />
+                ) : null}
+                <span className="absolute right-1 flex items-center opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                  <button
+                    type="button"
+                    className="rounded-full p-1 text-fg-3 hover:bg-bg-3 hover:text-fg-1"
+                    aria-label={`Rename ${context.label}`}
+                    onClick={() => beginRenameContext(context)}
+                  >
+                    <Pencil className="h-3 w-3" aria-hidden />
+                  </button>
+                  <button
+                    type="button"
+                    className="rounded-full p-1 text-fg-3 hover:bg-bg-3 hover:text-fg-1"
+                    aria-label={`Close ${context.label}`}
+                    data-testid={`chat-context-close-${index}`}
+                    onClick={() => void closeChatContext(context.id)}
+                  >
+                    <X className="h-3 w-3" aria-hidden />
+                  </button>
+                </span>
+              </div>
+            );
+          })}
+          {fileTabs.map((tab) => {
+            const selected = activeTab === tab.id;
+            return (
+              <div
+                key={tab.id}
+                className={`group relative flex h-7 min-w-40 flex-1 basis-0 items-center rounded-full border px-8 text-xs transition-colors ${
+                  selected
+                    ? 'border-border-2 bg-surface-card text-fg-1 shadow-1'
+                    : 'border-transparent text-fg-3 hover:bg-surface-card hover:text-fg-1'
+                }`}
+                data-testid="chat-file-tab"
+                role="tab"
+                aria-selected={selected}
+              >
+                <button
+                  type="button"
+                  className="flex h-full min-w-0 flex-1 items-center justify-center gap-1"
+                  title={tab.path}
+                  onClick={() => setActiveTab(tab.id)}
+                >
+                  <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                  <span className="truncate">{labelForPath(tab.path)}</span>
+                </button>
+                {!selected ? (
+                  <span
+                    className="absolute right-3 h-2 w-2 rounded-full bg-fg-3 transition-opacity group-hover:opacity-0"
+                    aria-hidden="true"
+                  />
+                ) : null}
+                <button
+                  type="button"
+                  className="absolute right-1 rounded-full p-1 text-fg-3 opacity-0 transition-opacity hover:bg-bg-3 hover:text-fg-1 focus:opacity-100 group-hover:opacity-100"
+                  aria-label={`Close ${tab.path}`}
+                  onClick={() => closeFileTab(tab.id)}
+                >
+                  <X className="h-3 w-3" aria-hidden />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          className="rounded-full p-1.5 text-fg-3 transition-colors duration-fast ease-out hover:bg-bg-3 hover:text-fg-1 disabled:cursor-not-allowed disabled:opacity-40"
+          aria-label="New chat"
+          data-testid="chat-new"
+          onClick={() => void startNewChat()}
+        >
+          <Plus className="h-4 w-4" aria-hidden />
+        </button>
+        <button
+          type="button"
+          className="rounded-full p-1.5 text-fg-3 transition-colors duration-fast ease-out hover:bg-bg-3 hover:text-fg-1"
+          aria-label="Chat history"
+        >
+          <History className="h-4 w-4" aria-hidden />
+        </button>
+      </div>
       {activeFile ? (
         <FileViewer
           key={activeFile.id}

@@ -285,6 +285,13 @@ function assertWorkspaceFilePath(path: unknown): asserts path is string {
   }
 }
 
+function assertGitWorkspaceFilePath(path: unknown): asserts path is string {
+  assertWorkspaceFilePath(path);
+  if (path.length > 4_096) {
+    throw new AppError('invalid_input', 'Git path is too long');
+  }
+}
+
 function resolveWorkspaceFile(worktreePath: string, filePath: string): string {
   const root = resolve(worktreePath);
   const target = resolve(root, filePath);
@@ -293,6 +300,47 @@ function resolveWorkspaceFile(worktreePath: string, filePath: string): string {
     throw new AppError('invalid_input', 'file path must stay inside workspace');
   }
   return target;
+}
+
+/** Resolve a renderer workspace id to its persisted checkout; paths never cross IPC. */
+async function resolveWorkspaceCheckout(
+  ctx: AppContext,
+  workspaceId: string,
+): Promise<string> {
+  assertWorkspaceId(workspaceId);
+  const workspace = await ctx.workspaces.get(workspaceId);
+  if (workspace === null || workspace.worktreePath === null) {
+    throw new AppError('not_found', 'workspace checkout is unavailable');
+  }
+  return workspace.worktreePath;
+}
+
+/** Validate bounded repo-relative Git pathspecs and prove they stay in the checkout. */
+function validatedGitPaths(
+  paths: unknown,
+  worktreePath: string,
+): string[] | undefined {
+  if (paths === undefined) return undefined;
+  if (!Array.isArray(paths) || paths.length === 0 || paths.length > 10_000) {
+    throw new AppError('invalid_input', 'Git paths must be a non-empty list');
+  }
+  const validated: string[] = [];
+  for (const path of paths) {
+    assertGitWorkspaceFilePath(path);
+    resolveWorkspaceFile(worktreePath, path);
+    if (!validated.includes(path)) validated.push(path);
+  }
+  return validated;
+}
+
+/** Invalidate cached comparisons and tell every renderer to refresh this workspace. */
+function announceGitChange(ctx: AppContext, workspaceId: string): void {
+  ctx.diff.invalidate(workspaceId);
+  emitAll(
+    BrowserWindow.getAllWindows().map((window) => window.webContents),
+    'diff:changed',
+    { workspaceId },
+  );
 }
 
 /**
@@ -2666,6 +2714,130 @@ export function registerIpc(ctx: AppContext): void {
       { workspaceId: req.workspaceId },
     );
     return workspace;
+  });
+
+  // Git workbench — current HEAD/index/worktree state. The checkout path is resolved
+  // from persistence and never accepted from or returned to the renderer.
+  handle('git:workingChanges', async (req) => {
+    const worktreePath = await resolveWorkspaceCheckout(ctx, req.workspaceId);
+    const [status, changes, upstream] = await Promise.all([
+      ctx.git.status(worktreePath),
+      ctx.git.workingChanges(worktreePath),
+      ctx.git.upstreamBranch(worktreePath),
+    ]);
+    return {
+      branch: status.branch,
+      upstream,
+      ahead: status.ahead,
+      behind: status.behind,
+      unstaged: changes.unstaged,
+      staged: changes.staged,
+    };
+  });
+
+  handle('git:fileChange', async (req) => {
+    await resolveWorkspaceCheckout(ctx, req.workspaceId);
+    assertGitWorkspaceFilePath(req.path);
+    if (req.area !== 'staged' && req.area !== 'unstaged') {
+      throw new AppError('invalid_input', 'change area is invalid');
+    }
+    return ctx.diff.workingFileDiff(req.workspaceId, req.path, req.area);
+  });
+
+  handle('git:stage', async (req) => {
+    const worktreePath = await resolveWorkspaceCheckout(ctx, req.workspaceId);
+    const paths = validatedGitPaths(req.paths, worktreePath);
+    await ctx.git.stage(worktreePath, paths);
+    announceGitChange(ctx, req.workspaceId);
+  });
+
+  handle('git:unstage', async (req) => {
+    const worktreePath = await resolveWorkspaceCheckout(ctx, req.workspaceId);
+    const paths = validatedGitPaths(req.paths, worktreePath);
+    await ctx.git.unstage(worktreePath, paths);
+    announceGitChange(ctx, req.workspaceId);
+  });
+
+  handle('git:commit', async (req) => {
+    const worktreePath = await resolveWorkspaceCheckout(ctx, req.workspaceId);
+    if (
+      typeof req.subject !== 'string' ||
+      req.subject.trim() === '' ||
+      req.subject.length > 500 ||
+      /[\p{Cc}\p{Cf}]/u.test(req.subject)
+    ) {
+      throw new AppError('invalid_input', 'commit subject is required');
+    }
+    if (
+      req.description !== undefined &&
+      (typeof req.description !== 'string' ||
+        req.description.length > 100_000 ||
+        req.description.includes('\0'))
+    ) {
+      throw new AppError('invalid_input', 'commit description is invalid');
+    }
+    const subject = req.subject.trim();
+    const description = req.description?.trim() ?? '';
+    const result = await ctx.git.commitStaged(
+      worktreePath,
+      description === '' ? subject : `${subject}\n\n${description}`,
+    );
+    announceGitChange(ctx, req.workspaceId);
+    return result;
+  });
+
+  handle('git:push', async (req) => {
+    const worktreePath = await resolveWorkspaceCheckout(ctx, req.workspaceId);
+    const status = await ctx.git.status(worktreePath);
+    if (status.branch === null) {
+      throw new AppError('conflict', 'cannot push a detached HEAD');
+    }
+    const hasUpstream = await ctx.git.hasUpstream(worktreePath);
+    await ctx.git.push(worktreePath, 'origin', status.branch, {
+      setUpstream: !hasUpstream,
+    });
+    announceGitChange(ctx, req.workspaceId);
+  });
+
+  handle('git:stash', async (req) => {
+    const worktreePath = await resolveWorkspaceCheckout(ctx, req.workspaceId);
+    await ctx.git.stash(worktreePath);
+    announceGitChange(ctx, req.workspaceId);
+  });
+
+  handle('git:listStashes', async (req) => {
+    const worktreePath = await resolveWorkspaceCheckout(ctx, req.workspaceId);
+    return ctx.git.listStashes(worktreePath);
+  });
+
+  handle('git:popStash', async (req) => {
+    const worktreePath = await resolveWorkspaceCheckout(ctx, req.workspaceId);
+    if (
+      typeof req.stashRef !== 'string' ||
+      !/^stash@\{\d+\}$/.test(req.stashRef)
+    ) {
+      throw new AppError('invalid_input', 'stash reference is invalid');
+    }
+    await ctx.git.popStash(worktreePath, req.stashRef);
+    announceGitChange(ctx, req.workspaceId);
+  });
+
+  handle('git:applyStash', async (req) => {
+    const worktreePath = await resolveWorkspaceCheckout(ctx, req.workspaceId);
+    if (
+      typeof req.stashRef !== 'string' ||
+      !/^stash@\{\d+\}$/.test(req.stashRef)
+    ) {
+      throw new AppError('invalid_input', 'stash reference is invalid');
+    }
+    if (typeof req.deleteAfterApply !== 'boolean') {
+      throw new AppError(
+        'invalid_input',
+        'delete-after-apply option is invalid',
+      );
+    }
+    await ctx.git.applyStash(worktreePath, req.stashRef, req.deleteAfterApply);
+    announceGitChange(ctx, req.workspaceId);
   });
 
   // diff:query — explicit target/scope comparison used by the Git menu.

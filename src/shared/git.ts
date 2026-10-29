@@ -15,3 +15,32 @@ export interface GitSshKey {
   /** Where this identity was discovered. */
   source: 'ssh-dir' | 'gitconfig' | 'ssh-config';
 }
+
+/** Which side of the Git index a working-tree change belongs to. APPEND-ONLY. */
+export type GitWorkingArea = 'unstaged' | 'staged';
+
+/** One changed file in the Fork-style Git workbench. APPEND-ONLY. */
+export interface GitWorkingFile {
+  path: string;
+  oldPath: string | null;
+  change: 'added' | 'modified' | 'deleted' | 'renamed';
+  additions: number;
+  deletions: number;
+}
+
+/** Current branch and index/worktree state for the Git workbench. APPEND-ONLY. */
+export interface GitWorkingState {
+  branch: string | null;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  unstaged: GitWorkingFile[];
+  staged: GitWorkingFile[];
+}
+
+/** One entry in the workspace's local Git stash stack. APPEND-ONLY. */
+export interface GitStashEntry {
+  ref: string;
+  message: string;
+  createdAt: number;
+}

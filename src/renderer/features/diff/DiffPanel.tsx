@@ -1,19 +1,24 @@
-// Git changes panel: a compact changes overview by default, with file review details
-// opened on selection. Review comments and checkpoints remain available without crowding
-// the always-visible file list.
+// Git workspace: a Fork-inspired staging workbench, branch-only commit history,
+// and lazy All Files browser.
 
 import { useEffect, useState } from 'react';
-import { ArrowDown, Eye, GitPullRequest } from 'lucide-react';
+import { ArrowDown, ArrowUp, Eye, GitPullRequest } from 'lucide-react';
 import type { DiffQuery } from '@shared/review';
-import { Button, PanelTab, PanelTabBar } from '@renderer/components/ui';
+import {
+  Button,
+  PanelTab,
+  PanelTabBar,
+  Tooltip,
+} from '@renderer/components/ui';
 import { invoke } from '@renderer/ipc';
 import { useWorkspacePr } from '@renderer/features/github/useWorkspacePr';
-import { FileTree } from './FileTree';
-import { DiffView } from './DiffView';
-import { CommentRail } from './CommentRail';
 import { CommitFilter } from './CommitFilter';
+import { GitWorkbench } from './GitWorkbench';
+import { StashSplitButton } from './StashSplitButton';
 import { useDiff } from './useDiff';
+import { useGitWorkbench } from './useGitWorkbench';
 import { WorkspaceFileTree } from './WorkspaceFileTree';
+import { BranchHistory } from './BranchHistory';
 
 export interface DiffPanelProps {
   workspaceId: string | null;
@@ -25,14 +30,15 @@ export interface DiffPanelProps {
   ) => void;
 }
 
+type GitView = 'changes' | 'history' | 'all';
+
 export function DiffPanel({
   workspaceId,
   workspaceBranch = null,
   workspacePrNumber = null,
   onInspectFile,
 }: DiffPanelProps): React.JSX.Element {
-  const [view, setView] = useState<'all' | 'changes'>('changes');
-  const [pullingFor, setPullingFor] = useState<string | null>(null);
+  const [view, setView] = useState<GitView>('changes');
   const pullRequestQuery = useWorkspacePr({
     workspaceId,
     branch: workspaceBranch,
@@ -41,6 +47,7 @@ export function DiffPanel({
   const pullRequest = pullRequestQuery.data;
   const {
     diffSet,
+    loadingDiff,
     selectedPath,
     selectFile,
     fileDiff,
@@ -56,10 +63,15 @@ export function DiffPanel({
     sendCommentsToAgent,
     runReview,
   } = useDiff(workspaceId);
+  const workbench = useGitWorkbench(workspaceId);
 
   useEffect(() => {
     setView('changes');
   }, [workspaceId]);
+
+  useEffect(() => {
+    if (view === 'changes') selectFile(workbench.selection?.path ?? null);
+  }, [view, workbench.selection, selectFile]);
 
   if (!workspaceId) {
     return (
@@ -73,30 +85,32 @@ export function DiffPanel({
   }
 
   const files = diffSet?.files ?? [];
-  const hasChanges = files.length > 0;
-  const behind = menuInfo?.behind ?? 0;
-  const hasUncommittedChanges = (menuInfo?.uncommittedFileCount ?? 0) > 0;
+  const workingState = workbench.state;
+  const workingCount =
+    (workingState?.unstaged.length ?? 0) + (workingState?.staged.length ?? 0);
+  const dirty = workingCount > 0;
+  const pullDisabled =
+    workbench.busy !== null || dirty || workingState?.upstream == null;
+  const pullTitle =
+    workingState?.upstream == null
+      ? 'No upstream branch is configured.'
+      : dirty
+        ? 'Commit, stash, or discard local changes before pulling.'
+        : workingState.behind > 0
+          ? `Current branch is behind its upstream by ${workingState.behind} commit${workingState.behind === 1 ? '' : 's'}`
+          : `Pull from ${workingState.upstream}`;
+  const pushTitle =
+    workingState?.branch == null
+      ? 'No current branch is available to push.'
+      : workingState.ahead > 0
+        ? `${workingState.ahead} commit${workingState.ahead === 1 ? '' : 's'} ready to push to origin.`
+        : `Push ${workingState.branch} to origin.`;
 
-  const pullBranch = async (): Promise<void> => {
-    if (
-      !workspaceId ||
-      behind <= 0 ||
-      hasUncommittedChanges ||
-      pullingFor === workspaceId
-    ) {
-      return;
-    }
-
-    setPullingFor(workspaceId);
-    try {
-      await invoke('git:pull', { workspaceId });
-    } catch {
-      window.alert(
-        'Failed to pull the latest commits from the upstream branch.',
-      );
-    } finally {
-      setPullingFor((current) => (current === workspaceId ? null : current));
-    }
+  const openPullRequest = (): void => {
+    if (!pullRequest?.url) return;
+    void invoke('github:openPrUrl', { url: pullRequest.url }).catch(() => {
+      window.alert('Failed to open the pull request in your browser.');
+    });
   };
 
   return (
@@ -110,44 +124,64 @@ export function DiffPanel({
         actions={
           <>
             {pullRequest?.url ? (
+              <Tooltip
+                content={`Open pull request #${pullRequest.number} in your browser.`}
+                side="bottom"
+              >
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="text-fg-2"
+                  data-testid="git-open-pr"
+                  title={`Open pull request #${pullRequest.number} in your browser.`}
+                  onClick={openPullRequest}
+                >
+                  <GitPullRequest className="h-4 w-4" aria-hidden="true" />
+                  Open PR
+                </Button>
+              </Tooltip>
+            ) : null}
+            <Tooltip content={pullTitle} side="bottom">
               <Button
                 variant="ghost"
                 size="sm"
                 className="text-fg-2"
-                data-testid="git-open-pr"
-                onClick={() => {
-                  void invoke('github:openPrUrl', {
-                    url: pullRequest.url,
-                  }).catch(() => {
-                    window.alert(
-                      'Failed to open the pull request in your browser.',
-                    );
-                  });
-                }}
-              >
-                <GitPullRequest className="h-4 w-4" aria-hidden="true" />
-                Open PR
-              </Button>
-            ) : null}
-            {behind > 0 ? (
-              <Button
-                variant="primary"
-                size="sm"
-                className="text-accent-fg"
                 data-testid="git-pull"
-                disabled={pullingFor === workspaceId || hasUncommittedChanges}
-                title={
-                  hasUncommittedChanges
-                    ? 'Commit or discard uncommitted changes before pulling.'
-                    : `Current branch is behind its upstream by ${behind} commit${behind === 1 ? '' : 's'}`
-                }
-                onClick={() => void pullBranch()}
+                disabled={pullDisabled}
+                title={pullTitle}
+                onClick={() => void workbench.pull()}
               >
                 <ArrowDown className="h-4 w-4" aria-hidden="true" />
-                {pullingFor === workspaceId ? 'Pulling…' : 'Pull'}
+                {workbench.busy === 'pull' ? 'Pulling…' : 'Pull'}
               </Button>
-            ) : null}
-            {view === 'changes' ? (
+            </Tooltip>
+            <Tooltip content={pushTitle} side="bottom">
+              <Button
+                variant="ghost"
+                size="sm"
+                className="text-fg-2"
+                data-testid="git-push"
+                disabled={
+                  workbench.busy !== null || workingState?.branch == null
+                }
+                title={pushTitle}
+                onClick={() => void workbench.push()}
+              >
+                <ArrowUp className="h-4 w-4" aria-hidden="true" />
+                {workbench.busy === 'push' ? 'Pushing…' : 'Push'}
+              </Button>
+            </Tooltip>
+            <StashSplitButton
+              canStash={dirty}
+              busy={workbench.busy}
+              stashes={workbench.stashes}
+              loading={workbench.loadingStashes}
+              error={workbench.stashError}
+              onLoad={workbench.loadStashes}
+              onStash={workbench.stash}
+              onApply={workbench.applyStash}
+            />
+            {view === 'history' ? (
               <>
                 <Button
                   variant="ghost"
@@ -164,12 +198,37 @@ export function DiffPanel({
                   scope={scope}
                   onTargetRefChange={setTargetRef}
                   onScopeChange={setScope}
+                  branchOnly
                 />
               </>
             ) : null}
           </>
         }
       >
+        <PanelTab
+          active={view === 'changes'}
+          onClick={() => setView('changes')}
+        >
+          <span className="flex items-center gap-2">
+            Changes <span className="text-fg-2">{workingCount}</span>
+          </span>
+        </PanelTab>
+        <PanelTab
+          active={view === 'history'}
+          onClick={() => {
+            selectFile(null);
+            const latestCommit = menuInfo?.commits[0];
+            if (latestCommit) {
+              setScope({ kind: 'commit', sha: latestCommit.sha });
+            }
+            setView('history');
+          }}
+        >
+          <span className="flex items-center gap-2">
+            History{' '}
+            <span className="text-fg-2">{menuInfo?.commits.length ?? 0}</span>
+          </span>
+        </PanelTab>
         <PanelTab
           active={view === 'all'}
           onClick={() => {
@@ -178,17 +237,6 @@ export function DiffPanel({
           }}
         >
           All files
-        </PanelTab>
-        <PanelTab
-          active={view === 'changes'}
-          onClick={() => {
-            selectFile(null);
-            setView('changes');
-          }}
-        >
-          <span className="flex items-center gap-2">
-            Changes <span className="text-fg-2">{files.length}</span>
-          </span>
         </PanelTab>
       </PanelTabBar>
 
@@ -199,57 +247,70 @@ export function DiffPanel({
             onSelectFile={(path) => {
               if (onInspectFile) onInspectFile(path);
               else {
-                setView('changes');
+                setView('history');
                 selectFile(path);
               }
             }}
           />
         </div>
-      ) : !hasChanges ? (
-        <div
-          className="flex min-h-0 flex-1 items-center justify-center p-6 text-sm text-fg-3"
-          data-testid="diff-no-changes"
-        >
-          No changes in this workspace.
-        </div>
-      ) : selectedPath ? (
-        <div className="flex min-h-0 flex-1" data-testid="diff-detail">
-          <div className="min-w-0 flex-1">
-            <DiffView
-              path={selectedPath}
-              fileDiff={fileDiff}
-              loading={loadingFileDiff}
-              onAddComment={(input) => {
-                void createComment({ filePath: selectedPath, ...input });
-              }}
-            />
-          </div>
-          <aside className="w-60 shrink-0 border-l border-border-1">
-            <CommentRail
-              comments={comments}
-              openCount={openComments.length}
-              onResolve={(id) => void resolveComment(id)}
-              onSendToAgent={() => void sendCommentsToAgent()}
-            />
-          </aside>
+      ) : view === 'changes' ? (
+        <div className="min-h-0 flex-1">
+          <GitWorkbench
+            state={workingState}
+            selection={workbench.selection}
+            fileDiff={workbench.fileDiff}
+            loading={workbench.loading}
+            loadingFileDiff={workbench.loadingFileDiff}
+            busy={workbench.busy}
+            error={workbench.error}
+            comments={comments}
+            openCommentCount={openComments.length}
+            onSelect={workbench.select}
+            onStage={workbench.stage}
+            onUnstage={workbench.unstage}
+            onCommit={workbench.commit}
+            onAddComment={(input) => {
+              if (!workbench.selection) return;
+              void createComment({
+                filePath: workbench.selection.path,
+                ...input,
+              });
+            }}
+            onResolveComment={(id) => void resolveComment(id)}
+            onSendComments={() => void sendCommentsToAgent()}
+          />
         </div>
       ) : (
-        <div className="min-h-0 flex-1" data-testid="diff-overview">
-          <FileTree
-            files={files}
+        <div className="min-h-0 flex-1">
+          <BranchHistory
+            commits={menuInfo?.commits ?? []}
+            loadingCommits={menuInfo === null}
+            currentBranch={menuInfo?.currentBranch ?? 'HEAD'}
+            targetRef={menuInfo?.targetRef ?? 'target branch'}
+            selectedCommitSha={scope.kind === 'commit' ? scope.sha : null}
+            files={loadingDiff || scope.kind !== 'commit' ? [] : files}
             selectedPath={selectedPath}
-            onSelect={(path) => {
-              if (onInspectFile) {
-                onInspectFile(
-                  path,
-                  menuInfo
-                    ? { targetRef: menuInfo.targetRef, scope }
-                    : undefined,
-                );
-                return;
+            fileDiff={fileDiff}
+            loading={loadingDiff || scope.kind !== 'commit'}
+            loadingFileDiff={loadingFileDiff}
+            comments={comments}
+            openCommentCount={openComments.length}
+            onSelectCommit={(sha) => setScope({ kind: 'commit', sha })}
+            onSelectFile={selectFile}
+            onOpenFile={(path) => {
+              if (onInspectFile && menuInfo && scope.kind === 'commit') {
+                onInspectFile(path, {
+                  targetRef: menuInfo.targetRef,
+                  scope,
+                });
               }
-              selectFile(path);
             }}
+            onAddComment={(input) => {
+              if (!selectedPath) return;
+              void createComment({ filePath: selectedPath, ...input });
+            }}
+            onResolveComment={(id) => void resolveComment(id)}
+            onSendComments={() => void sendCommentsToAgent()}
           />
         </div>
       )}

@@ -9,6 +9,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from '@renderer/app/App';
 import { invoke } from '@renderer/ipc';
 import { installPricingCatalog } from '@shared/billing';
+import '@renderer/monaco';
 import '@renderer/index.css';
 
 void invoke('pricing:getCatalog', undefined)

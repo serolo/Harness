@@ -14,6 +14,7 @@ import {
 import { QueryClientProvider } from '@tanstack/react-query';
 
 import { DiffPanel } from './DiffPanel';
+import { DiffView } from './DiffView';
 import { createQueryClient } from '@renderer/app/providers';
 import { useDiffStore } from '@renderer/stores/diff';
 import { useChatStore } from '@renderer/stores/chat';
@@ -27,16 +28,24 @@ import type {
 } from '@shared/review';
 import type { TurnStreamChunk } from '@shared/ipc';
 import type { PrSummary } from '@shared/github';
+import type { GitStashEntry, GitWorkingState } from '@shared/git';
 import type { Workspace } from '@shared/models';
 
 // Monaco cannot render in jsdom — stub the DiffEditor as a plain div so DiffView
 // mounts without pulling in the real editor.
 vi.mock('@monaco-editor/react', () => ({
-  DiffEditor: (props: { original?: string; modified?: string }) => (
+  DiffEditor: (props: {
+    original?: string;
+    modified?: string;
+    theme?: string;
+    options?: { compactMode?: boolean };
+  }) => (
     <div
       data-testid="monaco-diff"
       data-original={props.original}
       data-modified={props.modified}
+      data-theme={props.theme}
+      data-compact-mode={String(props.options?.compactMode)}
     />
   ),
   default: () => null,
@@ -133,6 +142,7 @@ function installApi(opts: {
   sendToAgentResult?: SendToAgentResult;
   stream?: ApiStub['stream'];
   diffSet?: DiffSet;
+  commits?: CommitInfo[];
   workspacePr?: PrSummary | null;
   workspacePrError?: Error;
   workspacePrOpenError?: Error;
@@ -142,6 +152,14 @@ function installApi(opts: {
   behind?: number;
   uncommittedFileCount?: number;
   pull?: () => Promise<void>;
+  workingState?: GitWorkingState;
+  stage?: (paths?: string[]) => Promise<void>;
+  unstage?: (paths?: string[]) => Promise<void>;
+  commit?: (subject: string, description?: string) => Promise<{ sha: string }>;
+  push?: () => Promise<void>;
+  stash?: () => Promise<void>;
+  stashes?: GitStashEntry[];
+  applyStash?: (stashRef: string, deleteAfterApply: boolean) => Promise<void>;
 }): ApiStub {
   const invoke = vi.fn((channel: string, req?: unknown) => {
     switch (channel) {
@@ -155,7 +173,7 @@ function installApi(opts: {
           currentBranch: 'agent/montpellier',
           targetRef,
           branches: opts.branches ?? ['origin/develop', 'origin/main'],
-          commits: COMMITS,
+          commits: opts.commits ?? COMMITS,
           uncommittedFileCount: opts.uncommittedFileCount ?? 1,
           behind: opts.behind ?? 0,
           comparisonBehind: opts.comparisonBehind ?? 0,
@@ -169,7 +187,7 @@ function installApi(opts: {
             : DIFF_SET,
         );
       case 'diff:commits':
-        return Promise.resolve(COMMITS);
+        return Promise.resolve(opts.commits ?? COMMITS);
       case 'diff:file':
         return Promise.resolve(FILE_DIFF);
       case 'diff:fileQuery':
@@ -236,6 +254,56 @@ function installApi(opts: {
           : Promise.resolve(undefined);
       case 'git:pull':
         return opts.pull?.() ?? Promise.resolve(undefined);
+      case 'git:workingChanges': {
+        if (opts.workingState) return Promise.resolve(opts.workingState);
+        const files = opts.diffSet?.files ?? UNCOMMITTED_DIFF_SET.files;
+        const clean = opts.uncommittedFileCount === 0 || files.length === 0;
+        return Promise.resolve({
+          branch: 'agent/montpellier',
+          upstream: 'origin/main',
+          ahead: 0,
+          behind: opts.behind ?? 0,
+          unstaged: clean ? [] : files,
+          staged: [],
+        } satisfies GitWorkingState);
+      }
+      case 'git:fileChange':
+        return Promise.resolve(FILE_DIFF);
+      case 'git:stage':
+        return (
+          opts.stage?.((req as { paths?: string[] } | undefined)?.paths) ??
+          Promise.resolve(undefined)
+        );
+      case 'git:unstage':
+        return (
+          opts.unstage?.((req as { paths?: string[] } | undefined)?.paths) ??
+          Promise.resolve(undefined)
+        );
+      case 'git:commit': {
+        const input = req as { subject: string; description?: string };
+        return (
+          opts.commit?.(input.subject, input.description) ??
+          Promise.resolve({ sha: 'abc123' })
+        );
+      }
+      case 'git:push':
+        return opts.push?.() ?? Promise.resolve(undefined);
+      case 'git:stash':
+        return opts.stash?.() ?? Promise.resolve(undefined);
+      case 'git:listStashes':
+        return Promise.resolve(opts.stashes ?? []);
+      case 'git:popStash':
+        return Promise.resolve(undefined);
+      case 'git:applyStash': {
+        const input = req as {
+          stashRef: string;
+          deleteAfterApply: boolean;
+        };
+        return (
+          opts.applyStash?.(input.stashRef, input.deleteAfterApply) ??
+          Promise.resolve(undefined)
+        );
+      }
       case 'git:setBaseBranch':
         return opts.setBaseBranchError
           ? Promise.reject(opts.setBaseBranchError)
@@ -286,12 +354,289 @@ afterEach(() => {
 });
 
 describe('DiffPanel file list + diff view', () => {
+  it('renders the four-part workbench and stages, commits, pushes, and stashes through typed IPC', async () => {
+    const stage = vi.fn(async () => {});
+    const commit = vi.fn(async () => ({ sha: 'abc123' }));
+    const push = vi.fn(async () => {});
+    const stash = vi.fn(async () => {});
+    const api = installApi({
+      stage,
+      commit,
+      push,
+      stash,
+      workingState: {
+        branch: 'feature/workbench',
+        upstream: 'origin/feature/workbench',
+        ahead: 1,
+        behind: 0,
+        unstaged: UNCOMMITTED_DIFF_SET.files,
+        staged: DIFF_SET.files,
+      },
+    });
+
+    renderDiffPanel({ workspaceId: 'ws1' });
+
+    const unstagedSection = await screen.findByTestId('git-unstaged-section');
+    const stagedSection = screen.getByTestId('git-staged-section');
+    const fileChanges = screen.getByTestId('git-file-changes');
+    const commitDescription = screen.getByTestId('git-commit-description');
+    expect(unstagedSection).toHaveClass('bg-surface-card');
+    expect(stagedSection).toHaveClass('bg-surface-card');
+    expect(unstagedSection.querySelector('header')).toHaveClass(
+      'bg-surface-panel',
+    );
+    expect(stagedSection.querySelector('header')).toHaveClass(
+      'bg-surface-panel',
+    );
+    expect(fileChanges).toHaveClass('bg-surface-card');
+    expect(commitDescription).toHaveClass('bg-surface-card');
+    expect(screen.getByRole('button', { name: 'Pull' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Push' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Stash' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stage all' }));
+    await waitFor(() => expect(stage).toHaveBeenCalledWith(undefined));
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Commit subject' }), {
+      target: { value: 'Build the Git workbench' },
+    });
+    fireEvent.change(
+      screen.getByRole('textbox', { name: 'Commit description' }),
+      { target: { value: 'Adds the four-panel workflow.' } },
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Commit 1 file' }));
+    await waitFor(() =>
+      expect(commit).toHaveBeenCalledWith(
+        'Build the Git workbench',
+        'Adds the four-panel workflow.',
+      ),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Push' }));
+    await waitFor(() => expect(push).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Stash' })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Stash' }));
+    await waitFor(() => expect(stash).toHaveBeenCalled());
+    expect(api.invoke).toHaveBeenCalledWith('git:fileChange', {
+      workspaceId: 'ws1',
+      path: 'src/pending.ts',
+      area: 'unstaged',
+    });
+  });
+
+  it('keeps an available file diff visible while surrounding state refreshes', () => {
+    render(
+      <DiffView
+        path="src/foo.ts"
+        fileDiff={FILE_DIFF}
+        loading
+        onAddComment={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId('diff-view-loading')).not.toBeInTheDocument();
+    expect(screen.getByTestId('monaco-diff')).toHaveAttribute(
+      'data-modified',
+      FILE_DIFF.newContent,
+    );
+    expect(screen.getByTestId('monaco-diff')).toHaveAttribute(
+      'data-compact-mode',
+      'true',
+    );
+    expect(screen.getByTestId('diff-view')).toHaveClass('bg-surface-card');
+    expect(screen.getByText('src/foo.ts').parentElement).toHaveClass(
+      'bg-surface-panel',
+    );
+  });
+
+  it('resizes the change lists and staging rows while keeping Commit Description fixed', async () => {
+    installApi({});
+    renderDiffPanel({ workspaceId: 'ws1' });
+    await screen.findByTestId('git-unstaged-section');
+
+    const columns = screen.getByRole('separator', {
+      name: 'Resize change lists and File Changes',
+    });
+    const stagingRows = screen.getByRole('separator', {
+      name: 'Resize Unstaged and Staged sections',
+    });
+    expect(columns).toHaveAttribute('aria-orientation', 'vertical');
+    expect(stagingRows).toHaveAttribute('aria-orientation', 'horizontal');
+
+    fireEvent.keyDown(columns, { key: 'ArrowRight' });
+    expect(columns).toHaveAttribute('aria-valuenow', '226');
+    expect(screen.getByTestId('git-workbench-grid')).toHaveStyle({
+      gridTemplateColumns: '226px 1px minmax(300px, 1fr)',
+    });
+
+    fireEvent.keyDown(stagingRows, { key: 'ArrowDown' });
+    expect(stagingRows).toHaveAttribute('aria-valuenow', '236');
+    expect(screen.getByTestId('git-change-lists')).toHaveStyle({
+      gridTemplateRows: '236px 1px minmax(96px, 1fr)',
+    });
+
+    fireEvent.mouseDown(columns, { clientX: 100 });
+    fireEvent.mouseMove(window, { clientX: 140 });
+    fireEvent.mouseUp(window);
+    expect(columns).toHaveAttribute('aria-valuenow', '266');
+
+    fireEvent.mouseDown(stagingRows, { clientY: 100 });
+    fireEvent.mouseMove(window, { clientY: 60 });
+    fireEvent.mouseUp(window);
+    expect(stagingRows).toHaveAttribute('aria-valuenow', '196');
+
+    expect(
+      screen
+        .getByTestId('git-commit-description')
+        .querySelector('[role="separator"]'),
+    ).toBeNull();
+    expect(screen.getByTestId('git-commit-description')).toHaveClass(
+      'shrink-0',
+    );
+  });
+
+  it('opens an Apply Stash dialog and keeps the stash by default', async () => {
+    const applyStash = vi.fn(async () => {});
+    const api = installApi({
+      applyStash,
+      stashes: [
+        {
+          ref: 'stash@{0}',
+          message: 'On feature: Native package changes',
+          createdAt: Date.now() - 60_000,
+        },
+        {
+          ref: 'stash@{1}',
+          message: 'On feature: Wizard review',
+          createdAt: Date.now() - 120_000,
+        },
+      ],
+    });
+    renderDiffPanel({ workspaceId: 'ws1' });
+    await screen.findByTestId('git-unstaged-section');
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Show recent stashes' }),
+    );
+
+    expect(
+      await screen.findByRole('menu', { name: 'Recent stashes' }),
+    ).toBeInTheDocument();
+    expect(api.invoke).toHaveBeenCalledWith('git:listStashes', {
+      workspaceId: 'ws1',
+    });
+    fireEvent.click(
+      await screen.findByRole('menuitem', {
+        name: 'Apply On feature: Native package changes',
+      }),
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: 'Apply Stash' });
+    expect(dialog).toHaveTextContent(
+      'Apply changes from this stash to your working directory.',
+    );
+    expect(dialog).toHaveTextContent('On feature: Native package changes');
+    expect(
+      screen.getByRole('checkbox', {
+        name: 'Delete stash after applying',
+      }),
+    ).not.toBeChecked();
+    expect(applyStash).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+
+    await waitFor(() =>
+      expect(applyStash).toHaveBeenCalledWith('stash@{0}', false),
+    );
+    expect(api.invoke).toHaveBeenCalledWith('git:applyStash', {
+      workspaceId: 'ws1',
+      stashRef: 'stash@{0}',
+      deleteAfterApply: false,
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Apply Stash' }),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it('can delete a stash after applying it', async () => {
+    const applyStash = vi.fn(async () => {});
+    installApi({
+      applyStash,
+      stashes: [
+        {
+          ref: 'stash@{0}',
+          message: 'On feature: Disposable work',
+          createdAt: Date.now(),
+        },
+      ],
+    });
+    renderDiffPanel({ workspaceId: 'ws1' });
+    await screen.findByTestId('git-unstaged-section');
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Show recent stashes' }),
+    );
+    fireEvent.click(
+      await screen.findByRole('menuitem', {
+        name: 'Apply On feature: Disposable work',
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole('checkbox', {
+        name: 'Delete stash after applying',
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+
+    await waitFor(() =>
+      expect(applyStash).toHaveBeenCalledWith('stash@{0}', true),
+    );
+  });
+
+  it('keeps the Apply Stash dialog visible when applying conflicts', async () => {
+    installApi({
+      applyStash: async () => {
+        throw new Error('stash conflict');
+      },
+      stashes: [
+        {
+          ref: 'stash@{0}',
+          message: 'On feature: Conflicting work',
+          createdAt: Date.now(),
+        },
+      ],
+    });
+    renderDiffPanel({ workspaceId: 'ws1' });
+    await screen.findByTestId('git-unstaged-section');
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Show recent stashes' }),
+    );
+    fireEvent.click(
+      await screen.findByRole('menuitem', {
+        name: 'Apply On feature: Conflicting work',
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+
+    expect(
+      await screen.findByText(
+        'Could not apply this stash. It was kept for recovery.',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('dialog', { name: 'Apply Stash' }),
+    ).toBeInTheDocument();
+  });
+
   it('opens a lazy workspace tree from All files and sends file selections to the inspector', async () => {
     const api = installApi({});
     const onInspectFile = vi.fn();
 
     renderDiffPanel({ workspaceId: 'ws1', onInspectFile });
-    await screen.findByTestId('diff-file-src/pending.ts');
+    await screen.findByTestId('git-file-unstaged-src/pending.ts');
 
     fireEvent.click(screen.getByRole('tab', { name: 'All files' }));
 
@@ -323,7 +668,9 @@ describe('DiffPanel file list + diff view', () => {
 
     renderDiffPanel({ workspaceId: 'ws1' });
 
-    const fileRow = await screen.findByTestId('diff-file-src/pending.ts');
+    const fileRow = await screen.findByTestId(
+      'git-file-unstaged-src/pending.ts',
+    );
     expect(screen.getByTestId('git-changes-header')).toHaveTextContent(
       'Changes 1',
     );
@@ -332,13 +679,6 @@ describe('DiffPanel file list + diff view', () => {
       'panel-tab-bar',
     );
     expect(screen.getByText('All files')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId('git-more'));
-    expect(screen.getByTestId('commit-filter-menu')).toHaveTextContent('main');
-    expect(screen.getByText('Target branch')).toBeInTheDocument();
-    expect(screen.getByTestId('commit-filter-menu')).toHaveTextContent(
-      'All changes',
-    );
 
     expect(fileRow).toBeInTheDocument();
     expect(fileRow).toHaveTextContent('+1');
@@ -350,31 +690,57 @@ describe('DiffPanel file list + diff view', () => {
     expect(monaco).toHaveAttribute('data-modified', 'new line\n');
   });
 
-  it('passes the selected target and scope to the center file inspector', async () => {
+  it('keeps workbench previews local and shows only current-branch commits in History', async () => {
     installApi({});
     const onInspectFile = vi.fn();
     renderDiffPanel({ workspaceId: 'ws1', onInspectFile });
 
-    fireEvent.click(await screen.findByTestId('diff-file-src/pending.ts'));
-    expect(onInspectFile).toHaveBeenLastCalledWith('src/pending.ts', {
-      targetRef: 'origin/main',
-      scope: { kind: 'uncommitted' },
-    });
+    fireEvent.click(
+      await screen.findByTestId('git-file-unstaged-src/pending.ts'),
+    );
+    expect(onInspectFile).not.toHaveBeenCalled();
+    expect(await screen.findByTestId('monaco-diff')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId('git-more'));
-    fireEvent.click(screen.getByTestId('git-scope-all'));
+    fireEvent.click(screen.getByRole('tab', { name: 'History 1' }));
+    const commitRow = await screen.findByTestId(
+      `branch-history-commit-${COMMITS[0].sha}`,
+    );
+    expect(commitRow).toHaveTextContent('More ui changes');
+    expect(commitRow).toHaveTextContent('Sebastian Romero');
+    expect(screen.getByTestId('branch-history-summary')).toHaveTextContent(
+      COMMITS[0].sha,
+    );
+    expect(
+      screen.queryByTestId('diff-file-src/pending.ts'),
+    ).not.toBeInTheDocument();
     fireEvent.click(await screen.findByTestId('diff-file-src/foo.ts'));
     expect(onInspectFile).toHaveBeenLastCalledWith('src/foo.ts', {
       targetRef: 'origin/main',
-      scope: { kind: 'all' },
+      scope: { kind: 'commit', sha: COMMITS[0].sha },
+    });
+    expect(await screen.findByTestId('monaco-diff')).toBeInTheDocument();
+    expect(
+      screen.getByRole('separator', {
+        name: 'Resize branch history and commit details',
+      }),
+    ).toHaveAttribute('aria-orientation', 'horizontal');
+    const historySplitter = screen.getByRole('separator', {
+      name: 'Resize branch history and commit details',
+    });
+    fireEvent.keyDown(historySplitter, { key: 'ArrowDown' });
+    expect(historySplitter).toHaveAttribute('aria-valuenow', '246');
+    expect(screen.getByTestId('branch-history')).toHaveStyle({
+      gridTemplateRows: '246px 1px minmax(190px, 1fr)',
     });
   });
 
-  it('changes the persisted base/upstream and immediately compares all changes against it', async () => {
+  it('changes the persisted base/upstream and keeps History scoped to a branch commit', async () => {
     const api = installApi({});
 
     renderDiffPanel({ workspaceId: 'ws1' });
-    await screen.findByTestId('diff-file-src/pending.ts');
+    await screen.findByTestId('git-file-unstaged-src/pending.ts');
+    fireEvent.click(screen.getByRole('tab', { name: 'History 1' }));
+    await screen.findByTestId(`branch-history-commit-${COMMITS[0].sha}`);
     api.invoke.mockClear();
 
     fireEvent.click(screen.getByTestId('git-more'));
@@ -391,7 +757,7 @@ describe('DiffPanel file list + diff view', () => {
       expect(api.invoke).toHaveBeenCalledWith('diff:query', {
         workspaceId: 'ws1',
         targetRef: 'origin/develop',
-        scope: { kind: 'all' },
+        scope: { kind: 'commit', sha: COMMITS[0].sha },
       }),
     );
     expect(
@@ -404,18 +770,18 @@ describe('DiffPanel file list + diff view', () => {
       workspaceId: 'ws1',
       targetRef: 'origin/develop',
     });
-    expect(api.invoke.mock.calls.map(([channel]) => channel)).toEqual([
-      'git:setBaseBranch',
-      'diff:query',
-      'diff:menu',
-    ]);
+    expect(api.invoke.mock.calls.map(([channel]) => channel)).not.toContain(
+      'diff:get',
+    );
   });
 
   it('restores the previous target and shows an error when changing the base fails', async () => {
     installApi({ setBaseBranchError: new Error('git rejected target') });
 
     renderDiffPanel({ workspaceId: 'ws1' });
-    await screen.findByTestId('diff-file-src/pending.ts');
+    await screen.findByTestId('git-file-unstaged-src/pending.ts');
+    fireEvent.click(screen.getByRole('tab', { name: 'History 1' }));
+    await screen.findByTestId(`branch-history-commit-${COMMITS[0].sha}`);
     fireEvent.click(screen.getByTestId('git-more'));
     fireEvent.click(screen.getByTestId('git-target-branch'));
     fireEvent.click(screen.getByTestId('git-target-option-origin/develop'));
@@ -435,7 +801,9 @@ describe('DiffPanel file list + diff view', () => {
     });
 
     renderDiffPanel({ workspaceId: 'ws1' });
-    await screen.findByTestId('diff-file-src/pending.ts');
+    await screen.findByTestId('git-file-unstaged-src/pending.ts');
+    fireEvent.click(screen.getByRole('tab', { name: 'History 1' }));
+    await screen.findByTestId(`branch-history-commit-${COMMITS[0].sha}`);
 
     fireEvent.click(screen.getByTestId('git-more'));
     fireEvent.click(screen.getByTestId('git-target-branch'));
@@ -460,40 +828,23 @@ describe('DiffPanel file list + diff view', () => {
     );
   });
 
-  it('allows all, uncommitted, or one-commit scopes for the selected target', async () => {
+  it('removes broad and uncommitted scopes from the branch-only History menu', async () => {
     const api = installApi({});
 
     renderDiffPanel({ workspaceId: 'ws1' });
-    await screen.findByTestId('diff-file-src/pending.ts');
+    await screen.findByTestId('git-file-unstaged-src/pending.ts');
+    fireEvent.click(screen.getByRole('tab', { name: 'History 1' }));
+    await screen.findByTestId(`branch-history-commit-${COMMITS[0].sha}`);
 
     fireEvent.click(screen.getByTestId('git-more'));
-    fireEvent.click(screen.getByTestId('git-scope-all'));
-    await waitFor(() =>
-      expect(api.invoke).toHaveBeenCalledWith('diff:query', {
-        workspaceId: 'ws1',
-        targetRef: 'origin/main',
-        scope: { kind: 'all' },
-      }),
-    );
+    expect(screen.getByTestId('git-target-branch')).toBeInTheDocument();
+    expect(screen.queryByTestId('git-scope-all')).not.toBeInTheDocument();
     expect(
-      await screen.findByTestId('diff-file-src/foo.ts'),
-    ).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId('git-more'));
-    fireEvent.click(screen.getByTestId('git-scope-uncommitted'));
-    await waitFor(() =>
-      expect(api.invoke).toHaveBeenCalledWith('diff:query', {
-        workspaceId: 'ws1',
-        targetRef: 'origin/main',
-        scope: { kind: 'uncommitted' },
-      }),
-    );
+      screen.queryByTestId('git-scope-uncommitted'),
+    ).not.toBeInTheDocument();
     expect(
-      await screen.findByTestId('diff-file-src/pending.ts'),
-    ).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId('git-more'));
-    fireEvent.click(screen.getByTestId(`git-scope-commit-${COMMITS[0].sha}`));
+      screen.queryByTestId(`git-scope-commit-${COMMITS[0].sha}`),
+    ).not.toBeInTheDocument();
     await waitFor(() =>
       expect(api.invoke).toHaveBeenCalledWith('diff:query', {
         workspaceId: 'ws1',
@@ -501,6 +852,19 @@ describe('DiffPanel file list + diff view', () => {
         scope: { kind: 'commit', sha: COMMITS[0].sha },
       }),
     );
+  });
+
+  it('shows an explicit empty state when the current branch has no unique commits', async () => {
+    installApi({ commits: [] });
+
+    renderDiffPanel({ workspaceId: 'ws1' });
+    await screen.findByTestId('git-file-unstaged-src/pending.ts');
+    fireEvent.click(screen.getByRole('tab', { name: 'History 0' }));
+
+    expect(await screen.findByTestId('branch-history-empty')).toHaveTextContent(
+      'No commits are unique to this branch.',
+    );
+    expect(screen.queryByTestId('diff-file-src/pending.ts')).toBeNull();
   });
 });
 
@@ -513,6 +877,57 @@ describe('DiffPanel existing pull request action', () => {
     mergeableState: 'clean',
     state: 'open',
   };
+
+  it('provides descriptive tooltips for every Git toolbar action', async () => {
+    installApi({
+      workspacePr: WORKSPACE_PR,
+      workingState: {
+        branch: 'agent/montpellier',
+        upstream: 'origin/main',
+        ahead: 2,
+        behind: 1,
+        unstaged: UNCOMMITTED_DIFF_SET.files,
+        staged: [],
+      },
+    });
+
+    renderDiffPanel({ workspaceId: 'ws1' });
+
+    const openPr = await screen.findByRole('button', { name: 'Open PR' });
+    const pull = screen.getByRole('button', { name: 'Pull' });
+    const push = screen.getByRole('button', { name: 'Push' });
+    const stash = screen.getByRole('button', { name: 'Stash' });
+    const stashMenu = screen.getByRole('button', {
+      name: 'Show recent stashes',
+    });
+
+    expect(openPr).toHaveAttribute(
+      'title',
+      'Open pull request #42 in your browser.',
+    );
+    expect(pull).toHaveAttribute(
+      'title',
+      'Commit, stash, or discard local changes before pulling.',
+    );
+    expect(push).toHaveAttribute('title', '2 commits ready to push to origin.');
+    expect(stash).toHaveAttribute(
+      'title',
+      'Stash staged, unstaged, and untracked changes.',
+    );
+    expect(stashMenu).toHaveAttribute(
+      'title',
+      'View and apply recent stashes.',
+    );
+
+    for (const action of [openPr, pull, push, stash, stashMenu]) {
+      expect(action.parentElement).toHaveAttribute('data-state', 'closed');
+    }
+
+    fireEvent.focus(openPr);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(
+      'Open pull request #42 in your browser.',
+    );
+  });
 
   it('opens the active workspace existing PR through the narrow IPC command without creating one', async () => {
     const api = installApi({ workspacePr: WORKSPACE_PR });
@@ -541,7 +956,9 @@ describe('DiffPanel existing pull request action', () => {
 
     renderDiffPanel({ workspaceId: 'ws1' });
 
-    expect(await screen.findByTestId('diff-no-changes')).toBeInTheDocument();
+    expect(
+      await screen.findByTestId('git-unstaged-section'),
+    ).toBeInTheDocument();
     const openPr = await screen.findByRole('button', { name: 'Open PR' });
     expect(screen.getByTestId('git-changes-header')).toContainElement(openPr);
   });
@@ -715,7 +1132,7 @@ describe('DiffPanel pull action', () => {
     });
   });
 
-  it('hides Pull when the current branch is up to date', async () => {
+  it('keeps Pull in the toolbar when the current branch is up to date', async () => {
     installApi({
       workspacePr: null,
       behind: 0,
@@ -724,10 +1141,8 @@ describe('DiffPanel pull action', () => {
 
     renderDiffPanel({ workspaceId: 'ws1' });
 
-    await screen.findByTestId('diff-file-src/pending.ts');
-    expect(
-      screen.queryByRole('button', { name: 'Pull' }),
-    ).not.toBeInTheDocument();
+    await screen.findByTestId('git-unstaged-section');
+    expect(screen.getByRole('button', { name: 'Pull' })).toBeEnabled();
   });
 
   it('disables Pull while the fast-forward is running', async () => {
@@ -759,7 +1174,7 @@ describe('DiffPanel pull action', () => {
     expect(pull).toBeDisabled();
     expect(pull).toHaveAttribute(
       'title',
-      'Commit or discard uncommitted changes before pulling.',
+      'Commit, stash, or discard local changes before pulling.',
     );
     fireEvent.click(pull);
     expect(api.invoke).not.toHaveBeenCalledWith('git:pull', expect.anything());
@@ -772,7 +1187,9 @@ describe('DiffPanel comments', () => {
 
     renderDiffPanel({ workspaceId: 'ws1' });
 
-    fireEvent.click(await screen.findByTestId('diff-file-src/pending.ts'));
+    fireEvent.click(
+      await screen.findByTestId('git-file-unstaged-src/pending.ts'),
+    );
     await screen.findByTestId('monaco-diff');
 
     fireEvent.click(screen.getByTestId('diff-view-add-comment'));
@@ -850,7 +1267,9 @@ describe('DiffPanel comments', () => {
 
     renderDiffPanel({ workspaceId: 'ws1' });
 
-    fireEvent.click(await screen.findByTestId('diff-file-src/pending.ts'));
+    fireEvent.click(
+      await screen.findByTestId('git-file-unstaged-src/pending.ts'),
+    );
     const sendButton = await screen.findByTestId('send-to-agent');
     expect(sendButton).toHaveTextContent('Send to agent (1)');
     fireEvent.click(sendButton);

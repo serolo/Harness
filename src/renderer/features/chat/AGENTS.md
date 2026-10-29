@@ -21,3 +21,6 @@
   presentation helpers color the icon and status badges only; keep those elements aligned with
   the workspace-list indicators. Jira colors come from the repository's exact, case-insensitive
   status mappings; unknown statuses use the bounded fallback palette.
+- Keep linked pull-request and Jira banners above the workspace chat tabs. The tab strip uses
+  equal-width rounded segments with an inset active pill; inactive contexts retain a subtle status
+  dot, while rename/close actions appear on hover or keyboard focus.

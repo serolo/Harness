@@ -78,6 +78,8 @@ const DEFAULT_PANE_WIDTH: Record<SidePane, number> = {
 };
 const MIN_CENTER_PANE_WIDTH = 560;
 const MIN_SIDE_PANE_WIDTH = 240;
+const MAX_DEFAULT_RIGHT_PANE_WIDTH = 720;
+const SIDE_PANE_DIVIDER_WIDTH = 6;
 const PANE_STORAGE_KEY: Record<SidePane, string> = {
   left: 'harness.layout.leftPaneWidth',
   right: 'harness.layout.rightPaneWidth',
@@ -124,11 +126,28 @@ function constrainedSidePaneWidth(size: number, maximum: number): number {
   return Math.min(maximum, Math.max(MIN_SIDE_PANE_WIDTH, size));
 }
 
+function defaultPaneWidth(side: SidePane): number {
+  if (side === 'left') return DEFAULT_PANE_WIDTH.left;
+
+  // Give the Git workbench the center-sized surface its staging grid needs while
+  // preserving the chat's minimum width. Small windows keep the compact legacy
+  // width and the workbench remains horizontally scrollable.
+  const available =
+    window.innerWidth -
+    DEFAULT_PANE_WIDTH.left -
+    MIN_CENTER_PANE_WIDTH -
+    SIDE_PANE_DIVIDER_WIDTH * 2;
+  return Math.max(
+    DEFAULT_PANE_WIDTH.right,
+    Math.min(MAX_DEFAULT_RIGHT_PANE_WIDTH, available),
+  );
+}
+
 function readStoredPaneWidth(side: SidePane): number {
   const stored = Number(window.localStorage.getItem(PANE_STORAGE_KEY[side]));
   return Number.isFinite(stored) && stored > 0
     ? validSize(stored)
-    : DEFAULT_PANE_WIDTH[side];
+    : defaultPaneWidth(side);
 }
 
 function readStoredPaneOpen(side: SidePane): boolean {
@@ -202,11 +221,16 @@ function PaneResizeHandle({
       aria-valuemin={0}
       aria-valuenow={width}
       tabIndex={0}
-      className="group relative z-10 w-px shrink-0 cursor-col-resize bg-border-1 outline-none transition-colors hover:bg-accent focus-visible:bg-accent"
+      className="group relative z-10 w-1.5 shrink-0 cursor-col-resize bg-bg-3 outline-none transition-colors hover:bg-accent-muted focus-visible:bg-accent-muted"
       data-testid={`${side}-resize-handle`}
       onMouseDown={startResize}
       onKeyDown={handleKeyDown}
     >
+      <span
+        className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-border-2 transition-colors group-hover:bg-accent"
+        data-testid={`${side}-divider-line`}
+        aria-hidden="true"
+      />
       <span
         className="absolute inset-y-0 -left-1 -right-1"
         aria-hidden="true"
@@ -660,7 +684,7 @@ export function AppLayout(): React.JSX.Element {
                 data-terminal-collapsed={terminalCollapsed}
               >
                 <section
-                  className="min-h-0 flex-1 basis-0"
+                  className="min-h-0 flex-[2] basis-0"
                   data-testid="right-git-pane"
                 >
                   <DiffPanel

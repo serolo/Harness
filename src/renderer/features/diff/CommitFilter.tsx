@@ -17,6 +17,8 @@ export interface CommitFilterProps {
   scope: DiffScope;
   onTargetRefChange: (targetRef: string) => Promise<void>;
   onScopeChange: (scope: DiffScope) => void;
+  /** History always shows branch-only commits; retain only its target/base selector. */
+  branchOnly?: boolean;
 }
 
 function relativeTime(timestamp: number): string {
@@ -35,6 +37,7 @@ export function CommitFilter({
   scope,
   onTargetRefChange,
   onScopeChange,
+  branchOnly = false,
 }: CommitFilterProps): React.JSX.Element {
   const [open, setOpen] = useState(false);
   const [branchesOpen, setBranchesOpen] = useState(false);
@@ -254,54 +257,56 @@ export function CommitFilter({
             </div>
           ) : null}
 
-          <div className="border-t border-border-1 p-2">
-            <button
-              type="button"
-              role="menuitemradio"
-              aria-checked={scope.kind === 'all'}
-              className={`flex w-full items-center rounded-3 px-3 py-2.5 text-left text-sm font-medium text-fg-1 ${
-                scope.kind === 'all' ? 'bg-bg-4' : 'hover:bg-bg-3'
-              }`}
-              data-testid="git-scope-all"
-              onClick={() => chooseScope({ kind: 'all' })}
-            >
-              All changes
-              {scope.kind === 'all' ? (
-                <Check className="ml-auto h-4 w-4" aria-hidden="true" />
-              ) : null}
-            </button>
-            <button
-              type="button"
-              role="menuitemradio"
-              aria-checked={scope.kind === 'uncommitted'}
-              className={`mt-1 flex w-full items-center rounded-3 px-3 py-2.5 text-left hover:bg-bg-3 ${
-                scope.kind === 'uncommitted' ? 'bg-bg-4' : ''
-              }`}
-              data-testid="git-scope-uncommitted"
-              onClick={() => chooseScope({ kind: 'uncommitted' })}
-            >
-              <span>
-                <span className="block text-sm font-medium text-fg-1">
-                  Uncommitted changes
+          {branchOnly ? null : (
+            <div className="border-t border-border-1 p-2">
+              <button
+                type="button"
+                role="menuitemradio"
+                aria-checked={scope.kind === 'all'}
+                className={`flex w-full items-center rounded-3 px-3 py-2.5 text-left text-sm font-medium text-fg-1 ${
+                  scope.kind === 'all' ? 'bg-bg-4' : 'hover:bg-bg-3'
+                }`}
+                data-testid="git-scope-all"
+                onClick={() => chooseScope({ kind: 'all' })}
+              >
+                All changes
+                {scope.kind === 'all' ? (
+                  <Check className="ml-auto h-4 w-4" aria-hidden="true" />
+                ) : null}
+              </button>
+              <button
+                type="button"
+                role="menuitemradio"
+                aria-checked={scope.kind === 'uncommitted'}
+                className={`mt-1 flex w-full items-center rounded-3 px-3 py-2.5 text-left hover:bg-bg-3 ${
+                  scope.kind === 'uncommitted' ? 'bg-bg-4' : ''
+                }`}
+                data-testid="git-scope-uncommitted"
+                onClick={() => chooseScope({ kind: 'uncommitted' })}
+              >
+                <span>
+                  <span className="block text-sm font-medium text-fg-1">
+                    Uncommitted changes
+                  </span>
+                  <span className="mt-0.5 block text-xs text-fg-3">
+                    {info?.uncommittedFileCount ?? 0}{' '}
+                    {(info?.uncommittedFileCount ?? 0) === 1 ? 'file' : 'files'}{' '}
+                    changed
+                  </span>
                 </span>
-                <span className="mt-0.5 block text-xs text-fg-3">
-                  {info?.uncommittedFileCount ?? 0}{' '}
-                  {(info?.uncommittedFileCount ?? 0) === 1 ? 'file' : 'files'}{' '}
-                  changed
-                </span>
-              </span>
-              {scope.kind === 'uncommitted' ? (
-                <Check
-                  className="ml-auto h-4 w-4 text-fg-2"
-                  aria-hidden="true"
-                />
-              ) : (
-                <span className="ml-auto text-xs text-fg-3">⌥U</span>
-              )}
-            </button>
-          </div>
+                {scope.kind === 'uncommitted' ? (
+                  <Check
+                    className="ml-auto h-4 w-4 text-fg-2"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <span className="ml-auto text-xs text-fg-3">⌥U</span>
+                )}
+              </button>
+            </div>
+          )}
 
-          {latestCommit ? (
+          {!branchOnly && latestCommit ? (
             <button
               type="button"
               role="menuitemradio"

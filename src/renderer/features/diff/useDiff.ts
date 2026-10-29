@@ -63,6 +63,7 @@ export function useDiff(workspaceId: string | null): UseDiff {
   const [scope, setScopeState] = useState<DiffScope>({
     kind: 'uncommitted',
   });
+  const [resolvedQueryKey, setResolvedQueryKey] = useState<string | null>(null);
   const targetRequestId = useRef(0);
   const diffSet = useDiffStore((s) =>
     workspaceId ? (s.diffSetByWorkspace[workspaceId] ?? null) : null,
@@ -102,6 +103,7 @@ export function useDiff(workspaceId: string | null): UseDiff {
     let active = true;
     setMenuInfo(null);
     setScopeState({ kind: 'uncommitted' });
+    setResolvedQueryKey(null);
 
     void invoke('diff:menu', { workspaceId })
       .then((res) => {
@@ -137,14 +139,21 @@ export function useDiff(workspaceId: string | null): UseDiff {
   useEffect(() => {
     if (!workspaceId || !menuInfo) return;
     let active = true;
+    const queryKey = `${workspaceId}\u001f${menuInfo.targetRef}\u001f${
+      scope.kind === 'commit' ? `commit:${scope.sha}` : scope.kind
+    }`;
     const load = (): void => {
+      setResolvedQueryKey(null);
       void invoke('diff:query', {
         workspaceId,
         targetRef: menuInfo.targetRef,
         scope,
       })
         .then((res) => {
-          if (active) setDiffSet(workspaceId, res);
+          if (active) {
+            setDiffSet(workspaceId, res);
+            setResolvedQueryKey(queryKey);
+          }
         })
         .catch(() => {
           /* retain the last successful list */
@@ -220,7 +229,7 @@ export function useDiff(workspaceId: string | null): UseDiff {
       const previousMenuInfo = menuInfo;
       clearFileDiffs(workspaceId);
       setSelectedPathAction(workspaceId, null);
-      setScopeState({ kind: 'all' });
+      setResolvedQueryKey(null);
       // Reflect the choice immediately. The explicit query effect can compare against
       // any allowlisted ref without waiting for the Git-config + DB write below.
       setMenuInfo((current) =>
@@ -271,6 +280,7 @@ export function useDiff(workspaceId: string | null): UseDiff {
       if (!workspaceId) return;
       clearFileDiffs(workspaceId);
       setSelectedPathAction(workspaceId, null);
+      setResolvedQueryKey(null);
       setScopeState(nextScope);
     },
     [workspaceId, clearFileDiffs, setSelectedPathAction],
@@ -324,7 +334,14 @@ export function useDiff(workspaceId: string | null): UseDiff {
 
   return {
     diffSet,
-    loadingDiff: workspaceId != null && diffSet == null,
+    loadingDiff:
+      workspaceId != null &&
+      (diffSet == null ||
+        (menuInfo != null &&
+          resolvedQueryKey !==
+            `${workspaceId}\u001f${menuInfo.targetRef}\u001f${
+              scope.kind === 'commit' ? `commit:${scope.sha}` : scope.kind
+            }`)),
     selectedPath,
     selectFile,
     fileDiff:

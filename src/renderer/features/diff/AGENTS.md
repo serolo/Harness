@@ -1,0 +1,35 @@
+# Git workbench UI
+
+- The Changes view is a four-region, index-aware workbench: Unstaged and Staged lists at left, the
+  selected file comparison at right, and Commit Description below the comparison. Keep the local
+  working-copy flow here; target-branch/commit comparisons belong in History.
+- A path may be present in both lists when only part of a file is staged. Selection therefore uses
+  `{ path, area }`, not path alone, and asks main for the matching index-aware comparison.
+- Commit acts only on Staged. Never call the older stage-all commit flow from this surface.
+- Pull remains fast-forward-only, Push publishes only the current branch, and Stash includes
+  untracked files. All filesystem and Git access stays behind typed IPC; renderer code must not
+  receive or construct a workspace checkout path.
+- Keep every Git toolbar action wrapped in the shared styled tooltip, including disabled controls
+  and the stash-menu chevron. Disabled-state copy should explain why the action is unavailable.
+- Stash is a split action: its primary button saves changes and its chevron lazily lists recent
+  stashes. Selecting a stash opens a confirmation dialog; applying keeps it by default, while the
+  explicit delete option uses conflict-safe pop semantics. Keep the dialog open on failure so the
+  retained stash and recovery message remain actionable.
+- The workbench has a compact minimum canvas and scrolls inside narrower user-resized side panes.
+  The default app layout gives Git twice the vertical flex of Tasks and Terminal, but user resizing
+  remains authoritative.
+- Keep splitters between the change lists/File Changes and between Unstaged/Staged mouse- and
+  keyboard-accessible. Commit Description is deliberately content-sized and must not receive a
+  resize handle; File Changes consumes the remaining height.
+- Keep change-list bodies, File Changes, and Commit Description on the content surface; only the
+  section title bars use the raised panel surface. Long repository paths must stay clipped inside
+  their pane and must never push header actions across a splitter.
+- History is branch-only: list commits from the configured target's merge base through `HEAD`,
+  never the repository's full log or uncommitted files. Its commit list and selected-commit detail
+  are vertically resizable, and selecting a commit scopes all file/detail queries to that commit.
+- Monaco must be configured from the locally bundled `monaco-editor` package. The production CSP
+  intentionally blocks the CDN that `@monaco-editor/react` otherwise uses, which leaves the editor
+  stuck on its own `Loading...` placeholder.
+- Keep Monaco diff compact mode enabled. Narrow Git panes automatically fall back to inline diff;
+  compact mode removes its redundant original-file line-number gutter while true side-by-side
+  comparisons still retain a counter for each pane.

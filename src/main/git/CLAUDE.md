@@ -24,6 +24,16 @@ phases build against.
 - The Git toolbar pull action uses `pullFastForward()` (`git pull --ff-only`) against the configured
   upstream. Never replace it with an implicit merge or reset: divergence must fail without moving
   the user's branch.
+- The working-copy UI is index-aware: `unstaged` means index-to-working-tree and `staged` means
+  HEAD-to-index. A partially staged file can legitimately appear in both lists, and committing from
+  the workbench must use the index exactly as-is rather than staging the working tree first.
+- Stage/unstage pathspecs originate in the renderer. IPC must confine each path to the workspace,
+  pass it as an argv entry after `--`, and keep push scoped to the current branch. The workbench's
+  stash action includes untracked files but uses a fixed application-owned message.
+- Stash restore accepts only a `stash@{n}` entry returned by the current workspace's stash list.
+  Apply with `--index` so staged state is restored. Keeping a stash uses `stash apply`; optional
+  deletion uses `stash pop`, whose conflict behavior retains the stash. Surface failures rather
+  than forcing or discarding either side.
 - Read-only status polling sets `GIT_OPTIONAL_LOCKS=0` so it cannot contend with Pull/commit for
   `index.lock`. Pull may retry brief lock contention, but must never delete a lock automatically—a
   persistent lock can belong to a real Git operation.

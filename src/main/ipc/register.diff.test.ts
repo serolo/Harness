@@ -242,6 +242,221 @@ describe('git:getUpstream', () => {
   });
 });
 
+describe('Git workbench IPC', () => {
+  it('returns staged and unstaged changes without exposing the checkout path', async () => {
+    const workingChanges = vi.fn(async () => ({
+      unstaged: [{ path: 'src/dirty.ts', change: 'modified' }],
+      staged: [{ path: 'src/ready.ts', change: 'added' }],
+    }));
+    registerIpc({
+      git: {
+        workingChanges,
+        status: async () => ({ branch: 'feature', ahead: 2, behind: 1 }),
+        upstreamBranch: async () => 'origin/feature',
+      },
+      workspaces: {
+        get: async () => ({ worktreePath: '/managed/worktree' }),
+      },
+    } as unknown as AppContext);
+
+    await expect(
+      invoke('git:workingChanges', { workspaceId: 'ws1' }),
+    ).resolves.toEqual({
+      branch: 'feature',
+      upstream: 'origin/feature',
+      ahead: 2,
+      behind: 1,
+      unstaged: [{ path: 'src/dirty.ts', change: 'modified' }],
+      staged: [{ path: 'src/ready.ts', change: 'added' }],
+    });
+    expect(workingChanges).toHaveBeenCalledWith('/managed/worktree');
+  });
+
+  it('fetches the selected index-aware file comparison', async () => {
+    const workingFileDiff = vi.fn(async () => ({
+      path: 'src/ready.ts',
+      oldContent: '',
+      newContent: 'ready\n',
+      hunks: [],
+    }));
+    registerIpc({
+      diff: { workingFileDiff },
+      workspaces: {
+        get: async () => ({ worktreePath: '/managed/worktree' }),
+      },
+    } as unknown as AppContext);
+
+    await expect(
+      invoke('git:fileChange', {
+        workspaceId: 'ws1',
+        path: 'src/ready.ts',
+        area: 'staged',
+      }),
+    ).resolves.toMatchObject({ newContent: 'ready\n' });
+    expect(workingFileDiff).toHaveBeenCalledWith(
+      'ws1',
+      'src/ready.ts',
+      'staged',
+    );
+  });
+
+  it('confines stage paths and refreshes the diff after a valid mutation', async () => {
+    const stage = vi.fn(async () => {});
+    const invalidate = vi.fn();
+    registerIpc({
+      git: { stage },
+      diff: { invalidate },
+      workspaces: {
+        get: async () => ({ worktreePath: '/managed/worktree' }),
+      },
+    } as unknown as AppContext);
+
+    await expect(
+      invoke('git:stage', { workspaceId: 'ws1', paths: ['src/ready.ts'] }),
+    ).resolves.toBeUndefined();
+    expect(stage).toHaveBeenCalledWith('/managed/worktree', ['src/ready.ts']);
+    expect(invalidate).toHaveBeenCalledWith('ws1');
+
+    await expect(
+      invoke('git:stage', { workspaceId: 'ws1', paths: ['../outside'] }),
+    ).rejects.toThrow('file path must stay inside workspace');
+    await expect(
+      invoke('git:stage', {
+        workspaceId: 'ws1',
+        paths: ['a'.repeat(4_097)],
+      }),
+    ).rejects.toThrow('Git path is too long');
+    expect(stage).toHaveBeenCalledTimes(1);
+  });
+
+  it('commits only staged files with a structured subject and description', async () => {
+    const commitStaged = vi.fn(async () => ({ sha: 'abc123' }));
+    registerIpc({
+      git: { commitStaged },
+      diff: { invalidate: vi.fn() },
+      workspaces: {
+        get: async () => ({ worktreePath: '/managed/worktree' }),
+      },
+    } as unknown as AppContext);
+
+    await expect(
+      invoke('git:commit', {
+        workspaceId: 'ws1',
+        subject: '  Workbench subject  ',
+        description: '  More detail  ',
+      }),
+    ).resolves.toEqual({ sha: 'abc123' });
+    expect(commitStaged).toHaveBeenCalledWith(
+      '/managed/worktree',
+      'Workbench subject\n\nMore detail',
+    );
+
+    await expect(
+      invoke('git:commit', { workspaceId: 'ws1', subject: '  ' }),
+    ).rejects.toThrow('commit subject is required');
+  });
+
+  it('pushes only the checked-out branch and sets its upstream on first push', async () => {
+    const push = vi.fn(async () => {});
+    registerIpc({
+      git: {
+        status: async () => ({ branch: 'feature/safe' }),
+        hasUpstream: async () => false,
+        push,
+      },
+      diff: { invalidate: vi.fn() },
+      workspaces: {
+        get: async () => ({ worktreePath: '/managed/worktree' }),
+      },
+    } as unknown as AppContext);
+
+    await expect(
+      invoke('git:push', { workspaceId: 'ws1' }),
+    ).resolves.toBeUndefined();
+    expect(push).toHaveBeenCalledWith(
+      '/managed/worktree',
+      'origin',
+      'feature/safe',
+      { setUpstream: true },
+    );
+  });
+
+  it('stashes tracked and untracked changes through the persisted checkout', async () => {
+    const stash = vi.fn(async () => {});
+    registerIpc({
+      git: { stash },
+      diff: { invalidate: vi.fn() },
+      workspaces: {
+        get: async () => ({ worktreePath: '/managed/worktree' }),
+      },
+    } as unknown as AppContext);
+
+    await expect(
+      invoke('git:stash', { workspaceId: 'ws1' }),
+    ).resolves.toBeUndefined();
+    expect(stash).toHaveBeenCalledWith('/managed/worktree');
+  });
+
+  it('lists, applies, and pops only validated stash input', async () => {
+    const listStashes = vi.fn(async () => [
+      {
+        ref: 'stash@{0}',
+        message: 'On feature: Harness workbench stash',
+        createdAt: 1_793_219_400_000,
+      },
+    ]);
+    const popStash = vi.fn(async () => {});
+    const applyStash = vi.fn(async () => {});
+    const invalidate = vi.fn();
+    registerIpc({
+      git: { listStashes, popStash, applyStash },
+      diff: { invalidate },
+      workspaces: {
+        get: async () => ({ worktreePath: '/managed/worktree' }),
+      },
+    } as unknown as AppContext);
+
+    await expect(
+      invoke('git:listStashes', { workspaceId: 'ws1' }),
+    ).resolves.toEqual([expect.objectContaining({ ref: 'stash@{0}' })]);
+    await expect(
+      invoke('git:popStash', {
+        workspaceId: 'ws1',
+        stashRef: 'stash@{0}',
+      }),
+    ).resolves.toBeUndefined();
+    expect(popStash).toHaveBeenCalledWith('/managed/worktree', 'stash@{0}');
+    expect(invalidate).toHaveBeenCalledWith('ws1');
+
+    await expect(
+      invoke('git:applyStash', {
+        workspaceId: 'ws1',
+        stashRef: 'stash@{0}',
+        deleteAfterApply: false,
+      }),
+    ).resolves.toBeUndefined();
+    expect(applyStash).toHaveBeenCalledWith(
+      '/managed/worktree',
+      'stash@{0}',
+      false,
+    );
+
+    await expect(
+      invoke('git:popStash', { workspaceId: 'ws1', stashRef: 'HEAD' }),
+    ).rejects.toThrow('stash reference is invalid');
+    expect(popStash).toHaveBeenCalledTimes(1);
+
+    await expect(
+      invoke('git:applyStash', {
+        workspaceId: 'ws1',
+        stashRef: 'stash@{0}',
+        deleteAfterApply: 'yes',
+      } as never),
+    ).rejects.toThrow('delete-after-apply option is invalid');
+    expect(applyStash).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('git:setBaseBranch', () => {
   it('routes a validated target through the workspace owner and invalidates the diff', async () => {
     const workspace = {

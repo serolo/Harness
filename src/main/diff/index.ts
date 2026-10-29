@@ -15,10 +15,11 @@
 // filesystem read; git only ever runs through GitService or the shared gitExeca
 // argument-array helper.
 
-import { lstat, readFile } from 'node:fs/promises';
+import { lstat, readFile, readlink } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 
 import { AppError } from '@shared/errors';
+import type { GitWorkingArea } from '@shared/git';
 import type { Attachment } from '@shared/harness';
 import type { EventChannel, EventPayload } from '@shared/ipc';
 import type { Workspace } from '@shared/models';
@@ -356,6 +357,65 @@ export class DiffService {
         entry?.change === 'added' &&
         oldContent === '' &&
         patch === ''
+          ? addedFileHunks(newContent)
+          : parseUnifiedHunks(patch),
+    };
+  }
+
+  /**
+   * Fetch the precise comparison represented by one workbench pane. Staged files compare
+   * HEAD→index; unstaged files compare index→working tree. The path must still be present
+   * in that pane, preventing a forged renderer request from widening this capability.
+   */
+  async workingFileDiff(
+    workspaceId: string,
+    path: string,
+    area: GitWorkingArea,
+  ): Promise<FileDiff> {
+    const { wt } = await this.resolveWorktree(workspaceId);
+    const { relPath, abs } = this.confine(wt, path);
+    const changes = await this.deps.git.workingChanges(wt);
+    const entry = changes[area].find((file) => file.path === relPath);
+    if (entry === undefined) {
+      throw new AppError(
+        'not_found',
+        'file is not present in the selected change set',
+      );
+    }
+
+    const oldPath = entry.oldPath ?? relPath;
+    const oldContent =
+      area === 'staged'
+        ? await this.readFileAtRef(wt, 'HEAD', oldPath)
+        : await this.readFileFromIndex(wt, oldPath);
+    let newContent = '';
+    if (area === 'staged') {
+      newContent = await this.readFileFromIndex(wt, relPath);
+    } else {
+      try {
+        newContent = await this.readWorkingFile(abs);
+      } catch {
+        newContent = '';
+      }
+    }
+
+    const pathspecs = oldPath === relPath ? [relPath] : [oldPath, relPath];
+    const args = ['-C', wt, 'diff'];
+    if (area === 'staged') args.push('--cached');
+    args.push('--', ...pathspecs);
+    let patch = '';
+    try {
+      patch = (await gitExeca(args)).stdout;
+    } catch {
+      patch = '';
+    }
+
+    return {
+      path: relPath,
+      oldContent,
+      newContent,
+      hunks:
+        entry.change === 'added' && oldContent === '' && patch === ''
           ? addedFileHunks(newContent)
           : parseUnifiedHunks(patch),
     };
@@ -713,6 +773,29 @@ export class DiffService {
     } catch {
       return '';
     }
+  }
+
+  /** Read a repo-relative file from the current Git index; absent files become empty. */
+  private async readFileFromIndex(
+    wt: string,
+    relPath: string,
+  ): Promise<string> {
+    try {
+      const res = await gitExeca(['-C', wt, 'show', `:${relPath}`], {
+        stripFinalNewline: false,
+      });
+      return res.stdout;
+    } catch {
+      return '';
+    }
+  }
+
+  /** Read a worktree entry without following a symlink outside the checkout. */
+  private async readWorkingFile(abs: string): Promise<string> {
+    const info = await lstat(abs);
+    if (info.isSymbolicLink()) return readlink(abs, 'utf8');
+    if (!info.isFile()) return '';
+    return readFile(abs, 'utf8');
   }
 
   /** Resolve a workspace to its worktree path, mirroring register.ts error codes. */

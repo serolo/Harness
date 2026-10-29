@@ -350,6 +350,84 @@ describe('ChatPanel reconstruction', () => {
     });
   });
 
+  it('places PR and Jira context above the segmented workspace chat tabs', async () => {
+    installApi({});
+    const workspace = {
+      id: 'ws1',
+      projectId: 'project-1',
+      name: 'QA workspace',
+      branch: 'agent/qa-workspace',
+      baseBranch: 'main',
+      worktreePath: '/tmp/qa-workspace',
+      status: 'idle',
+      sourceKind: 'none',
+      sourceRef: null,
+      harness: 'claude_code',
+      port: null,
+      createdAt: 1,
+      archivedAt: null,
+      prNumber: 42,
+      location: 'worktree',
+      jiraIssue: {
+        site: 'https://example.atlassian.net',
+        key: 'W2BT-18107',
+        title: 'Verify shared trip behavior',
+        status: 'Ready For QA',
+        url: 'https://example.atlassian.net/browse/W2BT-18107',
+        attachedAt: 1,
+        refreshedAt: 1,
+      },
+    } satisfies Workspace;
+    useWorkspacesStore.setState({ workspaces: [workspace] });
+
+    render(
+      <ChatPanel
+        workspaceId="ws1"
+        workspacePr={{
+          number: 42,
+          url: 'https://github.com/acme/repo/pull/42',
+          title: 'Improve workspace context',
+          draft: false,
+          mergeableState: 'clean',
+          state: 'open',
+        }}
+      />,
+    );
+
+    const pr = await screen.findByTestId('chat-pr-banner');
+    const jira = screen.getByTestId('chat-jira-banner');
+    const tabs = await screen.findByTestId('center-tabs');
+    const initialTab = await screen.findByTestId('chat-tab');
+
+    expect(
+      pr.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+    expect(
+      jira.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+    expect(tabs).toHaveClass('h-10', 'bg-surface-panel');
+    expect(within(tabs).getByRole('tablist')).toHaveClass(
+      'rounded-full',
+      'bg-bg-3',
+    );
+    expect(initialTab).toHaveClass(
+      'min-w-40',
+      'flex-1',
+      'rounded-full',
+      'bg-surface-card',
+    );
+
+    fireEvent.click(screen.getByTestId('chat-new'));
+
+    const nextTab = await screen.findByTestId('chat-context-tab');
+    expect(nextTab).toHaveClass('flex-1', 'rounded-full', 'bg-surface-card');
+    expect(initialTab).not.toHaveClass('bg-surface-card');
+    expect(within(initialTab).getByTestId('chat-tab-status')).toHaveClass(
+      'rounded-full',
+      'bg-fg-3',
+    );
+  });
+
   it.each([
     ['merged', false, 'Merged', 'text-pr-merged'],
     ['closed', false, 'Closed', 'text-pr-closed'],

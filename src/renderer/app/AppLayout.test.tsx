@@ -72,6 +72,22 @@ describe('AppLayout structure', () => {
       'min-w-[240px]',
       'shrink-0',
     );
+    expect(screen.getByTestId('left-resize-handle')).toHaveClass(
+      'w-1.5',
+      'bg-bg-3',
+    );
+    expect(screen.getByTestId('right-resize-handle')).toHaveClass(
+      'w-1.5',
+      'bg-bg-3',
+    );
+    expect(screen.getByTestId('left-divider-line')).toHaveClass(
+      'w-px',
+      'bg-border-2',
+    );
+    expect(screen.getByTestId('right-divider-line')).toHaveClass(
+      'w-px',
+      'bg-border-2',
+    );
     expect(
       screen.getByText('Select a workspace to begin.'),
     ).toBeInTheDocument();
@@ -180,7 +196,7 @@ describe('AppLayout structure', () => {
     );
 
     expect(screen.getByTestId('right-git-pane')).toHaveClass(
-      'flex-1',
+      'flex-[2]',
       'basis-0',
     );
     expect(screen.getByTestId('right-tasks-pane')).toHaveClass(

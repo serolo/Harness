@@ -12,6 +12,7 @@
 import { useMemo, useState } from 'react';
 import { DiffEditor, type DiffOnMount } from '@monaco-editor/react';
 import { Button } from '@renderer/components/ui';
+import { useTheme } from '@renderer/app/providers';
 import type { FileDiff } from '@shared/review';
 
 export interface DiffViewProps {
@@ -70,6 +71,7 @@ export function DiffView({
   loading,
   onAddComment,
 }: DiffViewProps): React.JSX.Element {
+  const theme = useTheme();
   const [sideBySide, setSideBySide] = useState(true);
   const [forceShow, setForceShow] = useState(false);
   const [commentOpen, setCommentOpen] = useState(false);
@@ -107,7 +109,7 @@ export function DiffView({
   if (!path) {
     return (
       <div
-        className="flex h-full items-center justify-center p-6 text-sm text-fg-3"
+        className="flex h-full items-center justify-center bg-surface-card p-6 text-sm text-fg-3"
         data-testid="diff-view-empty"
       >
         Select a file to view its diff.
@@ -115,13 +117,24 @@ export function DiffView({
     );
   }
 
-  if (loading || !fileDiff) {
+  if (loading && !fileDiff) {
     return (
       <div
-        className="flex h-full items-center justify-center p-6 text-sm text-fg-2"
+        className="flex h-full items-center justify-center bg-surface-card p-6 text-sm text-fg-2"
         data-testid="diff-view-loading"
       >
         Loading diff…
+      </div>
+    );
+  }
+
+  if (!fileDiff) {
+    return (
+      <div
+        className="flex h-full items-center justify-center bg-surface-card p-6 text-sm text-fg-3"
+        data-testid="diff-view-unavailable"
+      >
+        Diff unavailable.
       </div>
     );
   }
@@ -140,8 +153,11 @@ export function DiffView({
   }
 
   return (
-    <div className="flex h-full flex-col" data-testid="diff-view">
-      <div className="flex items-center justify-between gap-2 border-b border-border-1 px-3 py-1.5">
+    <div
+      className="flex h-full min-w-0 flex-col bg-surface-card"
+      data-testid="diff-view"
+    >
+      <div className="flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-border-1 bg-surface-panel px-3 py-1.5">
         <span className="truncate font-mono text-xs text-fg-2" title={path}>
           {path}
         </span>
@@ -214,7 +230,7 @@ export function DiffView({
         </div>
       )}
 
-      <div className="min-h-0 flex-1">
+      <div className="min-h-0 flex-1 bg-surface-card">
         {isLarge && !forceShow ? (
           <div
             className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-sm text-fg-2"
@@ -237,10 +253,15 @@ export function DiffView({
             original={fileDiff.oldContent}
             modified={fileDiff.newContent}
             language={language}
-            theme="vs-dark"
+            theme={theme.appearance === 'light' ? 'vs' : 'vs-dark'}
             onMount={handleMount}
             options={{
               renderSideBySide: sideBySide,
+              // Monaco automatically switches narrow side-by-side editors to its
+              // inline layout. Compact mode hides the redundant original-file line
+              // number column in that layout while preserving both gutters when the
+              // editor has enough room for a real side-by-side comparison.
+              compactMode: true,
               readOnly: true,
               minimap: { enabled: false },
             }}

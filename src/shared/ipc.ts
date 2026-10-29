@@ -8,7 +8,12 @@
 import type { KnowledgeExtractionEvent } from './harness';
 import type { AppError } from './errors';
 import type { ChecksResult } from './checks';
-import type { GitSshKey } from './git';
+import type {
+  GitSshKey,
+  GitStashEntry,
+  GitWorkingArea,
+  GitWorkingState,
+} from './git';
 import type {
   ConnectStatus,
   GithubCliAuthStatus,
@@ -810,6 +815,55 @@ export interface Commands {
   'git:setBaseBranch': {
     req: { workspaceId: string; targetRef: string };
     res: Workspace;
+  };
+
+  /** Read the index and working-tree changes for the Fork-style Git workbench. APPEND-ONLY. */
+  'git:workingChanges': {
+    req: { workspaceId: string };
+    res: GitWorkingState;
+  };
+  /** Read one staged or unstaged file comparison from the workspace. APPEND-ONLY. */
+  'git:fileChange': {
+    req: { workspaceId: string; path: string; area: GitWorkingArea };
+    res: FileDiff;
+  };
+  /** Stage selected paths, or every change when paths is omitted. APPEND-ONLY. */
+  'git:stage': {
+    req: { workspaceId: string; paths?: string[] };
+    res: void;
+  };
+  /** Unstage selected paths, or the complete index when paths is omitted. APPEND-ONLY. */
+  'git:unstage': {
+    req: { workspaceId: string; paths?: string[] };
+    res: void;
+  };
+  /** Commit only the files currently in the index. APPEND-ONLY. */
+  'git:commit': {
+    req: { workspaceId: string; subject: string; description?: string };
+    res: { sha: string };
+  };
+  /** Push only the workspace's checked-out branch to origin. APPEND-ONLY. */
+  'git:push': { req: { workspaceId: string }; res: void };
+  /** Stash tracked and untracked workspace changes. APPEND-ONLY. */
+  'git:stash': { req: { workspaceId: string }; res: void };
+  /** List the workspace's local stash stack, newest first. APPEND-ONLY. */
+  'git:listStashes': {
+    req: { workspaceId: string };
+    res: GitStashEntry[];
+  };
+  /** Restore and remove one allowlisted workspace stash. APPEND-ONLY. */
+  'git:popStash': {
+    req: { workspaceId: string; stashRef: string };
+    res: void;
+  };
+  /** Apply one allowlisted stash, optionally removing it after a conflict-free apply. APPEND-ONLY. */
+  'git:applyStash': {
+    req: {
+      workspaceId: string;
+      stashRef: string;
+      deleteAfterApply: boolean;
+    };
+    res: void;
   };
 }
 

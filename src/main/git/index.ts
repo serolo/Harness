@@ -15,6 +15,7 @@ import { join, resolve, sep } from 'node:path';
 import { execa, type Options, type ResultPromise } from 'execa';
 
 import { AppError } from '@shared/errors';
+import type { GitStashEntry, GitWorkingFile } from '@shared/git';
 import {
   preparePtyCommand,
   type PtyCommandLaunch,
@@ -1292,6 +1293,96 @@ export class GitService {
   }
 
   /**
+   * Return the two comparisons that make up an interactive Git workbench:
+   * HEAD→index (`staged`) and index→working tree (`unstaged`). A path with partially
+   * staged edits intentionally appears in both arrays. Untracked paths are appended to
+   * the unstaged side because `git diff` does not report them.
+   */
+  async workingChanges(worktreePath: string): Promise<{
+    unstaged: GitWorkingFile[];
+    staged: GitWorkingFile[];
+  }> {
+    const readOnlyEnv = { GIT_OPTIONAL_LOCKS: '0' };
+    const run = (args: string[]) =>
+      gitExeca(['-C', worktreePath, ...args], { env: readOnlyEnv });
+
+    try {
+      const [unstagedNames, unstagedStats, stagedNames, stagedStats, others] =
+        await Promise.all([
+          run(['diff', '--name-status', '-z']),
+          run(['diff', '--numstat', '-z']),
+          run(['diff', '--cached', '--name-status', '-z']),
+          run(['diff', '--cached', '--numstat', '-z']),
+          run(['ls-files', '--others', '--exclude-standard', '-z']),
+        ]);
+
+      const toFiles = (names: string, stats: string): GitWorkingFile[] => {
+        const statMap = parseNumstatZ(stats);
+        return parseNameStatusZ(names)
+          .filter((entry) => entry.newPath !== '')
+          .map((entry) => {
+            const lineStats = statMap.get(entry.newPath) ?? {
+              additions: 0,
+              deletions: 0,
+            };
+            return {
+              path: entry.newPath,
+              oldPath: entry.oldPath,
+              change: mapDiffChange(entry.code),
+              additions: lineStats.additions,
+              deletions: lineStats.deletions,
+            };
+          });
+      };
+
+      const unstaged = toFiles(unstagedNames.stdout, unstagedStats.stdout);
+      const knownUnstaged = new Set(unstaged.map((file) => file.path));
+      for (const path of others.stdout.split('\0')) {
+        if (path === '' || knownUnstaged.has(path)) continue;
+        unstaged.push({
+          path,
+          oldPath: null,
+          change: 'added',
+          additions: 0,
+          deletions: 0,
+        });
+      }
+
+      return {
+        unstaged,
+        staged: toFiles(stagedNames.stdout, stagedStats.stdout),
+      };
+    } catch (e) {
+      throw toGitError(e, `git -C ${worktreePath} working changes`);
+    }
+  }
+
+  /** Stage selected repo-relative paths, or every change when paths is omitted. */
+  async stage(worktreePath: string, paths?: string[]): Promise<void> {
+    if (paths?.length === 0) return;
+    const args = ['-C', worktreePath, 'add'];
+    if (paths === undefined) args.push('-A');
+    else args.push('--', ...paths);
+    try {
+      await gitExeca(args);
+    } catch (e) {
+      throw toGitError(e, `git -C ${worktreePath} add`);
+    }
+  }
+
+  /** Unstage selected repo-relative paths, or the complete index when omitted. */
+  async unstage(worktreePath: string, paths?: string[]): Promise<void> {
+    if (paths?.length === 0) return;
+    const args = ['-C', worktreePath, 'reset'];
+    if (paths !== undefined) args.push('--', ...paths);
+    try {
+      await gitExeca(args);
+    } catch (e) {
+      throw toGitError(e, `git -C ${worktreePath} reset`);
+    }
+  }
+
+  /**
    * Diff the worktree against `baseRef` (spec §5.3 — typically the merge-base of
    * HEAD and `origin/<base>`; the caller resolves that via {@link mergeBase}).
    *
@@ -1636,28 +1727,41 @@ export class GitService {
       throw toGitError(e, `git ${addArgs.join(' ')}`);
     }
 
-    // No-op guard: an empty porcelain status after `add -A` means there is
-    // nothing to commit. Surface a typed git error instead of the raw non-zero
-    // exit `git commit` would produce.
-    const statusArgs = ['-C', worktreePath, 'status', '--porcelain'];
-    let statusOut: string;
+    return this.commitStaged(worktreePath, message, opts);
+  }
+
+  /**
+   * Commit exactly the current index without staging additional worktree changes.
+   * The workbench uses this method so its Staged pane is the precise commit boundary.
+   */
+  async commitStaged(
+    worktreePath: string,
+    message: string,
+    opts: { signal?: AbortSignal } = {},
+  ): Promise<{ sha: string }> {
+    const stagedArgs = [
+      '-C',
+      worktreePath,
+      'diff',
+      '--cached',
+      '--name-only',
+      '-z',
+    ];
+    let stagedPaths: string;
     try {
-      const result = await gitExeca(statusArgs, {
-        cancelSignal: opts.signal,
-      });
-      statusOut = result.stdout;
+      stagedPaths = (await gitExeca(stagedArgs, { cancelSignal: opts.signal }))
+        .stdout;
     } catch (e) {
-      throw toGitError(e, `git ${statusArgs.join(' ')}`);
+      throw toGitError(e, `git -C ${worktreePath} diff --cached --name-only`);
     }
-    if (statusOut.trim() === '') {
-      throw new AppError('git', 'nothing to commit (working tree clean)', {
+    if (stagedPaths === '') {
+      throw new AppError('git', 'nothing to commit (no staged changes)', {
         cmd: `git -C ${worktreePath} commit`,
       });
     }
 
-    // Commit with the same stable app identity as commitTree so the branch
-    // advance never depends on the user's git config. The message is passed as
-    // a single argv element — never shell-interpolated.
+    // Commit with the same stable app identity as commitTree so the branch advance
+    // never depends on the user's git config. The message remains one argv element.
     const commitEnv = {
       ...process.env,
       GIT_AUTHOR_NAME: 'harness',
@@ -1684,6 +1788,87 @@ export class GitService {
     } catch (e) {
       throw toGitError(e, `git ${shaArgs.join(' ')}`);
     }
+  }
+
+  /** Stash tracked, staged, and untracked worktree changes under a fixed safe label. */
+  async stash(worktreePath: string): Promise<void> {
+    const args = [
+      '-C',
+      worktreePath,
+      'stash',
+      'push',
+      '--include-untracked',
+      '-m',
+      'Harness workbench stash',
+    ];
+    try {
+      await gitExeca(args);
+    } catch (e) {
+      throw toGitError(e, `git -C ${worktreePath} stash push`);
+    }
+  }
+
+  /** List local stashes without exposing raw log output above the Git boundary. */
+  async listStashes(worktreePath: string): Promise<GitStashEntry[]> {
+    const args = [
+      '-C',
+      worktreePath,
+      'stash',
+      'list',
+      '--max-count=100',
+      '--format=%gd%x00%gs%x00%ct',
+    ];
+    try {
+      const result = await gitExeca(args, {
+        env: { GIT_OPTIONAL_LOCKS: '0' },
+      });
+      if (result.stdout === '') return [];
+      return result.stdout
+        .split('\n')
+        .map((record) => {
+          const [ref = '', message = '', seconds = ''] = record.split('\0');
+          return {
+            ref,
+            message,
+            createdAt: Number.parseInt(seconds, 10) * 1_000,
+          };
+        })
+        .filter(
+          (entry) =>
+            /^stash@\{\d+\}$/.test(entry.ref) &&
+            entry.message !== '' &&
+            Number.isFinite(entry.createdAt),
+        );
+    } catch (e) {
+      throw toGitError(e, `git -C ${worktreePath} stash list`);
+    }
+  }
+
+  /**
+   * Apply one current stash entry, including its index state. `pop` is used only
+   * when deletion was requested because Git retains that stash if applying fails.
+   */
+  async applyStash(
+    worktreePath: string,
+    stashRef: string,
+    deleteAfterApply: boolean,
+  ): Promise<void> {
+    const stashes = await this.listStashes(worktreePath);
+    if (!stashes.some((entry) => entry.ref === stashRef)) {
+      throw new AppError('invalid_input', 'unknown stash reference');
+    }
+    const operation = deleteAfterApply ? 'pop' : 'apply';
+    const args = ['-C', worktreePath, 'stash', operation, '--index', stashRef];
+    try {
+      await gitExeca(args);
+    } catch (e) {
+      throw toGitError(e, `git -C ${worktreePath} stash ${operation}`);
+    }
+  }
+
+  /** Restore one current stash entry and remove it after a conflict-free apply. */
+  async popStash(worktreePath: string, stashRef: string): Promise<void> {
+    await this.applyStash(worktreePath, stashRef, true);
   }
 
   /**

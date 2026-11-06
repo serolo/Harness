@@ -163,6 +163,8 @@ const agentSchema = z
     idleWatchdogMinutes: z.number().int().min(1).max(1_440).default(10),
     /** Total wall-clock cap for plan-mode turns. */
     planTurnWatchdogMinutes: z.number().int().min(1).max(1_440).default(60),
+    /** User-owned opt-in for Claude Code's browser integration. */
+    claudeChromeEnabled: z.boolean().default(false),
   })
   .default({});
 

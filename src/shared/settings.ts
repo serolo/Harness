@@ -73,6 +73,8 @@ export interface AgentSettings {
   idleWatchdogMinutes: number;
   /** Stop planning turns after this total number of minutes. APPEND-ONLY. */
   planTurnWatchdogMinutes: number;
+  /** Allow manual Claude Code turns to connect to the user's browser. APPEND-ONLY. */
+  claudeChromeEnabled: boolean;
 }
 
 /** `[notifications]` — native turn notifications (spec §5.8, Phase 2). */

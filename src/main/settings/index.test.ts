@@ -58,6 +58,7 @@ describe('SettingsService — defaults (0 file layers)', () => {
     expect(s.agent.mode).toBe('default');
     expect(s.agent.permissionPolicy).toEqual({});
     expect(s.agent.prompts).toEqual({});
+    expect(s.agent.claudeChromeEnabled).toBe(false);
     expect(s.git.branchPrefix).toBe('agent');
     expect(s.git.mergeStrategy).toBe('squash');
     expect(s.git.deleteWorktreeOnArchive).toBe(true);

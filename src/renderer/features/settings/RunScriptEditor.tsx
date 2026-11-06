@@ -5,6 +5,8 @@
 //     A saved entry becomes a Phase-3 run button after the hot-reload refresh.
 //   - `[env]`           — extra environment variables (key → value).
 //   - `[mcp]`           — MCP servers passed to the agent CLI (name/command/args).
+//     Environment values stay masked until explicitly revealed; duplicate non-empty
+//     keys remain an editable draft but never cross the atomic settings write boundary.
 //
 // ARRAYS ARE ATOMIC in the layered merge (`src/main/settings/CLAUDE.md`): a write must
 // replace the WHOLE array/record, never a single element — otherwise provenance flattens
@@ -68,18 +70,22 @@ function Cell({
   testId,
   value,
   placeholder,
+  inputType = 'text',
   onChange,
   onBlur,
 }: {
   testId: string;
   value: string;
   placeholder: string;
+  inputType?: 'text' | 'password';
   onChange: (v: string) => void;
   onBlur: () => void;
 }): React.JSX.Element {
   return (
     <Input
-      type="text"
+      type={inputType}
+      autoComplete={inputType === 'password' ? 'off' : undefined}
+      spellCheck={false}
       mono
       className="min-w-0 flex-1 placeholder:text-fg-3"
       data-testid={testId}
@@ -333,6 +339,58 @@ function EnvEditor({
 
 // --- [mcp] -------------------------------------------------------------------
 
+interface McpServerDraft {
+  name: string;
+  command: string;
+  args: string[];
+  env: EnvPair[];
+}
+
+const PLAYWRIGHT_MCP: McpServerDraft = {
+  name: 'playwright',
+  command: 'npx',
+  // `-y` prevents npx's install confirmation from blocking a headless harness turn.
+  args: ['-y', '@playwright/mcp@latest'],
+  env: [],
+};
+
+function mcpDraft(server: McpServerConfig): McpServerDraft {
+  return {
+    name: server.name,
+    command: server.command,
+    args: server.args ?? [],
+    env: Object.entries(server.env ?? {}),
+  };
+}
+
+function mcpConfig(server: McpServerDraft): McpServerConfig {
+  const env: Record<string, string> = {};
+  for (const [key, value] of server.env) {
+    if (key !== '') env[key] = value;
+  }
+  return {
+    name: server.name,
+    command: server.command,
+    ...(server.args.length === 0 ? {} : { args: server.args }),
+    ...(Object.keys(env).length === 0 ? {} : { env }),
+  };
+}
+
+function duplicateMcpEnvKeys(server: McpServerDraft): Set<string> {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const [key] of server.env) {
+    if (key === '') continue;
+    if (seen.has(key)) duplicates.add(key);
+    else seen.add(key);
+  }
+  return duplicates;
+}
+
+function hasDuplicateMcpEnvKeys(servers: McpServerDraft[]): boolean {
+  return servers.some((server) => duplicateMcpEnvKeys(server).size > 0);
+}
+
 function McpEditor({
   mcp,
   layer,
@@ -342,18 +400,86 @@ function McpEditor({
   layer: SettingLayer | undefined;
   onSet: (next: McpServerConfig[]) => void;
 }): React.JSX.Element {
-  const [draft, setDraft] = useState<McpServerConfig[]>(mcp);
-  useEffect(() => setDraft(mcp), [signatureOf(mcp)]);
+  const [draft, setDraft] = useState<McpServerDraft[]>(() => mcp.map(mcpDraft));
+  const [revealedEnvValues, setRevealedEnvValues] = useState<Set<string>>(
+    () => new Set(),
+  );
+  useEffect(() => {
+    setDraft(mcp.map(mcpDraft));
+    // A settings refresh or scope change must never leave a secret revealed.
+    setRevealedEnvValues(new Set());
+  }, [signatureOf(mcp)]);
 
-  const commit = (next: McpServerConfig[]): void => {
+  const commit = (next: McpServerDraft[]): void => {
+    // Row indices are presentation-only. Clear reveals before any atomic draft
+    // transition so removing/reordering rows can never transfer visibility to a
+    // different secret that inherits the same index.
+    setRevealedEnvValues(new Set());
     setDraft(next);
-    onSet(next);
+    // Keep the invalid draft visible for correction, but never serialize duplicate
+    // keys into a record where the later value would silently replace the first.
+    if (hasDuplicateMcpEnvKeys(next)) return;
+    onSet(next.map(mcpConfig));
   };
 
   const patch = (idx: number, key: 'name' | 'command', value: string): void => {
     setDraft((cur) =>
       cur.map((s, i) => (i === idx ? { ...s, [key]: value } : s)),
     );
+  };
+
+  const patchArg = (serverIdx: number, argIdx: number, value: string): void => {
+    setDraft((current) =>
+      current.map((server, index) =>
+        index === serverIdx
+          ? {
+              ...server,
+              args: server.args.map((arg, i) => (i === argIdx ? value : arg)),
+            }
+          : server,
+      ),
+    );
+  };
+
+  const patchEnv = (
+    serverIdx: number,
+    envIdx: number,
+    slot: 0 | 1,
+    value: string,
+  ): void => {
+    setDraft((current) =>
+      current.map((server, index) => {
+        if (index !== serverIdx) return server;
+        return {
+          ...server,
+          env: server.env.map((pair, i) => {
+            if (i !== envIdx) return pair;
+            const next: EnvPair = [pair[0], pair[1]];
+            next[slot] = value;
+            return next;
+          }),
+        };
+      }),
+    );
+  };
+
+  const addPlaywright = (): void => {
+    if (draft.some((server) => server.name === PLAYWRIGHT_MCP.name)) return;
+    commit([...draft, { ...PLAYWRIGHT_MCP, args: [...PLAYWRIGHT_MCP.args] }]);
+  };
+
+  const hasPlaywright = draft.some(
+    (server) => server.name === PLAYWRIGHT_MCP.name,
+  );
+
+  const toggleEnvValue = (serverIdx: number, envIdx: number): void => {
+    const id = `${serverIdx}:${envIdx}`;
+    setRevealedEnvValues((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   };
 
   return (
@@ -366,48 +492,223 @@ function McpEditor({
         {draft.map((server, idx) => (
           <div
             key={idx}
-            className="flex items-center gap-1"
+            className="rounded-md border border-border-1 p-2"
             data-testid={`mcp-row-${idx}`}
           >
-            <Cell
-              testId={`mcp-name-${idx}`}
-              value={server.name}
-              placeholder="name"
-              onChange={(v) => patch(idx, 'name', v)}
-              onBlur={() => commit(draft)}
-            />
-            <Cell
-              testId={`mcp-command-${idx}`}
-              value={server.command}
-              placeholder="command"
-              onChange={(v) => patch(idx, 'command', v)}
-              onBlur={() => commit(draft)}
-            />
-            <Button
-              variant="secondary"
-              size="sm"
-              className="shrink-0 text-2xs text-danger hover:text-danger-hover"
-              data-testid={`mcp-remove-${idx}`}
-              aria-label={`Remove MCP server ${idx + 1}`}
-              onClick={() => commit(draft.filter((_, i) => i !== idx))}
-            >
-              ✕
-            </Button>
+            <div className="flex items-center gap-1">
+              <Cell
+                testId={`mcp-name-${idx}`}
+                value={server.name}
+                placeholder="name"
+                onChange={(v) => patch(idx, 'name', v)}
+                onBlur={() => commit(draft)}
+              />
+              <Cell
+                testId={`mcp-command-${idx}`}
+                value={server.command}
+                placeholder="command"
+                onChange={(v) => patch(idx, 'command', v)}
+                onBlur={() => commit(draft)}
+              />
+              <Button
+                variant="secondary"
+                size="sm"
+                className="shrink-0 text-2xs text-danger hover:text-danger-hover"
+                data-testid={`mcp-remove-${idx}`}
+                aria-label={`Remove MCP server ${idx + 1}`}
+                onClick={() => commit(draft.filter((_, i) => i !== idx))}
+              >
+                ✕
+              </Button>
+            </div>
+
+            <div className="mt-2">
+              <div className="mb-1 flex items-center gap-2">
+                <span className="text-2xs font-medium text-fg-2">
+                  Arguments
+                </span>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="text-2xs"
+                  data-testid={`mcp-arg-add-${idx}`}
+                  onClick={() =>
+                    commit(
+                      draft.map((item, i) =>
+                        i === idx
+                          ? { ...item, args: [...item.args, ''] }
+                          : item,
+                      ),
+                    )
+                  }
+                >
+                  + Add argument
+                </Button>
+              </div>
+              <div className="flex flex-col gap-1">
+                {server.args.map((arg, argIdx) => (
+                  <div key={argIdx} className="flex items-center gap-1">
+                    <Cell
+                      testId={`mcp-arg-${idx}-${argIdx}`}
+                      value={arg}
+                      placeholder="argument"
+                      onChange={(value) => patchArg(idx, argIdx, value)}
+                      onBlur={() => commit(draft)}
+                    />
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      className="shrink-0 text-2xs text-danger hover:text-danger-hover"
+                      data-testid={`mcp-arg-remove-${idx}-${argIdx}`}
+                      aria-label={`Remove argument ${argIdx + 1}`}
+                      onClick={() =>
+                        commit(
+                          draft.map((item, i) =>
+                            i === idx
+                              ? {
+                                  ...item,
+                                  args: item.args.filter(
+                                    (_, j) => j !== argIdx,
+                                  ),
+                                }
+                              : item,
+                          ),
+                        )
+                      }
+                    >
+                      ✕
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="mt-2">
+              <div className="mb-1 flex items-center gap-2">
+                <span className="text-2xs font-medium text-fg-2">
+                  Environment
+                </span>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="text-2xs"
+                  data-testid={`mcp-env-add-${idx}`}
+                  onClick={() =>
+                    commit(
+                      draft.map((item, i) =>
+                        i === idx
+                          ? { ...item, env: [...item.env, ['', '']] }
+                          : item,
+                      ),
+                    )
+                  }
+                >
+                  + Add variable
+                </Button>
+              </div>
+              <div className="flex flex-col gap-1">
+                {server.env.map((pair, envIdx) => (
+                  <div key={envIdx} className="flex items-center gap-1">
+                    <Cell
+                      testId={`mcp-env-key-${idx}-${envIdx}`}
+                      value={pair[0]}
+                      placeholder="KEY"
+                      onChange={(value) => patchEnv(idx, envIdx, 0, value)}
+                      onBlur={() => commit(draft)}
+                    />
+                    <Cell
+                      testId={`mcp-env-value-${idx}-${envIdx}`}
+                      value={pair[1]}
+                      placeholder="value"
+                      inputType={
+                        revealedEnvValues.has(`${idx}:${envIdx}`)
+                          ? 'text'
+                          : 'password'
+                      }
+                      onChange={(value) => patchEnv(idx, envIdx, 1, value)}
+                      onBlur={() => commit(draft)}
+                    />
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      className="shrink-0 text-2xs"
+                      data-testid={`mcp-env-reveal-${idx}-${envIdx}`}
+                      aria-label={`${
+                        revealedEnvValues.has(`${idx}:${envIdx}`)
+                          ? 'Hide'
+                          : 'Show'
+                      } value for ${pair[0] || 'environment variable'}`}
+                      aria-pressed={revealedEnvValues.has(`${idx}:${envIdx}`)}
+                      onClick={() => toggleEnvValue(idx, envIdx)}
+                    >
+                      {revealedEnvValues.has(`${idx}:${envIdx}`)
+                        ? 'Hide'
+                        : 'Show'}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      className="shrink-0 text-2xs text-danger hover:text-danger-hover"
+                      data-testid={`mcp-env-remove-${idx}-${envIdx}`}
+                      aria-label={`Remove MCP environment variable ${envIdx + 1}`}
+                      onClick={() =>
+                        commit(
+                          draft.map((item, i) =>
+                            i === idx
+                              ? {
+                                  ...item,
+                                  env: item.env.filter((_, j) => j !== envIdx),
+                                }
+                              : item,
+                          ),
+                        )
+                      }
+                    >
+                      ✕
+                    </Button>
+                  </div>
+                ))}
+              </div>
+              {duplicateMcpEnvKeys(server).size > 0 ? (
+                <div
+                  className="mt-1 text-2xs text-danger"
+                  role="alert"
+                  data-testid={`mcp-env-error-${idx}`}
+                >
+                  Environment keys must be unique. Duplicate:{' '}
+                  {Array.from(duplicateMcpEnvKeys(server)).join(', ')}
+                </div>
+              ) : null}
+            </div>
           </div>
         ))}
         {draft.length === 0 ? (
           <div className="text-xs text-fg-3">No MCP servers.</div>
         ) : null}
       </div>
-      <Button
-        variant="secondary"
-        size="sm"
-        className="mt-1 text-2xs"
-        data-testid="mcp-add"
-        onClick={() => commit([...draft, { name: '', command: '' }])}
-      >
-        + Add MCP server
-      </Button>
+      <div className="mt-1 flex gap-1">
+        <Button
+          variant="secondary"
+          size="sm"
+          className="text-2xs"
+          data-testid="mcp-add"
+          onClick={() =>
+            commit([...draft, { name: '', command: '', args: [], env: [] }])
+          }
+        >
+          + Add MCP server
+        </Button>
+        <Button
+          variant="secondary"
+          size="sm"
+          className="text-2xs"
+          data-testid="mcp-add-playwright"
+          disabled={hasPlaywright}
+          onClick={addPlaywright}
+        >
+          {hasPlaywright ? 'Playwright configured' : '+ Add Playwright'}
+        </Button>
+      </div>
     </div>
   );
 }

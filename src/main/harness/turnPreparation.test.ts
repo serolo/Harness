@@ -45,6 +45,7 @@ function settings(overrides: Partial<EffectiveSettings['knowledge']> = {}) {
     agent: {
       mode: 'default',
       permissionPolicy: { allow: ['read'] },
+      claudeChromeEnabled: false,
     },
     mcp: [{ name: 'project-server', command: 'server', args: [] }],
     knowledge: {
@@ -95,6 +96,7 @@ describe('TurnPreparationService', () => {
       new TurnPreparationService({
         getProject: async () => project,
         settingsForProject: async () => settings(),
+        userSettings: () => settings(),
         knowledge: {
           getConfig: getConfig as never,
           initializeProject: initializeProject as never,
@@ -115,10 +117,12 @@ describe('TurnPreparationService', () => {
     delegation?: ConstructorParameters<
       typeof TurnPreparationService
     >[0]['delegation'],
+    userValue = settings(),
   ) {
     return new TurnPreparationService({
       getProject: async () => project,
       settingsForProject: async () => value,
+      userSettings: () => userValue,
       knowledge: {
         getConfig: getConfig as never,
         initializeProject: initializeProject as never,
@@ -201,6 +205,74 @@ describe('TurnPreparationService', () => {
     expect(getConfig).not.toHaveBeenCalled();
     expect(select).not.toHaveBeenCalled();
   });
+
+  it('enables Chrome only from the global user setting for a manual Claude turn', async () => {
+    const projectValue = settings();
+    projectValue.agent.claudeChromeEnabled = false;
+    const userValue = settings();
+    userValue.agent.claudeChromeEnabled = true;
+
+    const opts = await service(
+      projectValue,
+      undefined,
+      undefined,
+      userValue,
+    ).prepareTurn(
+      { ...workspace, harness: 'claude_code' },
+      raw,
+      'manual',
+      'claude_code',
+    );
+    prepared.push(opts);
+
+    expect(opts.chromeEnabled).toBe(true);
+  });
+
+  it('does not let project settings activate Chrome when the user setting is off', async () => {
+    const projectValue = settings();
+    projectValue.agent.claudeChromeEnabled = true;
+    const userValue = settings();
+    userValue.agent.claudeChromeEnabled = false;
+
+    const opts = await service(
+      projectValue,
+      undefined,
+      undefined,
+      userValue,
+    ).prepareTurn(
+      { ...workspace, harness: 'claude_code' },
+      raw,
+      'manual',
+      'claude_code',
+    );
+    prepared.push(opts);
+
+    expect(opts.chromeEnabled).not.toBe(true);
+  });
+
+  it.each([
+    ['scheduled', 'claude_code'],
+    ['meta-coordinator', 'claude_code'],
+    ['meta-child', 'claude_code'],
+    ['manual', 'codex'],
+    ['manual', 'cursor'],
+  ] as const)(
+    'does not enable Chrome for a %s %s turn',
+    async (origin, harness) => {
+      const userValue = settings();
+      userValue.agent.claudeChromeEnabled = true;
+
+      const opts = await service(
+        settings(),
+        undefined,
+        undefined,
+        userValue,
+      ).prepareTurn({ ...workspace, harness }, raw, origin, harness);
+      prepared.push(opts);
+
+      expect(opts.chromeEnabled).not.toBe(true);
+    },
+  );
 
   it('does not add reconciliation guidance to plan-mode scheduled turns', async () => {
     const opts = await service().prepareTurn(

@@ -52,6 +52,7 @@ const EFFECTIVE: EffectiveSettings = {
     harnessImpl: 'auto',
     idleWatchdogMinutes: 10,
     planTurnWatchdogMinutes: 60,
+    claudeChromeEnabled: false,
   },
   git: {
     branchPrefix: 'agent',
@@ -132,6 +133,7 @@ function installApi(
       message?: string;
     };
   } = {},
+  userEffective: EffectiveSettings = EFFECTIVE,
 ): Installed {
   const listeners: Record<string, ((payload: unknown) => void)[]> = {};
   const unsubscribe = vi.fn();
@@ -139,7 +141,7 @@ function installApi(
   const invoke = vi.fn((channel: string) => {
     switch (channel) {
       case 'settings:getEffective':
-        return Promise.resolve(EFFECTIVE);
+        return Promise.resolve(userEffective);
       case 'settings:getProvenance':
         return Promise.resolve(PROVENANCE);
       case 'settings:getIssues':
@@ -299,7 +301,7 @@ function installApi(
           ],
         );
       case 'settings:set':
-        return Promise.resolve(EFFECTIVE);
+        return Promise.resolve(userEffective);
       case 'app:getRootDirectory':
         return Promise.resolve({
           path: '/Users/test/harness',
@@ -1076,6 +1078,26 @@ describe('SettingsPanel writes', () => {
     );
   });
 
+  it('keeps Claude browser authority opt-in and writes it only to user settings', async () => {
+    const { api } = installApi();
+    render(<SettingsPanel />);
+
+    fireEvent.click(await screen.findByTestId('settings-nav-agents'));
+    const toggle = await screen.findByTestId(
+      'setting-input-agent.claudeChromeEnabled',
+    );
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(toggle);
+
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('settings:set', {
+        layer: 'user',
+        keyPath: 'agent.claudeChromeEnabled',
+        value: true,
+      }),
+    );
+  });
+
   it('invokes settings:set on the user layer when a select changes', async () => {
     const { api } = installApi();
     render(<SettingsPanel />);
@@ -1248,6 +1270,164 @@ describe('RunScriptEditor (Track B2)', () => {
         value: { API_URL: 'https://x' },
       }),
     );
+  });
+
+  it('adds the official Playwright MCP preset as discrete command arguments', async () => {
+    const { api } = installApi();
+    render(<SettingsPanel />);
+
+    fireEvent.click(await screen.findByTestId('settings-nav-environment'));
+    fireEvent.click(await screen.findByTestId('mcp-add-playwright'));
+
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('settings:set', {
+        layer: 'user',
+        keyPath: 'mcp',
+        value: [
+          {
+            name: 'playwright',
+            command: 'npx',
+            args: ['-y', '@playwright/mcp@latest'],
+          },
+        ],
+      }),
+    );
+  });
+
+  it('edits MCP arguments and environment variables as structured whole-array values', async () => {
+    const configured: EffectiveSettings = {
+      ...EFFECTIVE,
+      mcp: [{ name: 'custom', command: 'runner' }],
+    };
+    const { api } = installApi([], EFFECTIVE, {}, configured);
+    render(<SettingsPanel />);
+
+    fireEvent.click(await screen.findByTestId('settings-nav-environment'));
+
+    fireEvent.click(await screen.findByTestId('mcp-arg-add-0'));
+    fireEvent.change(screen.getByTestId('mcp-arg-0-0'), {
+      target: { value: '--headless' },
+    });
+    fireEvent.blur(screen.getByTestId('mcp-arg-0-0'));
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('settings:set', {
+        layer: 'user',
+        keyPath: 'mcp',
+        value: [{ name: 'custom', command: 'runner', args: ['--headless'] }],
+      }),
+    );
+
+    fireEvent.click(screen.getByTestId('mcp-env-add-0'));
+    fireEvent.change(screen.getByTestId('mcp-env-key-0-0'), {
+      target: { value: 'TOKEN' },
+    });
+    fireEvent.change(screen.getByTestId('mcp-env-value-0-0'), {
+      target: { value: 'secret' },
+    });
+    fireEvent.blur(screen.getByTestId('mcp-env-value-0-0'));
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('settings:set', {
+        layer: 'user',
+        keyPath: 'mcp',
+        value: [
+          {
+            name: 'custom',
+            command: 'runner',
+            args: ['--headless'],
+            env: { TOKEN: 'secret' },
+          },
+        ],
+      }),
+    );
+  });
+
+  it('masks MCP environment values until the user explicitly reveals them', async () => {
+    const configured: EffectiveSettings = {
+      ...EFFECTIVE,
+      mcp: [
+        {
+          name: 'private-server',
+          command: 'runner',
+          env: { TOKEN: 'sensitive-value' },
+        },
+      ],
+    };
+    installApi([], EFFECTIVE, {}, configured);
+    render(<SettingsPanel />);
+
+    fireEvent.click(await screen.findByTestId('settings-nav-environment'));
+    const value = await screen.findByTestId('mcp-env-value-0-0');
+    expect(value).toHaveAttribute('type', 'password');
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Show value for TOKEN' }),
+    );
+    expect(value).toHaveAttribute('type', 'text');
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Hide value for TOKEN' }),
+    );
+    expect(value).toHaveAttribute('type', 'password');
+  });
+
+  it('masks a different secret that shifts into a previously revealed row index', async () => {
+    const configured: EffectiveSettings = {
+      ...EFFECTIVE,
+      mcp: [
+        {
+          name: 'private-server',
+          command: 'runner',
+          env: { FIRST_TOKEN: 'first-secret', SECOND_TOKEN: 'second-secret' },
+        },
+      ],
+    };
+    installApi([], EFFECTIVE, {}, configured);
+    render(<SettingsPanel />);
+
+    fireEvent.click(await screen.findByTestId('settings-nav-environment'));
+    const first = await screen.findByTestId('mcp-env-value-0-0');
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Show value for FIRST_TOKEN' }),
+    );
+    expect(first).toHaveAttribute('type', 'text');
+
+    fireEvent.click(screen.getByTestId('mcp-env-remove-0-0'));
+
+    const shifted = screen.getByTestId('mcp-env-value-0-0');
+    expect(shifted).toHaveValue('second-secret');
+    expect(shifted).toHaveAttribute('type', 'password');
+  });
+
+  it('rejects duplicate MCP environment keys without collapsing them into a write', async () => {
+    const configured: EffectiveSettings = {
+      ...EFFECTIVE,
+      mcp: [
+        {
+          name: 'private-server',
+          command: 'runner',
+          env: { TOKEN: 'first' },
+        },
+      ],
+    };
+    const { api } = installApi([], EFFECTIVE, {}, configured);
+    render(<SettingsPanel />);
+
+    fireEvent.click(await screen.findByTestId('settings-nav-environment'));
+    fireEvent.click(await screen.findByTestId('mcp-env-add-0'));
+    const writesAfterAdd = api.invoke.mock.calls.filter(
+      ([channel]) => channel === 'settings:set',
+    ).length;
+
+    const duplicate = screen.getByTestId('mcp-env-key-0-1');
+    fireEvent.change(duplicate, { target: { value: 'TOKEN' } });
+    fireEvent.blur(duplicate);
+
+    expect(await screen.findByTestId('mcp-env-error-0')).toHaveTextContent(
+      'TOKEN',
+    );
+    expect(
+      api.invoke.mock.calls.filter(([channel]) => channel === 'settings:set'),
+    ).toHaveLength(writesAfterAdd);
   });
 });
 

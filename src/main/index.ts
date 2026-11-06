@@ -411,6 +411,8 @@ async function createAppContext(): Promise<AppContext> {
   const turnPreparation = new TurnPreparationService({
     getProject: (projectId) => projectsRepo.getById(projectId),
     settingsForProject: settingsForStoredProject,
+    // Browser access is user-owned authority. Never derive it from repository layers.
+    userSettings: () => settings.get(),
     knowledge,
     warn: (message) => logger.warn(message),
     jiraIssueForTurn: (workspace) => jira.issueForTurn(workspace),

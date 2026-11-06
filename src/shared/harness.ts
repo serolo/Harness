@@ -75,6 +75,8 @@ export interface StartTurnOpts {
   workerDelegationTrace?: WorkerDelegationTurnTrace;
   /** Visible setup fallbacks emitted before provider output. APPEND-ONLY. */
   workerDelegationFallbackEvents?: WorkerDelegationEvidence[];
+  /** Main-prepared permission to pass Claude Code's native `--chrome` flag. APPEND-ONLY. */
+  chromeEnabled?: boolean;
 }
 
 export interface TurnHandle {

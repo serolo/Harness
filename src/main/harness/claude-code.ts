@@ -727,6 +727,10 @@ export function buildArgs(
   } else if (freshSessionId) {
     args.push('--session-id', freshSessionId);
   }
+  if (opts.chromeEnabled) {
+    // Turn preparation grants this only for an explicit user opt-in on manual turns.
+    args.push('--chrome');
+  }
 
   const runtimeSettings: Record<string, unknown> = {};
 

@@ -54,3 +54,6 @@
 - The supervisor owns an accepted `workerDelegationTrace`: activate it only after the turn row exists,
   abort it with the provider, and revoke it on every terminal or startup-failure path. Every fallback
   must remain visible and re-enable the coordinator's normal read/write path.
+- Claude-in-Chrome is user-owned browser authority: default it off, read the opt-in only from the
+  global user settings snapshot, and pass `--chrome` only to manual Claude Code turns. Project layers,
+  scheduled tasks, meta agents, Codex, and Cursor must never activate it.

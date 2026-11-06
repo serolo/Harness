@@ -341,6 +341,16 @@ describe('Claude Code adapter — MCP passthrough (settings → .mcp.json)', () 
     const args = buildArgs(opts([]));
     expect(args).not.toContain('--mcp-config');
   });
+
+  it('passes Chrome as one native flag only when the prepared turn enables it', () => {
+    const enabled = buildArgs(opts([], { chromeEnabled: true }));
+    const disabled = buildArgs(opts([], { chromeEnabled: false }));
+    const unspecified = buildArgs(opts([]));
+
+    expect(enabled.filter((arg) => arg === '--chrome')).toEqual(['--chrome']);
+    expect(disabled).not.toContain('--chrome');
+    expect(unspecified).not.toContain('--chrome');
+  });
 });
 
 describe('Claude Code adapter — model threading (Phase 12)', () => {

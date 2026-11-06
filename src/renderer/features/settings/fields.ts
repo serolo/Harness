@@ -89,6 +89,12 @@ export const SETTINGS_SECTIONS: readonly SectionDef[] = [
         hint: 'auto = real CLI · mock = scripted harness',
       },
       {
+        keyPath: 'agent.claudeChromeEnabled',
+        label: 'Claude in Chrome',
+        kind: 'boolean',
+        hint: 'Allow manual Claude Code turns to control your signed-in browser. Requires the Claude in Chrome extension.',
+      },
+      {
         keyPath: 'agent.idleWatchdogMinutes',
         label: 'Idle watchdog (minutes)',
         kind: 'number',

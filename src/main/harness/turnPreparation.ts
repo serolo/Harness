@@ -31,7 +31,7 @@ export type TurnOrigin =
 
 export type UnpreparedTurnOpts = Omit<
   StartTurnOpts,
-  'mcpConfig' | 'permissionPolicy'
+  'mcpConfig' | 'permissionPolicy' | 'chromeEnabled'
 > & {
   mcpConfig?: McpServerConfig[];
   permissionPolicy?: PermissionPolicy;
@@ -40,6 +40,8 @@ export type UnpreparedTurnOpts = Omit<
 export interface TurnPreparationDeps {
   getProject: (projectId: string) => Promise<StoredProject | null>;
   settingsForProject: (project: StoredProject) => Promise<EffectiveSettings>;
+  /** Global user settings only; project layers must never grant browser authority. */
+  userSettings: () => EffectiveSettings;
   knowledge: Pick<
     WikiService,
     'getConfig' | 'initializeProject' | 'contextSelectionForPrompt'
@@ -80,6 +82,10 @@ export class TurnPreparationService {
     const settings = await this.deps.settingsForProject(project);
     const jiraIssue = await this.jiraIssueForTurn(workspace);
     const mode = rawOpts.mode ?? settings.agent.mode;
+    const chromeEnabled =
+      origin === 'manual' &&
+      harness === 'claude_code' &&
+      this.deps.userSettings().agent.claudeChromeEnabled;
     const baseMcp =
       rawOpts.mcpConfig ??
       (origin === 'manual' || origin === 'scheduled' ? settings.mcp : []);
@@ -190,6 +196,9 @@ export class TurnPreparationService {
         mode,
         permissionPolicy:
           rawOpts.permissionPolicy ?? settings.agent.permissionPolicy,
+        // Explicitly overwrite any structurally unexpected raw value; only this
+        // main-process user-policy decision may grant browser authority.
+        chromeEnabled: chromeEnabled || undefined,
         mcpConfig: [
           ...baseMcp,
           ...(mcpKnowledge === undefined ? [] : [mcpKnowledge.server]),

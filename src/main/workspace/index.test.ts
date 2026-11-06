@@ -110,6 +110,7 @@ function makeSettings(setupScript: string): EffectiveSettings {
       harnessImpl: 'auto',
       idleWatchdogMinutes: 10,
       planTurnWatchdogMinutes: 60,
+      claudeChromeEnabled: false,
     },
     git: {
       branchPrefix: 'agent',

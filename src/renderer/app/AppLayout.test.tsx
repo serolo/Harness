@@ -53,7 +53,7 @@ describe('AppLayout structure', () => {
     installApi();
   });
 
-  it('renders the three-pane layout with chat, Git changes, and terminal placeholders', () => {
+  it('renders the three-pane layout with chat, Git changes, and workspace tools', () => {
     render(
       <Providers>
         <AppLayout />
@@ -68,26 +68,21 @@ describe('AppLayout structure', () => {
       'min-w-[240px]',
       'shrink-0',
     );
+    expect(screen.getByTestId('left-pane')).not.toHaveClass('border-r');
     expect(screen.getByTestId('right-pane')).toHaveClass(
       'min-w-[240px]',
       'shrink-0',
     );
     expect(screen.getByTestId('left-resize-handle')).toHaveClass(
-      'w-1.5',
-      'bg-bg-3',
+      'w-px',
+      'bg-border-2',
     );
     expect(screen.getByTestId('right-resize-handle')).toHaveClass(
-      'w-1.5',
-      'bg-bg-3',
-    );
-    expect(screen.getByTestId('left-divider-line')).toHaveClass(
       'w-px',
       'bg-border-2',
     );
-    expect(screen.getByTestId('right-divider-line')).toHaveClass(
-      'w-px',
-      'bg-border-2',
-    );
+    expect(screen.queryByTestId('left-divider-line')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('right-divider-line')).not.toBeInTheDocument();
     expect(
       screen.getByText('Select a workspace to begin.'),
     ).toBeInTheDocument();
@@ -96,9 +91,6 @@ describe('AppLayout structure', () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText('Select a workspace to view its tasks.'),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText('Select a workspace to open a terminal.'),
     ).toBeInTheDocument();
     expect(screen.queryByText('Context panel')).not.toBeInTheDocument();
     expect(screen.queryByTestId('ipc-health')).not.toBeInTheDocument();
@@ -188,7 +180,7 @@ describe('AppLayout structure', () => {
     expect(screen.getByTestId('right-pane')).toHaveStyle({ width: '360px' });
   });
 
-  it('resizes the stacked Git, tasks, and terminal work panes', () => {
+  it('resizes the stacked Git and workspace-tools panes', () => {
     render(
       <Providers>
         <AppLayout />
@@ -203,24 +195,12 @@ describe('AppLayout structure', () => {
       'flex-1',
       'basis-0',
     );
-    expect(screen.getByTestId('right-terminal-pane')).toHaveClass(
-      'flex-1',
-      'basis-0',
-    );
-    vi.spyOn(
-      screen.getByTestId('right-terminal-pane'),
-      'getBoundingClientRect',
-    ).mockReturnValue({ height: 180 } as DOMRect);
     fireEvent.keyDown(screen.getByTestId('tasks-resize-handle'), {
       key: 'ArrowUp',
     });
     expect(screen.getByTestId('right-tasks-pane')).toHaveStyle({
       height: '240px',
     });
-    expect(screen.getByTestId('right-terminal-pane')).toHaveStyle({
-      height: '180px',
-    });
-    expect(screen.getByTestId('right-terminal-pane')).toHaveClass('shrink-0');
     fireEvent.mouseDown(screen.getByTestId('tasks-resize-handle'), {
       clientY: 240,
     });
@@ -238,11 +218,9 @@ describe('AppLayout structure', () => {
       height: '880px',
     });
 
-    fireEvent.keyDown(screen.getByTestId('terminal-resize-handle'), {
-      key: 'ArrowDown',
-    });
-    expect(screen.getByTestId('right-terminal-pane')).toHaveStyle({
-      height: '164px',
-    });
+    expect(screen.queryByTestId('right-terminal-pane')).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('terminal-resize-handle'),
+    ).not.toBeInTheDocument();
   });
 });

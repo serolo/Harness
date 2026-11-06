@@ -34,7 +34,7 @@ export function PlanApproval({
           onClick={onHandoff}
         >
           <ExternalLink className="h-3.5 w-3.5" aria-hidden />
-          Hand off to new session
+          Copy to new session
         </button>
         <button
           type="button"

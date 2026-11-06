@@ -52,6 +52,7 @@ import { formatUsdMicros } from '@shared/billing';
 import { AttachmentBar } from './AttachmentBar';
 import { readModelPreferences } from '../settings/modelPreferences';
 import {
+  contextWindowTokensForModel,
   isOpenCodeConfigured,
   PROVIDER_MODEL_GROUPS,
   runtimeProviderModel,
@@ -84,12 +85,18 @@ export interface ComposerProps {
 }
 
 interface ContextStats {
-  capacity: number;
+  capacity?: number;
   used: number;
   input: number;
   output: number;
   messageCount: number;
   toolCount: number;
+  compactionCount: number;
+  latestCompaction?: {
+    trigger: string;
+    preTokens: number;
+    postTokens: number;
+  };
 }
 
 const MODEL_LABELS: Record<HarnessId, string> = {
@@ -206,14 +213,6 @@ function commandMatchesText(command: SlashCommand, input: string): boolean {
   return trimmed === invocation || trimmed.startsWith(`${invocation} `);
 }
 
-function modelContextCapacity(label: string): number {
-  const million = /\b(\d+(?:\.\d+)?)\s*M\b/i.exec(label);
-  if (million) return Math.round(Number(million[1]) * 1_000_000);
-  const thousand = /\b(\d+(?:\.\d+)?)\s*K\b/i.exec(label);
-  if (thousand) return Math.round(Number(thousand[1]) * 1_000);
-  return 200_000;
-}
-
 function compactNumber(value: number): string {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
   if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
@@ -237,14 +236,17 @@ function estimatedTokens(value: unknown): number {
 
 function contextStats(
   turns: readonly RenderedTurn[] | undefined,
-  modelLabel: string,
+  selectedModelId: string | undefined,
 ): ContextStats {
-  const capacity = modelContextCapacity(modelLabel);
   const source = turns ?? [];
   let input = 0;
   let output = 0;
   let messageCount = 0;
   let toolCount = 0;
+  let compactionCount = 0;
+  let latestCompaction: ContextStats['latestCompaction'];
+  let latestSnapshotModel: string | undefined;
+  let hasProviderSnapshot = false;
 
   for (const turn of source) {
     let estimatedInput = 0;
@@ -272,17 +274,25 @@ function contextStats(
       if (event.kind === 'context_usage') {
         contextUsage = event.usage;
       }
+      if (event.kind === 'context_compaction') {
+        compactionCount += 1;
+        latestCompaction = event;
+      }
     }
     if (contextUsage?.inputTokens != null) {
       // Claude's terminal usage is cumulative across every model call in the tool
       // loop. The latest assistant message carries the actual context snapshot.
       input = contextUsage.inputTokens;
       output = contextUsage.outputTokens ?? estimatedOutput;
+      latestSnapshotModel = turn.model;
+      hasProviderSnapshot = true;
     } else if (turn.usage?.inputTokens != null) {
       // A resumed turn's provider input count is a snapshot of the context sent for
       // that request for providers without per-call snapshots.
       input = turn.usage.inputTokens;
       output = turn.usage.outputTokens ?? estimatedOutput;
+      latestSnapshotModel = turn.model;
+      hasProviderSnapshot = true;
     } else {
       // No provider snapshot yet (normally the live turn). Roll the preceding model
       // output into the next request's input, then add only this turn's new material.
@@ -291,13 +301,21 @@ function contextStats(
     }
   }
 
+  // Provider snapshots belong to the model that produced their turn. Once one exists,
+  // using the current selection could silently apply a different model's capacity.
+  const capacity = contextWindowTokensForModel(
+    hasProviderSnapshot ? latestSnapshotModel : selectedModelId,
+  );
+
   return {
     capacity,
-    used: Math.min(input + output, capacity),
+    used: input + output,
     input,
     output,
     messageCount,
     toolCount,
+    compactionCount,
+    latestCompaction,
   };
 }
 
@@ -314,15 +332,12 @@ function ContextIndicator({
     bottom: 0,
     left: 0,
   });
-  const usedPct = stats.capacity === 0 ? 0 : stats.used / stats.capacity;
-  const free = Math.max(stats.capacity - stats.used, 0);
-  const breakdown = [
-    { label: 'Free space', value: free },
-    { label: 'Input tokens', value: stats.input },
-    { label: 'Output tokens', value: stats.output },
-    { label: 'Messages', value: stats.messageCount },
-    { label: 'Tool events', value: stats.toolCount },
-  ];
+  const capacity = stats.capacity;
+  const hasKnownCapacity = capacity !== undefined;
+  const usedPct = hasKnownCapacity ? stats.used / capacity : 0;
+  const free = hasKnownCapacity
+    ? Math.max(capacity - stats.used, 0)
+    : undefined;
 
   const cancelHoverClose = (): void => {
     if (hoverCloseTimerRef.current === null) return;
@@ -409,17 +424,19 @@ function ContextIndicator({
         <span className="hidden tabular-nums sm:inline">
           {compactNumber(stats.used)}
         </span>
-        <span
-          className="h-1.5 w-12 overflow-hidden rounded-full bg-bg-4"
-          aria-hidden
-        >
+        {hasKnownCapacity ? (
           <span
-            className="block h-full rounded-full bg-fg-2"
-            style={{
-              width: `${Math.max(4, Math.min(100, usedPct * 100))}%`,
-            }}
-          />
-        </span>
+            className="h-1.5 w-12 overflow-hidden rounded-full bg-bg-4"
+            aria-hidden
+          >
+            <span
+              className="block h-full rounded-full bg-fg-2"
+              style={{
+                width: `${Math.max(4, Math.min(100, usedPct * 100))}%`,
+              }}
+            />
+          </span>
+        ) : null}
       </button>
       {open
         ? createPortal(
@@ -437,27 +454,66 @@ function ContextIndicator({
               <div className="flex items-center justify-between gap-4">
                 <div className="text-lg font-semibold text-fg-1">Context</div>
                 <div className="font-mono text-base text-fg-3">
-                  {compactNumber(stats.used)}/{compactNumber(stats.capacity)}
+                  {compactNumber(stats.used)}
+                  {hasKnownCapacity ? `/${compactNumber(capacity)}` : null}
                 </div>
               </div>
-              <div className="mt-3 h-2 overflow-hidden rounded-full bg-bg-4">
-                <div
-                  className="h-full rounded-full bg-fg-1"
-                  style={{ width: `${Math.min(100, usedPct * 100)}%` }}
-                />
-              </div>
-              <div className="mt-4 border-t border-border-1 pt-3">
-                {breakdown.map((row) => (
+              {hasKnownCapacity ? (
+                <div className="mt-3 h-2 overflow-hidden rounded-full bg-bg-4">
                   <div
-                    key={row.label}
-                    className="flex items-center justify-between py-1 text-sm"
-                  >
-                    <span className="text-fg-3">{row.label}</span>
+                    className="h-full rounded-full bg-fg-1"
+                    style={{ width: `${Math.min(100, usedPct * 100)}%` }}
+                  />
+                </div>
+              ) : (
+                <div className="mt-3 text-sm text-fg-3">Capacity unknown</div>
+              )}
+              <div className="mt-4 border-t border-border-1 pt-3">
+                {hasKnownCapacity && free !== undefined ? (
+                  <div className="flex items-center justify-between py-1 text-sm">
+                    <span className="text-fg-3">Free space</span>
                     <span className="font-mono text-fg-3">
-                      {percent(row.value, stats.capacity)}
+                      {percent(free, capacity)}
                     </span>
                   </div>
-                ))}
+                ) : null}
+                <div className="flex items-center justify-between py-1 text-sm">
+                  <span className="text-fg-3">Input tokens</span>
+                  <span className="font-mono text-fg-3">
+                    {hasKnownCapacity
+                      ? percent(stats.input, capacity)
+                      : compactNumber(stats.input)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between py-1 text-sm">
+                  <span className="text-fg-3">Output tokens</span>
+                  <span className="font-mono text-fg-3">
+                    {hasKnownCapacity
+                      ? percent(stats.output, capacity)
+                      : compactNumber(stats.output)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between py-1 text-sm">
+                  <span className="text-fg-3">Messages</span>
+                  <span className="font-mono text-fg-3">
+                    {stats.messageCount.toLocaleString()}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between py-1 text-sm">
+                  <span className="text-fg-3">Tool events</span>
+                  <span className="font-mono text-fg-3">
+                    {stats.toolCount.toLocaleString()}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between py-1 text-sm">
+                  <span className="text-fg-3">Compactions</span>
+                  <span className="font-mono text-fg-3">
+                    {stats.compactionCount.toLocaleString()}
+                    {stats.latestCompaction
+                      ? ` · ${compactNumber(stats.latestCompaction.preTokens)} → ${compactNumber(stats.latestCompaction.postTokens)}`
+                      : null}
+                  </span>
+                </div>
               </div>
             </div>,
             document.body,
@@ -709,6 +765,9 @@ export function Composer({
   );
   const workspaces = useWorkspacesStore((s) => s.workspaces);
   const takePendingPrompt = useComposerStore((s) => s.takePendingPrompt);
+  const takePendingPromptForContext = useComposerStore(
+    (s) => s.takePendingPromptForContext,
+  );
   const pendingPrompt = useComposerStore((state) =>
     selectedWorkspaceId === null
       ? undefined
@@ -785,11 +844,24 @@ export function Composer({
     dragDepthRef.current = 0;
 
     if (selectedWorkspaceId === null) return;
-    const pending = takePendingPrompt(selectedWorkspaceId);
-    if (pending !== undefined && pending !== '') {
-      setText(pending);
+    const pending =
+      contextId === undefined
+        ? undefined
+        : takePendingPromptForContext(contextId);
+    const workspacePending =
+      pending === undefined
+        ? takePendingPrompt(selectedWorkspaceId)
+        : undefined;
+    const seededPrompt = pending ?? workspacePending;
+    if (seededPrompt !== undefined && seededPrompt !== '') {
+      setText(seededPrompt);
     }
-  }, [contextId, selectedWorkspaceId, takePendingPrompt]);
+  }, [
+    contextId,
+    selectedWorkspaceId,
+    takePendingPrompt,
+    takePendingPromptForContext,
+  ]);
 
   // Cross-feature prompt hand-offs can also target the workspace already on screen
   // (for example, Skills -> Create with agent). Observe the pending value so the
@@ -973,8 +1045,8 @@ export function Composer({
     selectedProviderModelOption?.label ??
     (selectedModel ? MODEL_LABELS[selectedModel] : 'Default');
   const context = useMemo(
-    () => contextStats(turns, selectedModelLabel),
-    [turns, selectedModelLabel],
+    () => contextStats(turns, selectedProviderModelOption?.id),
+    [turns, selectedProviderModelOption?.id],
   );
   const totalCostMicros = useMemo(
     () =>
@@ -1927,8 +1999,10 @@ export function Composer({
                             />
                             <span className="min-w-0 flex-1">Context</span>
                             <span className="shrink-0 font-mono text-fg-3">
-                              {compactNumber(context.used)}/
-                              {compactNumber(context.capacity)}
+                              {compactNumber(context.used)}
+                              {context.capacity !== undefined
+                                ? `/${compactNumber(context.capacity)}`
+                                : ''}
                             </span>
                           </div>
                         </div>

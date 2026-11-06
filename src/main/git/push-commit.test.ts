@@ -333,6 +333,35 @@ describe('GitService.pullFastForward', () => {
     expect(await g(local, 'log', '-1', '--format=%s')).toBe('remote commit');
   });
 
+  it('fast-forwards from an explicit same-named remote branch', async () => {
+    writeFileSync(join(peer, 'remote-current.txt'), 'remote current\n');
+    await g(peer, 'add', '.');
+    await g(peer, 'commit', '-m', 'remote current-branch commit');
+    await g(peer, 'push', 'origin', 'main');
+    const remoteHead = await revParse(bareOrigin, 'refs/heads/main');
+
+    await git.pullRemoteBranchFastForward(local, 'origin', 'main');
+
+    expect(await g(local, 'rev-parse', 'HEAD')).toBe(remoteHead);
+  });
+
+  it('refuses an explicit remote branch when fast-forward is impossible', async () => {
+    writeFileSync(join(local, 'local-current.txt'), 'local current\n');
+    await g(local, 'add', '.');
+    await g(local, 'commit', '-m', 'local current-branch commit');
+    const localHead = await g(local, 'rev-parse', 'HEAD');
+
+    writeFileSync(join(peer, 'remote-current.txt'), 'remote current\n');
+    await g(peer, 'add', '.');
+    await g(peer, 'commit', '-m', 'remote current-branch commit');
+    await g(peer, 'push', 'origin', 'main');
+
+    await expect(
+      git.pullRemoteBranchFastForward(local, 'origin', 'main'),
+    ).rejects.toThrow();
+    expect(await g(local, 'rev-parse', 'HEAD')).toBe(localHead);
+  });
+
   it('retries a transient index lock without deleting it', async () => {
     writeFileSync(join(peer, 'remote.txt'), 'remote\n');
     await g(peer, 'add', '.');

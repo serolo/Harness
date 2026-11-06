@@ -37,6 +37,7 @@ import { invoke } from '@renderer/ipc';
 import { KnowledgeProposalCard } from './KnowledgeProposalCard';
 import { KnowledgeContextCard } from './KnowledgeContextCard';
 import { KnowledgeStatusCard } from './KnowledgeStatusCard';
+import { WorkerDelegationCard } from './WorkerDelegationCard';
 import {
   pullRequestPresentation,
   pullRequestStatus,
@@ -349,6 +350,10 @@ function transcriptScrollKey(turns: RenderedTurn[]): string {
               return `attachments:${event.attachments.length}`;
             case 'activity':
               return `activity:${event.title}:${event.detail ?? ''}`;
+            case 'context_compaction':
+              return `compact:${event.trigger}:${event.preTokens}:${event.postTokens}`;
+            case 'worker_delegation':
+              return `worker:${event.evidence.invocationId}:${event.evidence.status}`;
             case 'tool_use':
               return `tool:${event.name}`;
             case 'file_edit':
@@ -365,6 +370,18 @@ function transcriptScrollKey(turns: RenderedTurn[]): string {
       return `${turn.turnId}:${turn.status}:${eventKey}`;
     })
     .join('|');
+}
+
+function compactContextTokens(value: number): string {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
+  return String(value);
+}
+
+function compactionTitle(trigger: string): string {
+  if (trigger === 'auto') return 'Context compacted automatically';
+  if (trigger === 'manual') return 'Context compacted manually';
+  return trigger ? `Context compacted (${trigger})` : 'Context compacted';
 }
 
 /** Render one AgentEvent to its card/component. */
@@ -459,6 +476,16 @@ function renderEvent(
       return (
         <ActivityChip key={key} title={event.title} detail={event.detail} />
       );
+    case 'context_compaction':
+      return (
+        <div key={key} data-testid="context-compaction-event">
+          <ActivityChip
+            title={`${compactionTitle(event.trigger)} · ${compactContextTokens(event.preTokens)} → ${compactContextTokens(event.postTokens)}`}
+          />
+        </div>
+      );
+    case 'worker_delegation':
+      return <WorkerDelegationCard key={key} evidence={event.evidence} />;
     case 'tool_use':
       return (
         <ToolCard

@@ -231,7 +231,7 @@ export function WorkspaceFileTree({
           </button>
         ) : null}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto py-2">
+      <div className="git-file-list-scrollbar min-h-0 flex-1 overflow-y-auto py-2">
         {loading.has('') ? (
           <p className="p-5 text-sm text-fg-3">Loading files…</p>
         ) : error ? (

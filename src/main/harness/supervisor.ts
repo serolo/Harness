@@ -38,6 +38,11 @@ import type { TurnRecorder } from './turns';
 import type { NotificationService } from './notifications';
 import { sanitizeErrorMessage } from '../security/sanitize-error';
 import { consumeKnowledgeTrace } from '../knowledge/retrieval';
+import {
+  abortWorkerDelegationTrace,
+  activateWorkerDelegationTrace,
+  revokeWorkerDelegationTrace,
+} from '../delegation/broker';
 
 function resolveKnowledgeStatus(
   seed: KnowledgeTurnStatusEvent | undefined,
@@ -119,6 +124,8 @@ interface LiveTurn {
   forceInterruptDelivered: boolean;
   /** Synthesizes a terminal boundary if a provider never reports process exit. */
   completeStop?: () => void;
+  /** Private worker broker capability owned by this live turn. */
+  workerDelegationTrace?: StartTurnOpts['workerDelegationTrace'];
 }
 
 export interface TurnWatchdogTimeouts {
@@ -221,6 +228,7 @@ export class HarnessSupervisor {
     this.assertAcceptingStarts(opts);
     if (this.hasWorkspaceActivity(workspaceId)) {
       consumeKnowledgeTrace(opts.knowledgeTrace);
+      revokeWorkerDelegationTrace(opts.workerDelegationTrace);
       throw new AppError(
         'conflict',
         'a turn is already active for this workspace',
@@ -254,6 +262,7 @@ export class HarnessSupervisor {
       this.starting.has(exclusiveKey)
     ) {
       consumeKnowledgeTrace(opts.knowledgeTrace);
+      revokeWorkerDelegationTrace(opts.workerDelegationTrace);
       throw new AppError(
         'conflict',
         'a turn is already active for this chat context',
@@ -276,8 +285,9 @@ export class HarnessSupervisor {
     sink: StreamSink<AgentEvent>,
     harnessOverride?: HarnessId,
   ): Promise<TurnHandle> {
-    const discardKnowledge = (): void => {
+    const discardPrivateState = (): void => {
       consumeKnowledgeTrace(opts.knowledgeTrace);
+      revokeWorkerDelegationTrace(opts.workerDelegationTrace);
     };
     const registryKey = this.registryKey(workspaceId, contextId);
     // Guard and reservation are synchronous: no ordinary IPC/scheduler turn can slip
@@ -285,7 +295,7 @@ export class HarnessSupervisor {
     try {
       this.workspaceClaimGuard?.(workspaceId, opts.metaRunId);
     } catch (error) {
-      discardKnowledge();
+      discardPrivateState();
       throw error;
     }
     this.starting.set(registryKey, workspaceId);
@@ -296,13 +306,13 @@ export class HarnessSupervisor {
     } catch (error) {
       this.starting.delete(registryKey);
       this.pendingForceInterrupts.delete(registryKey);
-      discardKnowledge();
+      discardPrivateState();
       throw error;
     }
     if (!workspace) {
       this.starting.delete(registryKey);
       this.pendingForceInterrupts.delete(registryKey);
-      discardKnowledge();
+      discardPrivateState();
       throw new AppError('not_found', 'workspace not found', { workspaceId });
     }
     const harnessId = harnessOverride ?? workspace.harness;
@@ -310,7 +320,7 @@ export class HarnessSupervisor {
     if (!adapter) {
       this.starting.delete(registryKey);
       this.pendingForceInterrupts.delete(registryKey);
-      discardKnowledge();
+      discardPrivateState();
       throw new AppError(
         'harness',
         `no harness registered for id "${harnessId}"`,
@@ -332,7 +342,7 @@ export class HarnessSupervisor {
     } catch (error) {
       this.starting.delete(registryKey);
       this.pendingForceInterrupts.delete(registryKey);
-      discardKnowledge();
+      discardPrivateState();
       throw error;
     }
 
@@ -352,6 +362,7 @@ export class HarnessSupervisor {
       terminalSeen: false,
       forceInterruptRequested,
       forceInterruptDelivered: false,
+      workerDelegationTrace: opts.workerDelegationTrace,
     };
     live.handleReady = new Promise<void>((resolve) => {
       live.resolveHandleReady = resolve;
@@ -366,7 +377,7 @@ export class HarnessSupervisor {
     } catch (error) {
       this.registry.delete(registryKey);
       this.startedTurnIds.delete(registryKey);
-      discardKnowledge();
+      discardPrivateState();
       await this.safeEndTurn(turnId, 'error');
       throw error;
     }
@@ -424,6 +435,7 @@ export class HarnessSupervisor {
         if (safeEvent.kind === 'turn_end' || safeEvent.kind === 'error') {
           live.terminalSeen = true;
           this.clearWatchdogs(live);
+          revokeWorkerDelegationTrace(live.workerDelegationTrace);
         }
         // Provider metadata belongs in persistence, not in the visible transcript.
         if (safeEvent.kind !== 'model_info') {
@@ -467,6 +479,7 @@ export class HarnessSupervisor {
         }
         live.terminalSeen = true;
         this.clearWatchdogs(live);
+        revokeWorkerDelegationTrace(live.workerDelegationTrace);
         const current = this.registry.get(registryKey);
         if (current === live) {
           this.registry.delete(registryKey);
@@ -490,6 +503,10 @@ export class HarnessSupervisor {
     };
     if (live.forceInterruptRequested) this.armStopDeadline(live, true);
 
+    activateWorkerDelegationTrace(live.workerDelegationTrace, turnId, (event) =>
+      wrapped.push(event),
+    );
+
     let handle: TurnHandle;
     try {
       // The user's prompt is part of the reconstructable conversation even though it
@@ -507,6 +524,9 @@ export class HarnessSupervisor {
       }
       if (opts.metaSkills?.length) {
         wrapped.push({ kind: 'meta_skill_access', skills: opts.metaSkills });
+      }
+      for (const evidence of opts.workerDelegationFallbackEvents ?? []) {
+        wrapped.push({ kind: 'worker_delegation', evidence });
       }
       if (
         opts.knowledgeStatus !== undefined &&
@@ -528,6 +548,7 @@ export class HarnessSupervisor {
       handle = await adapter.startTurn({ ...opts, workspaceId }, wrapped);
     } catch (err) {
       this.clearWatchdogs(live);
+      revokeWorkerDelegationTrace(live.workerDelegationTrace);
       live.resolveHandleReady();
       for (const traceEvent of closeKnowledge()) {
         live.writeChain = live.writeChain.then(() =>
@@ -673,6 +694,8 @@ export class HarnessSupervisor {
     await Promise.allSettled(
       live.map(async (t) => {
         this.clearWatchdogs(t);
+        abortWorkerDelegationTrace(t.workerDelegationTrace);
+        revokeWorkerDelegationTrace(t.workerDelegationTrace);
         t.interrupted = true;
         if (!t.handle) {
           await Promise.race([
@@ -698,6 +721,7 @@ export class HarnessSupervisor {
     markInterrupted: boolean,
   ): Promise<void> {
     live.stopRequested = true;
+    abortWorkerDelegationTrace(live.workerDelegationTrace);
     this.armStopDeadline(live, force);
     if (markInterrupted) live.interrupted = true;
     if (force) live.forceInterruptRequested = true;
@@ -879,6 +903,7 @@ export class HarnessSupervisor {
   private assertAcceptingStarts(opts: StartTurnOpts): void {
     if (!this.shuttingDown) return;
     consumeKnowledgeTrace(opts.knowledgeTrace);
+    revokeWorkerDelegationTrace(opts.workerDelegationTrace);
     throw new AppError('conflict', 'application shutdown is in progress');
   }
 

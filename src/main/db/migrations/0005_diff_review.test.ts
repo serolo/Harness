@@ -64,14 +64,14 @@ async function seedTurn(
 }
 
 describe('migration 0005 (fresh temp DB)', () => {
-  it('applies all migrations: user_version becomes 20 (latest)', () => {
+  it('applies all migrations: user_version becomes 21 (latest)', () => {
     db = openDb(dbFile);
 
     // Inspect the raw file with a fresh handle (asserts persisted state, not the
     // Kysely cache) — mirrors index.test.ts's version assertion for 0001-0003.
     const raw = new BetterSqlite3(dbFile, { readonly: true });
     try {
-      expect(raw.pragma('user_version', { simple: true })).toBe(20);
+      expect(raw.pragma('user_version', { simple: true })).toBe(21);
     } finally {
       raw.close();
     }
@@ -249,7 +249,7 @@ describe('migration 0005 (fresh temp DB)', () => {
 
     const raw = new BetterSqlite3(dbFile, { readonly: true });
     try {
-      expect(raw.pragma('user_version', { simple: true })).toBe(20);
+      expect(raw.pragma('user_version', { simple: true })).toBe(21);
       // Exactly one checkpoints table — a double-apply would have thrown
       // "table already exists".
       const count = raw

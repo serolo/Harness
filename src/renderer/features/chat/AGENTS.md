@@ -24,3 +24,12 @@
 - Keep linked pull-request and Jira banners above the workspace chat tabs. The tab strip uses
   equal-width rounded segments with an inset active pill; inactive contexts retain a subtle status
   dot, while rename/close actions appear on hover or keyboard focus.
+- Plan handoff creates and selects a fresh manual chat context, then seeds its composer with the
+  implementation prompt. It must not start a model turn before the user has the opportunity to
+  select the provider/model they want and explicitly sends the seeded prompt.
+- Context capacity comes from explicit curated-model metadata and the turn that supplied the latest
+  provider snapshot. Unknown/custom capacity stays unknown (no fabricated percentage or full bar),
+  while provider compactions render as transcript markers and remain summarized in the popover.
+- Render every `worker_delegation` event as content-free evidence: provider/model, relative paths,
+  bytes, actual worker usage when reported, latency, target, and fallback reason. Counterfactual
+  coordinator-token avoidance must always say “estimate”; never turn it into a dollar claim.

@@ -48,7 +48,10 @@ function writeLastWorkspaceId(workspaceId: string | null): void {
 function restoreLastSelection(
   state: Pick<WorkspaceSelectionState, 'selectedWorkspaceId'>,
   workspaces: Workspace[],
-): Pick<WorkspaceSelectionState, 'selectedWorkspaceId' | 'selectedProjectId'> | null {
+): Pick<
+  WorkspaceSelectionState,
+  'selectedWorkspaceId' | 'selectedProjectId'
+> | null {
   if (state.selectedWorkspaceId !== null) return null;
   const lastWorkspaceId = readLastWorkspaceId();
   if (lastWorkspaceId === null) return null;
@@ -185,7 +188,9 @@ export const useWorkspacesStore = create<WorkspacesState>((set) => ({
   selectWorkspace: (workspaceId) => {
     writeLastWorkspaceId(workspaceId);
     set((state) => {
-      const workspace = state.workspaces.find((entry) => entry.id === workspaceId);
+      const workspace = state.workspaces.find(
+        (entry) => entry.id === workspaceId,
+      );
       return {
         selectedWorkspaceId: workspaceId,
         ...(workspace ? { selectedProjectId: workspace.projectId } : {}),

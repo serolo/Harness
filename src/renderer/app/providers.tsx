@@ -8,7 +8,13 @@
 // - Tooltip.Provider (Radix): a single provider at the root is the recommended Radix
 //   pattern and also proves the Radix primitive import is wired end-to-end.
 
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+} from 'react';
 import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import * as Tooltip from '@radix-ui/react-tooltip';

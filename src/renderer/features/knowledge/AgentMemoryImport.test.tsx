@@ -74,9 +74,7 @@ describe('AgentMemoryImport', () => {
       screen.getByText(/nothing is read until you start discovery/i),
     ).toBeInTheDocument();
 
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Choose & discover' }),
-    );
+    fireEvent.click(screen.getByRole('button', { name: 'Choose & discover' }));
 
     expect(await screen.findByText('Project memory')).toBeInTheDocument();
     expect(
@@ -110,9 +108,7 @@ describe('AgentMemoryImport', () => {
     installApi();
     render(<AgentMemoryImport projectId="project-1" />);
 
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Choose & discover' }),
-    );
+    fireEvent.click(screen.getByRole('button', { name: 'Choose & discover' }));
     expect(await screen.findByText('Project memory')).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText('Agent memory provider'), {

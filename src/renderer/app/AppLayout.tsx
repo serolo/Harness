@@ -24,7 +24,6 @@ import {
 import { invoke, onEvent } from '@renderer/ipc';
 import { Sidebar } from '@renderer/features/sidebar/Sidebar';
 import { ChatPanel } from '@renderer/features/chat/ChatPanel';
-import { TerminalPanel } from '@renderer/features/terminal/TerminalPanel';
 import { DiffPanel } from '@renderer/features/diff/DiffPanel';
 import { useWorkspacePr } from '@renderer/features/github/useWorkspacePr';
 import { TasksPanel } from '@renderer/features/tasks/TasksPanel';
@@ -56,7 +55,7 @@ const NO_DRAG_STYLE = {
 } as unknown as CSSProperties;
 
 type SidePane = 'left' | 'right';
-type WorkPane = 'tasks' | 'terminal';
+type WorkPane = 'tasks';
 
 interface InspectFileRequest {
   id: number;
@@ -79,7 +78,7 @@ const DEFAULT_PANE_WIDTH: Record<SidePane, number> = {
 const MIN_CENTER_PANE_WIDTH = 560;
 const MIN_SIDE_PANE_WIDTH = 240;
 const MAX_DEFAULT_RIGHT_PANE_WIDTH = 720;
-const SIDE_PANE_DIVIDER_WIDTH = 6;
+const SIDE_PANE_DIVIDER_WIDTH = 1;
 const PANE_STORAGE_KEY: Record<SidePane, string> = {
   left: 'harness.layout.leftPaneWidth',
   right: 'harness.layout.rightPaneWidth',
@@ -90,7 +89,6 @@ const PANE_OPEN_STORAGE_KEY: Record<SidePane, string> = {
 };
 const WORK_PANE_RESIZE_FALLBACK_HEIGHT: Record<WorkPane, number> = {
   tasks: 224,
-  terminal: 224,
 };
 
 function measuredWorkPaneHeight(pane: WorkPane): number {
@@ -221,18 +219,13 @@ function PaneResizeHandle({
       aria-valuemin={0}
       aria-valuenow={width}
       tabIndex={0}
-      className="group relative z-10 w-1.5 shrink-0 cursor-col-resize bg-bg-3 outline-none transition-colors hover:bg-accent-muted focus-visible:bg-accent-muted"
+      className="group relative z-10 w-px shrink-0 cursor-col-resize bg-border-2 outline-none transition-colors hover:bg-accent focus-visible:bg-accent"
       data-testid={`${side}-resize-handle`}
       onMouseDown={startResize}
       onKeyDown={handleKeyDown}
     >
       <span
-        className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-border-2 transition-colors group-hover:bg-accent"
-        data-testid={`${side}-divider-line`}
-        aria-hidden="true"
-      />
-      <span
-        className="absolute inset-y-0 -left-1 -right-1"
+        className="absolute inset-y-0 -left-1.5 -right-1.5"
         aria-hidden="true"
       />
     </div>
@@ -332,8 +325,10 @@ export function AppLayout(): React.JSX.Element {
     prNumber: selectedWorkspace?.prNumber ?? null,
   });
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsProjectId, setSettingsProjectId] = useState<string | null>(
+    null,
+  );
   const [usageOpen, setUsageOpen] = useState(false);
-  const [terminalCollapsed, setTerminalCollapsed] = useState(false);
   const [leftPaneOpen, setLeftPaneOpen] = useState(() =>
     readStoredPaneOpen('left'),
   );
@@ -347,25 +342,11 @@ export function AppLayout(): React.JSX.Element {
     readStoredPaneWidth('right'),
   );
   const [tasksPaneHeight, setTasksPaneHeight] = useState<number | null>(null);
-  const [terminalPaneHeight, setTerminalPaneHeight] = useState<number | null>(
-    null,
-  );
-  const [terminalWorkspaceIds, setTerminalWorkspaceIds] = useState<string[]>(
-    () => (selectedWorkspaceId ? [selectedWorkspaceId] : []),
-  );
   const [inspectFileRequest, setInspectFileRequest] =
     useState<InspectFileRequest | null>(null);
   const [knowledgeReviewRequestId, setKnowledgeReviewRequestId] = useState(0);
 
   const resizeTasksPane = (height: number): void => {
-    // Tasks/Knowledge shares its available flex space with Git and Terminal initially.
-    // Anchor Terminal at its rendered height before fixing the Tasks height so this
-    // divider changes only the two panes it separates: Git and Tasks/Knowledge.
-    if (!terminalCollapsed) {
-      setTerminalPaneHeight(
-        (current) => current ?? measuredWorkPaneHeight('terminal'),
-      );
-    }
     setTasksPaneHeight(height);
   };
 
@@ -375,13 +356,6 @@ export function AppLayout(): React.JSX.Element {
 
   const togglePalette = useUiStore((s) => s.togglePalette);
   const setNewWorkspaceOpen = useUiStore((s) => s.setNewWorkspaceOpen);
-
-  useEffect(() => {
-    if (!selectedWorkspaceId) return;
-    setTerminalWorkspaceIds((ids) =>
-      ids.includes(selectedWorkspaceId) ? ids : [...ids, selectedWorkspaceId],
-    );
-  }, [selectedWorkspaceId]);
 
   useEffect(() => {
     window.localStorage.setItem(
@@ -411,7 +385,10 @@ export function AppLayout(): React.JSX.Element {
       showPane: (pane) => {
         if (pane !== 'chat') setRightPaneOpen(true);
       },
-      openSettings: () => setSettingsOpen(true),
+      openSettings: () => {
+        setSettingsProjectId(null);
+        setSettingsOpen(true);
+      },
       newWorkspace: () => setNewWorkspaceOpen(true),
       openPr: () => {
         const { selectedWorkspaceId } = useWorkspacesStore.getState();
@@ -561,7 +538,7 @@ export function AppLayout(): React.JSX.Element {
         {leftPaneOpen ? (
           <>
             <aside
-              className="flex min-w-[240px] shrink-0 flex-col border-r border-border-1 bg-surface-panel"
+              className="flex min-w-[240px] shrink-0 flex-col bg-surface-panel"
               style={{ width: leftPaneWidth }}
               data-testid="left-pane"
             >
@@ -610,7 +587,10 @@ export function AppLayout(): React.JSX.Element {
                   type="button"
                   className="flex w-full items-center gap-3 rounded-2 px-2 py-2 text-xs text-fg-2 hover:bg-bg-3 hover:text-fg-1"
                   data-testid="open-settings"
-                  onClick={() => setSettingsOpen(true)}
+                  onClick={() => {
+                    setSettingsProjectId(null);
+                    setSettingsOpen(true);
+                  }}
                 >
                   <SettingsIcon className="h-4 w-4" aria-hidden="true" />
                   Settings
@@ -665,7 +645,7 @@ export function AppLayout(): React.JSX.Element {
           </div>
         </main>
 
-        {/* Right work panel: Git changes above a bottom terminal. */}
+        {/* Right work panel: Git changes above the workspace tools. */}
         {rightPaneOpen ? (
           <>
             <PaneResizeHandle
@@ -681,7 +661,6 @@ export function AppLayout(): React.JSX.Element {
               <div
                 className="flex min-h-0 flex-1 flex-col"
                 data-testid="right-work-area"
-                data-terminal-collapsed={terminalCollapsed}
               >
                 <section
                   className="min-h-0 flex-[2] basis-0"
@@ -725,57 +704,12 @@ export function AppLayout(): React.JSX.Element {
                     workspaceId={selectedWorkspaceId}
                     projectId={selectedProjectId}
                     knowledgeReviewRequestId={knowledgeReviewRequestId}
+                    onConfigureActions={() => {
+                      if (!selectedProjectId) return;
+                      setSettingsProjectId(selectedProjectId);
+                      setSettingsOpen(true);
+                    }}
                   />
-                </section>
-                {!terminalCollapsed ? (
-                  <WorkPaneResizeHandle
-                    pane="terminal"
-                    height={terminalPaneHeight}
-                    onResize={setTerminalPaneHeight}
-                  />
-                ) : null}
-                <section
-                  className={
-                    terminalCollapsed
-                      ? 'shrink-0 border-0'
-                      : terminalPaneHeight === null
-                        ? 'min-h-0 flex-1 basis-0'
-                        : 'shrink-0'
-                  }
-                  style={
-                    terminalCollapsed || terminalPaneHeight === null
-                      ? undefined
-                      : { height: terminalPaneHeight }
-                  }
-                  data-testid="right-terminal-pane"
-                >
-                  {terminalWorkspaceIds.length === 0 ? (
-                    <TerminalPanel
-                      workspaceId={null}
-                      collapsed={terminalCollapsed}
-                      onToggleCollapsed={() =>
-                        setTerminalCollapsed((collapsed) => !collapsed)
-                      }
-                    />
-                  ) : null}
-                  {terminalWorkspaceIds.map((workspaceId) => (
-                    <div
-                      key={workspaceId}
-                      className={
-                        workspaceId === selectedWorkspaceId
-                          ? 'h-full'
-                          : 'hidden'
-                      }
-                    >
-                      <TerminalPanel
-                        workspaceId={workspaceId}
-                        collapsed={terminalCollapsed}
-                        onToggleCollapsed={() =>
-                          setTerminalCollapsed((collapsed) => !collapsed)
-                        }
-                      />
-                    </div>
-                  ))}
                 </section>
               </div>
             </aside>
@@ -783,9 +717,10 @@ export function AppLayout(): React.JSX.Element {
         ) : null}
       </div>
 
-      {/* Settings overlay (Phase 6) — a global, workspace-independent surface. Uses the
-          shared Dialog primitive for the scrim/panel chrome; SettingsPanel (a Batch D file)
-          renders its own header/close button inside, so no `title` is passed here. */}
+      {/* Settings overlay (Phase 6). It normally opens on user settings; project action
+          Configure links provide a project id so it opens directly on that Actions page.
+          The shared Dialog owns the scrim/panel chrome while SettingsPanel renders its
+          own header and close button, so no `title` is passed here. */}
       {settingsOpen ? (
         <Dialog
           data-testid="settings-overlay"
@@ -794,7 +729,10 @@ export function AppLayout(): React.JSX.Element {
           fullScreen
           contentClassName="h-full overflow-hidden p-0"
         >
-          <SettingsPanel onClose={() => setSettingsOpen(false)} />
+          <SettingsPanel
+            initialProjectId={settingsProjectId}
+            onClose={() => setSettingsOpen(false)}
+          />
         </Dialog>
       ) : null}
       {usageOpen ? (
@@ -803,7 +741,10 @@ export function AppLayout(): React.JSX.Element {
           onClose={() => setUsageOpen(false)}
           width={960}
         >
-          <UsagePanel onClose={() => setUsageOpen(false)} />
+          <UsagePanel
+            projectId={selectedProjectId}
+            onClose={() => setUsageOpen(false)}
+          />
         </Dialog>
       ) : null}
       <UpdateModal

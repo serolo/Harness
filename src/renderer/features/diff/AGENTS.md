@@ -9,15 +9,19 @@
 - Pull remains fast-forward-only, Push publishes only the current branch, and Stash includes
   untracked files. All filesystem and Git access stays behind typed IPC; renderer code must not
   receive or construct a workspace checkout path.
+- The primary Pull targets `origin/<current-branch>`; its split-menu action separately targets the
+  persisted `origin/<base-branch>`, also fast-forward-only. Pull/Push badges compare against the
+  same-named origin branch, not the review target/configured upstream.
 - Keep every Git toolbar action wrapped in the shared styled tooltip, including disabled controls
   and the stash-menu chevron. Disabled-state copy should explain why the action is unavailable.
 - Stash is a split action: its primary button saves changes and its chevron lazily lists recent
   stashes. Selecting a stash opens a confirmation dialog; applying keeps it by default, while the
   explicit delete option uses conflict-safe pop semantics. Keep the dialog open on failure so the
   retained stash and recovery message remain actionable.
-- The workbench has a compact minimum canvas and scrolls inside narrower user-resized side panes.
-  The default app layout gives Git twice the vertical flex of Tasks and Terminal, but user resizing
-  remains authoritative.
+- The workbench itself never owns a page-level scrollbar. Unstaged, Staged, History, All Files,
+  comments, and Monaco own their local scrolling so one pane never moves the others. The default
+  app layout gives Git twice the vertical flex of Tasks and Terminal, but user resizing remains
+  authoritative.
 - Keep splitters between the change lists/File Changes and between Unstaged/Staged mouse- and
   keyboard-accessible. Commit Description is deliberately content-sized and must not receive a
   resize handle; File Changes consumes the remaining height.
@@ -33,3 +37,5 @@
 - Keep Monaco diff compact mode enabled. Narrow Git panes automatically fall back to inline diff;
   compact mode removes its redundant original-file line-number gutter while true side-by-side
   comparisons still retain a counter for each pane.
+- Keep Monaco's unchanged regions collapsed with three context lines around each hunk. Reviewers
+  can expand a region when needed, but the default Changes and History views stay change-focused.

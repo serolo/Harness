@@ -190,9 +190,13 @@ export function normalize(obj: unknown): NormalizeResult[] {
   }
 }
 
-/** system/init carries the session id and the exact provider-resolved model. */
+/** System records carry either initialization metadata or a coordinator compaction boundary. */
 function normalizeSystem(obj: Record<string, unknown>): NormalizeResult[] {
-  if (asString(obj.subtype) !== 'init') {
+  const subtype = asString(obj.subtype);
+  if (subtype === 'compact_boundary') {
+    return normalizeCompactionBoundary(obj);
+  }
+  if (subtype !== 'init') {
     return [];
   }
   const sessionId = extractSessionId(obj);
@@ -207,6 +211,44 @@ function normalizeSystem(obj: Record<string, unknown>): NormalizeResult[] {
           },
         ]
       : []),
+  ];
+}
+
+/** Normalize Claude's durable main-branch compaction record into a provider-neutral event. */
+function normalizeCompactionBoundary(
+  obj: Record<string, unknown>,
+): NormalizeResult[] {
+  if (hasParentToolUseId(obj)) return [];
+  const metadata = isRecord(obj.compact_metadata)
+    ? obj.compact_metadata
+    : undefined;
+  if (!metadata) return [];
+
+  const trigger = asString(metadata.trigger);
+  const preTokens = asNumber(metadata.pre_tokens);
+  const postTokens = asNumber(metadata.post_tokens);
+  const cumulativeDroppedTokens = asNumber(metadata.cumulative_dropped_tokens);
+  if (
+    trigger === undefined ||
+    preTokens === undefined ||
+    postTokens === undefined ||
+    cumulativeDroppedTokens === undefined
+  ) {
+    return [];
+  }
+  const durationMs = asNumber(metadata.duration_ms);
+  return [
+    {
+      type: 'event',
+      event: {
+        kind: 'context_compaction',
+        trigger,
+        preTokens,
+        postTokens,
+        cumulativeDroppedTokens,
+        ...(durationMs !== undefined ? { durationMs } : {}),
+      },
+    },
   ];
 }
 
@@ -239,7 +281,7 @@ function normalizeAssistant(obj: Record<string, unknown>): NormalizeResult[] {
   }
   const message = isRecord(obj.message) ? obj.message : undefined;
   const usage = extractUsage(message?.usage);
-  if (usage) {
+  if (usage && !hasParentToolUseId(obj)) {
     out.push({
       type: 'event',
       event: { kind: 'context_usage', usage },
@@ -356,6 +398,13 @@ function asString(v: unknown): string | undefined {
 
 function asNumber(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}
+
+/** Claude identifies subagent transcript records by a non-null parent tool-use id. */
+function hasParentToolUseId(obj: Record<string, unknown>): boolean {
+  return (
+    obj.parent_tool_use_id !== undefined && obj.parent_tool_use_id !== null
+  );
 }
 
 /** The `message.content` array of an assistant/user object, or `[]`. */

@@ -5,7 +5,13 @@
 // `nav:deepLink` like main would.
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { render, screen, waitFor, act } from '@testing-library/react';
+import {
+  render,
+  screen,
+  waitFor,
+  act,
+  fireEvent,
+} from '@testing-library/react';
 
 import { AppLayout } from '@renderer/app/AppLayout';
 import { Providers } from '@renderer/app/providers';
@@ -29,12 +35,16 @@ interface ApiStub {
 }
 
 /** Install a stubbed api, capturing event listeners so tests can fire broadcasts. */
-function installApi(): {
+function installApi(
+  override?: (channel: string, request: unknown) => unknown,
+): {
   api: ApiStub;
   listeners: Record<string, ((payload: unknown) => void)[]>;
 } {
   const listeners: Record<string, ((payload: unknown) => void)[]> = {};
-  const invoke = vi.fn((channel: string) => {
+  const invoke = vi.fn((channel: string, request: unknown) => {
+    const overridden = override?.(channel, request);
+    if (overridden !== undefined) return Promise.resolve(overridden);
     switch (channel) {
       case 'app:ping':
         return Promise.resolve('ok');
@@ -110,7 +120,7 @@ describe('AppLayout deep-link navigation', () => {
     expect(screen.getByTestId('right-git-pane')).toBeInTheDocument();
     expect(screen.getByTestId('right-tasks-pane')).toBeInTheDocument();
     expect(screen.getByTestId('right-work-area').lastElementChild).toBe(
-      screen.getByTestId('right-terminal-pane'),
+      screen.getByTestId('right-tasks-pane'),
     );
 
     // Fire the broadcast main would send after resolving `harness://workspace/ws-9/diff`.
@@ -152,6 +162,88 @@ describe('AppLayout deep-link navigation', () => {
 });
 
 describe('AppLayout terminal section', () => {
+  it('opens the workspace project Actions settings from Configure', async () => {
+    const workspace = {
+      id: 'ws-actions',
+      projectId: 'project-actions',
+      name: 'Actions workspace',
+      branch: 'main',
+      status: 'idle',
+    } as Workspace;
+    const { api } = installApi((channel) => {
+      if (channel === 'terminal:listActions') {
+        return [
+          {
+            id: 'custom:test',
+            title: 'Run tests',
+            command: 'npm test',
+            kind: 'custom',
+          },
+        ];
+      }
+      if (channel === 'project:list') {
+        return [
+          {
+            id: workspace.projectId,
+            name: 'Actions project',
+            originUrl: '',
+            defaultBranch: 'main',
+            repoPath: '/src/actions-project',
+            createdAt: 1,
+          },
+        ];
+      }
+      if (channel === 'settings:getProject') {
+        return {
+          settings: {
+            scripts: {
+              setup: '',
+              archive: '',
+              run: [{ name: 'Run tests', command: 'npm test' }],
+            },
+            jira: { projectKeys: [], statusColors: [] },
+          },
+          provenance: {},
+          issues: [],
+        };
+      }
+      return undefined;
+    });
+    useWorkspacesStore.setState({
+      selectedWorkspaceId: workspace.id,
+      selectedProjectId: workspace.projectId,
+      workspaces: [workspace],
+    });
+
+    const { unmount } = render(
+      <Providers>
+        <AppLayout />
+      </Providers>,
+    );
+
+    fireEvent.click(screen.getByTestId('workspace-tab-terminal'));
+    const runButton = await screen.findByLabelText('Run project action');
+    fireEvent.click(runButton);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Configure' }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId('settings-overlay')).toBeInTheDocument(),
+    );
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('settings:getProject', {
+        projectId: workspace.projectId,
+      }),
+    );
+    expect(screen.getByRole('button', { name: 'Projects' })).toHaveClass(
+      'border-fg-1',
+    );
+    expect(screen.getByRole('tab', { name: 'Actions' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    unmount();
+  });
+
   it('keeps visited workspace terminals mounted while switching workspaces', async () => {
     installApi();
     useWorkspacesStore.setState({
@@ -163,6 +255,8 @@ describe('AppLayout terminal section', () => {
         <AppLayout />
       </Providers>,
     );
+
+    fireEvent.click(screen.getByTestId('workspace-tab-terminal'));
 
     await waitFor(() =>
       expect(
@@ -181,7 +275,7 @@ describe('AppLayout terminal section', () => {
     );
   });
 
-  it('collapses the terminal row and gives the space back to git changes', async () => {
+  it('hosts terminal content in the first workspace-tools tab', async () => {
     const { listeners } = installApi();
     render(
       <Providers>
@@ -193,20 +287,19 @@ describe('AppLayout terminal section', () => {
       listeners['nav:deepLink']?.forEach((cb) => cb({ workspaceId: 'ws-4' }));
     });
 
-    const toggle = await screen.findByLabelText('Collapse terminal section');
-    expect(screen.getByTestId('right-work-area')).toHaveAttribute(
-      'data-terminal-collapsed',
-      'false',
-    );
+    const toolsHeader = await screen.findByTestId('workspace-tools-header');
+    const tabs = Array.from(toolsHeader.querySelectorAll('[role="tab"]'));
+    expect(tabs[0]).toHaveTextContent('Terminal');
+    expect(tabs[0]).toHaveAttribute('aria-selected', 'true');
 
-    act(() => toggle.click());
-    expect(screen.getByTestId('right-work-area')).toHaveAttribute(
-      'data-terminal-collapsed',
-      'true',
+    expect(await screen.findByTestId('terminal-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('right-tasks-pane')).toContainElement(
+      screen.getByTestId('terminal-panel'),
     );
+    expect(screen.queryByTestId('right-terminal-pane')).not.toBeInTheDocument();
     expect(
-      screen.getByLabelText('Expand terminal section'),
-    ).toBeInTheDocument();
+      screen.queryByLabelText('Collapse terminal section'),
+    ).not.toBeInTheDocument();
   });
 });
 

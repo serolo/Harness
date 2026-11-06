@@ -28,6 +28,7 @@ import { WorkspaceCreationTerminal } from './WorkspaceCreationTerminal';
 import { WorkspaceArchiveTerminal } from './WorkspaceArchiveTerminal';
 import { prepareSessionRecoveryPrompt } from './sessionRecovery';
 import { useChatStore, type RenderedTurn } from '@renderer/stores/chat';
+import { useComposerStore } from '@renderer/stores/composer';
 import { useWorkspacesStore } from '@renderer/stores/workspaces';
 import {
   pullRequestPresentation,
@@ -447,6 +448,9 @@ export function ChatPanel({
   }, [chatContexts]);
   const handledInspectRequests = useRef(new Set<number>());
   const registerTaskTurn = useChatStore((state) => state.registerTaskTurn);
+  const setPendingPromptForContext = useComposerStore(
+    (state) => state.setPendingPromptForContext,
+  );
 
   // Bootstrap the workspace's tab bar from the persisted `chat_contexts` rows. Main's
   // `listOrBootstrap` is the single source of truth for "at least one tab exists", so a
@@ -778,6 +782,7 @@ export function ChatPanel({
   const createChatContext = async (
     workspace: string,
     label: string,
+    pendingPrompt?: string,
   ): Promise<ChatContext | null> => {
     let created: ChatContext;
     try {
@@ -790,6 +795,9 @@ export function ChatPanel({
       );
     } catch {
       return null;
+    }
+    if (pendingPrompt !== undefined) {
+      setPendingPromptForContext(created.id, pendingPrompt);
     }
     setChatContexts((contexts) => [...contexts, created]);
     lastActiveChatTabByWorkspace.current.set(workspace, created.id);
@@ -804,18 +812,10 @@ export function ChatPanel({
 
   const handoffPlan = async (plan: string): Promise<void> => {
     if (!workspaceId) return;
-    const created = await createChatContext(workspaceId, 'Plan implementation');
-    if (created === null) return;
-    // Use `created.id`, not `activeContext` — this render tick's state is still stale.
-    await sendTurn(
+    await createChatContext(
+      workspaceId,
+      'Plan implementation',
       `Implement the following approved plan in this workspace.\n\n${plan}`,
-      [],
-      'default',
-      undefined,
-      null,
-      undefined,
-      undefined,
-      created.id,
     );
   };
 

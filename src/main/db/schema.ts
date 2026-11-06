@@ -23,6 +23,11 @@ import type {
   AgentDispatchStatus,
   MetaRunStatus,
 } from '@shared/agents';
+import type {
+  WorkerInvocationStatus,
+  WorkerOperation,
+  WorkerProvider,
+} from '@shared/delegation';
 
 /**
  * `projects` table (spec §3 DDL). Column set is authoritative:
@@ -275,6 +280,29 @@ export interface ChatContextsTable {
   created_at: number; // INTEGER NOT NULL — epoch millis
 }
 
+/** Content-free worker evidence (migration 0021). */
+export interface WorkerInvocationsTable {
+  id: string;
+  project_id: string;
+  workspace_id: string | null;
+  turn_id: string | null;
+  operation: WorkerOperation;
+  provider: WorkerProvider;
+  model: string | null;
+  status: WorkerInvocationStatus;
+  file_count: number;
+  input_bytes: number;
+  output_bytes: number;
+  worker_input_tokens: number | null;
+  worker_output_tokens: number | null;
+  worker_total_tokens: number | null;
+  worker_usage_reported: number;
+  estimated_avoided_tokens: number;
+  latency_ms: number;
+  fallback_reason: string | null;
+  created_at: number;
+}
+
 /**
  * The Kysely database interface. One key per table. Later phases APPEND their
  * tables here (turns, events, checkpoints, …) alongside their new migration —
@@ -295,4 +323,5 @@ export interface Database {
   agent_runs: AgentRunsTable;
   agent_dispatches: AgentDispatchesTable;
   chat_contexts: ChatContextsTable;
+  worker_invocations: WorkerInvocationsTable;
 }

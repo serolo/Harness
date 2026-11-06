@@ -157,13 +157,14 @@ export function DiffView({
       className="flex h-full min-w-0 flex-col bg-surface-card"
       data-testid="diff-view"
     >
-      <div className="flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-border-1 bg-surface-panel px-3 py-1.5">
+      <div className="flex h-8 min-w-0 shrink-0 items-center justify-between gap-1.5 border-b border-border-1 bg-surface-panel px-2">
         <span className="truncate font-mono text-xs text-fg-2" title={path}>
           {path}
         </span>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1">
           <Button
             size="sm"
+            className="h-7 px-2"
             data-testid="diff-view-toggle-layout"
             onClick={() => setSideBySide((v) => !v)}
           >
@@ -171,6 +172,7 @@ export function DiffView({
           </Button>
           <Button
             size="sm"
+            className="h-7 px-2"
             data-testid="diff-view-add-comment"
             aria-expanded={commentOpen}
             onClick={() => setCommentOpen((v) => !v)}
@@ -230,7 +232,7 @@ export function DiffView({
         </div>
       )}
 
-      <div className="min-h-0 flex-1 bg-surface-card">
+      <div className="min-h-0 flex-1 overflow-hidden bg-surface-card">
         {isLarge && !forceShow ? (
           <div
             className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-sm text-fg-2"
@@ -264,6 +266,37 @@ export function DiffView({
               compactMode: true,
               readOnly: true,
               minimap: { enabled: false },
+              // Match a pull-request review: keep three context lines around each
+              // changed hunk and collapse the rest of the unchanged file. Monaco's
+              // reveal control still lets the reviewer expand a collapsed region.
+              hideUnchangedRegions: {
+                enabled: true,
+                contextLineCount: 3,
+                minimumLineCount: 3,
+                revealLineCount: 20,
+              },
+              // Keep the file detail chrome proportional to a resizable side pane.
+              // Monaco's defaults reserve a large scrollbar/overview gutter and a
+              // glyph/folding gutter that this read-only diff does not need.
+              scrollbar: {
+                verticalScrollbarSize: 8,
+                verticalSliderSize: 6,
+                horizontalScrollbarSize: 8,
+                horizontalSliderSize: 6,
+                useShadows: false,
+              },
+              // The diff overview ruler is a second, wide change map beside the real
+              // scrollbar. In this compact pane it reads as an oversized scrollbar.
+              renderOverviewRuler: false,
+              overviewRulerLanes: 0,
+              overviewRulerBorder: false,
+              hideCursorInOverviewRuler: true,
+              glyphMargin: false,
+              folding: false,
+              lineDecorationsWidth: 4,
+              lineNumbersMinChars: 3,
+              scrollBeyondLastLine: false,
+              padding: { top: 0, bottom: 0 },
             }}
           />
         )}

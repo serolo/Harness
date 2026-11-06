@@ -73,6 +73,10 @@ import type { CreateTaskReq, ScheduledTask, UpdateTaskReq } from './tasks';
 import type { MonthlyUsage, PricingCatalogSnapshot } from './billing';
 import type { TelemetryConsent, TelemetryConsentUpdate } from './telemetry';
 import type {
+  MonthlyWorkerDelegationUsage,
+  WorkerProviderStatus,
+} from './delegation';
+import type {
   AgentFileResult,
   AgentValidationDiagnostic,
   MetaAgentChangeEvent,
@@ -865,6 +869,32 @@ export interface Commands {
     };
     res: void;
   };
+  /** List executable project actions for an interactive workspace terminal. APPEND-ONLY. */
+  'terminal:listActions': {
+    req: { workspaceId: string };
+    res: TerminalActionInfo[];
+  };
+  /** Fast-forward the checked-out branch from its same-named branch on origin. APPEND-ONLY. */
+  'git:pullBranch': { req: { workspaceId: string }; res: void };
+  /** Fast-forward the checked-out branch from the workspace's origin base branch. APPEND-ONLY. */
+  'git:pullBase': { req: { workspaceId: string }; res: void };
+  /** Probe local Gemini/Kimi CLI compatibility without storing credentials. APPEND-ONLY. */
+  'delegation:providers': { req: void; res: WorkerProviderStatus[] };
+  /** Read content-free worker usage for one project/month. APPEND-ONLY. */
+  'delegation:monthly': {
+    req: { projectId: string; month: string; startAt: number; endAt: number };
+    res: MonthlyWorkerDelegationUsage;
+  };
+  /** Write a repository setting to an explicit project layer. APPEND-ONLY. */
+  'settings:setProjectLayer': {
+    req: {
+      projectId: string;
+      layer: 'project-shared' | 'project-local';
+      keyPath: string;
+      value: unknown;
+    };
+    res: ProjectSettingsSnapshot;
+  };
 }
 
 export type CommandChannel = keyof Commands;
@@ -1150,6 +1180,8 @@ export interface RunScriptInfo {
   icon?: string;
   running: boolean;
   runId?: string;
+  /** Saved project command used to seed an interactive terminal action. APPEND-ONLY. */
+  command: string;
 }
 
 /** Safety information shown before archiving a workspace. */
@@ -1241,4 +1273,12 @@ export interface WorkspaceDirectoryEntry {
   name: string;
   path: string;
   kind: 'directory' | 'file' | 'symlink';
+}
+
+/** An executable project action shown in the interactive terminal menu. APPEND-ONLY. */
+export interface TerminalActionInfo {
+  id: string;
+  title: string;
+  command: string;
+  kind: 'custom' | 'setup' | 'archive';
 }

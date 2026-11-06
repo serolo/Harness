@@ -41,6 +41,9 @@ is scaffolded so later phases build on frozen signatures.
   importing the native module where only a type is needed.
 - Path aliases: `@shared/*` (both processes), `@renderer/*` (renderer). `src/shared/*` must be
   import-safe from main **and** renderer (no `electron`, Node-only, or DOM-only imports).
+- For native macOS app artwork, neither `nativeImage.createFromPath(.icns)` nor
+  `app.getFileIcon(.app)` is reliable (empty and generic icons respectively). Read the
+  allowlisted bundle's `CFBundleIconFile` and convert it to a bounded PNG with `/usr/bin/sips`.
 
 ## Definition of Done
 

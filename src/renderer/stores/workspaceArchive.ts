@@ -17,10 +17,12 @@ interface WorkspaceArchiveState {
   clear: () => void;
 }
 
-export const useWorkspaceArchiveStore = create<WorkspaceArchiveState>((set) => ({
-  current: null,
-  clear: () => set({ current: null }),
-}));
+export const useWorkspaceArchiveStore = create<WorkspaceArchiveState>(
+  (set) => ({
+    current: null,
+    clear: () => set({ current: null }),
+  }),
+);
 
 export function archiveWorkspaceInBackground(workspace: Workspace): void {
   useWorkspaceArchiveStore.setState({
@@ -34,24 +36,32 @@ export function archiveWorkspaceInBackground(workspace: Workspace): void {
     },
   });
 
-  void subscribeStream('workspace:archiveStream', { id: workspace.id }, (chunk) => {
-    const current = useWorkspaceArchiveStore.getState().current;
-    if (current === null || current.workspaceId !== workspace.id) return;
-    if (chunk.kind === 'log') {
-      useWorkspaceArchiveStore.setState({
-        current: { ...current, lines: [...current.lines, chunk.chunk] },
-      });
-    } else {
-      useWorkspaceArchiveStore.setState({
-        current: { ...current, phase: chunk.message },
-      });
-    }
-  })
+  void subscribeStream(
+    'workspace:archiveStream',
+    { id: workspace.id },
+    (chunk) => {
+      const current = useWorkspaceArchiveStore.getState().current;
+      if (current === null || current.workspaceId !== workspace.id) return;
+      if (chunk.kind === 'log') {
+        useWorkspaceArchiveStore.setState({
+          current: { ...current, lines: [...current.lines, chunk.chunk] },
+        });
+      } else {
+        useWorkspaceArchiveStore.setState({
+          current: { ...current, phase: chunk.message },
+        });
+      }
+    },
+  )
     .then(() => {
       const current = useWorkspaceArchiveStore.getState().current;
       if (current === null || current.workspaceId !== workspace.id) return;
       useWorkspaceArchiveStore.setState({
-        current: { ...current, phase: 'Workspace archived', status: 'complete' },
+        current: {
+          ...current,
+          phase: 'Workspace archived',
+          status: 'complete',
+        },
       });
     })
     .catch((error: unknown) => {

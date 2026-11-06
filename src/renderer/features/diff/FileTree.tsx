@@ -43,7 +43,10 @@ export function FileTree({
   onSelect,
 }: FileTreeProps): React.JSX.Element {
   return (
-    <div className="h-full overflow-y-auto" data-testid="diff-file-tree">
+    <div
+      className="git-file-list-scrollbar h-full overflow-y-auto"
+      data-testid="diff-file-tree"
+    >
       {files.length === 0 ? (
         <p className="p-5 text-sm text-fg-3">No changed files.</p>
       ) : (

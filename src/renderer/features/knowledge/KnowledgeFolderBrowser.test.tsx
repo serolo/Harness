@@ -58,12 +58,15 @@ describe('KnowledgeFolderBrowser', () => {
     );
 
     const tree = screen.getByRole('navigation', { name: 'Knowledge pages' });
-    expect(within(tree).getByRole('button', { name: /sources 2 pages/i }))
-      .toHaveAttribute('aria-expanded', 'false');
-    expect(within(tree).getByRole('button', { name: /Welcome/i }))
-      .toHaveAttribute('title', 'welcome.md');
-    expect(screen.queryByRole('button', { name: /claude/i }))
-      .not.toBeInTheDocument();
+    expect(
+      within(tree).getByRole('button', { name: /sources 2 pages/i }),
+    ).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      within(tree).getByRole('button', { name: /Welcome/i }),
+    ).toHaveAttribute('title', 'welcome.md');
+    expect(
+      screen.queryByRole('button', { name: /claude/i }),
+    ).not.toBeInTheDocument();
 
     fireEvent.click(
       within(tree).getByRole('button', { name: /sources 2 pages/i }),

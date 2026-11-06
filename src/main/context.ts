@@ -40,6 +40,7 @@ import type { MetaHarnessService } from './meta-harness';
 import type { TurnPreparationService } from './harness/turnPreparation';
 import type { TelemetryService } from './telemetry';
 import type { JiraCliService } from './integrations/jira';
+import type { WorkerDelegationBroker } from './delegation/broker';
 
 /**
  * Service singletons + the typed DB handle, shared across the main process.
@@ -105,4 +106,6 @@ export interface AppContext {
   telemetry: TelemetryService;
   /** Official Atlassian CLI-backed Jira Cloud integration. */
   jira: JiraCliService;
+  /** Run-scoped Gemini/Kimi worker authority and lifecycle owner. APPEND-ONLY. */
+  workerDelegation: WorkerDelegationBroker;
 }

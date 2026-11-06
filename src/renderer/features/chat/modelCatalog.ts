@@ -7,6 +7,8 @@ export interface ProviderModelOption {
   harness?: HarnessId;
   favorite?: boolean;
   isNew?: boolean;
+  /** Explicit provider context capacity; omitted when the provider does not publish one. */
+  contextWindowTokens?: number;
 }
 
 export interface ProviderModelGroup {
@@ -27,18 +29,21 @@ export const PROVIDER_MODEL_GROUPS: ProviderModelGroup[] = [
         label: 'Haiku 4.5',
         model: 'haiku',
         harness: 'claude_code',
+        contextWindowTokens: 200_000,
       },
       {
         id: 'claude-sonnet-5',
         label: 'Sonnet 5',
         model: 'sonnet',
         harness: 'claude_code',
+        contextWindowTokens: 1_000_000,
       },
       {
         id: 'claude-opus-5',
         label: 'Opus 5',
         model: 'opus',
         harness: 'claude_code',
+        contextWindowTokens: 1_000_000,
       },
       {
         id: 'claude-fable-5',
@@ -46,6 +51,7 @@ export const PROVIDER_MODEL_GROUPS: ProviderModelGroup[] = [
         model: 'fable',
         harness: 'claude_code',
         favorite: true,
+        contextWindowTokens: 1_000_000,
       },
       {
         id: 'claude-opus-4-8',
@@ -53,24 +59,28 @@ export const PROVIDER_MODEL_GROUPS: ProviderModelGroup[] = [
         model: 'opus',
         harness: 'claude_code',
         favorite: true,
+        contextWindowTokens: 1_000_000,
       },
       {
         id: 'claude-opus-4-7',
         label: 'Opus 4.7',
         model: 'opus',
         harness: 'claude_code',
+        contextWindowTokens: 1_000_000,
       },
       {
         id: 'claude-opus-4-6',
         label: 'Opus 4.6',
         model: 'opus',
         harness: 'claude_code',
+        contextWindowTokens: 1_000_000,
       },
       {
         id: 'claude-sonnet-4-6',
         label: 'Sonnet 4.6',
         model: 'sonnet',
         harness: 'claude_code',
+        contextWindowTokens: 1_000_000,
       },
     ],
   },
@@ -84,42 +94,49 @@ export const PROVIDER_MODEL_GROUPS: ProviderModelGroup[] = [
         label: 'GPT-6.1 Sol',
         model: 'gpt-6.1-sol',
         harness: 'codex',
+        contextWindowTokens: 500_000,
       },
       {
         id: 'codex-gpt-6-astra',
         label: 'GPT-6 Astra',
         model: 'gpt-6-astra',
         harness: 'codex',
+        contextWindowTokens: 272_000,
       },
       {
         id: 'codex-gpt-6-sol',
         label: 'GPT-6 Sol',
         model: 'gpt-6-sol',
         harness: 'codex',
+        contextWindowTokens: 272_000,
       },
       {
         id: 'codex-gpt-6-luna',
         label: 'GPT-6 Luna',
         model: 'gpt-6-luna',
         harness: 'codex',
+        contextWindowTokens: 272_000,
       },
       {
         id: 'codex-gpt-5-6-sol',
         label: 'GPT-5.6 Sol',
         model: 'gpt-5.6-sol',
         harness: 'codex',
+        contextWindowTokens: 272_000,
       },
       {
         id: 'codex-gpt-5-6-terra',
         label: 'GPT-5.6 Terra',
         model: 'gpt-5.6-terra',
         harness: 'codex',
+        contextWindowTokens: 272_000,
       },
       {
         id: 'codex-gpt-5-6-luna',
         label: 'GPT-5.6 Luna',
         model: 'gpt-5.6-luna',
         harness: 'codex',
+        contextWindowTokens: 272_000,
       },
     ],
   },
@@ -163,6 +180,16 @@ export function resolveProviderModelId(value: string): string {
       (option) => option.id === value || option.model === value,
     )?.id ?? value
   );
+}
+
+/** Resolve a curated model id/provider alias to its published context capacity. */
+export function contextWindowTokensForModel(
+  value: string | undefined,
+): number | undefined {
+  if (value === undefined) return undefined;
+  return PROVIDER_MODEL_GROUPS.flatMap((group) => group.options).find(
+    (option) => option.id === value || option.model === value,
+  )?.contextWindowTokens;
 }
 
 /**

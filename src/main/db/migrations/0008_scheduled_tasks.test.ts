@@ -63,11 +63,11 @@ async function seedTurn(
 }
 
 describe('migration 0008 (fresh temp DB)', () => {
-  it('applies all migrations: user_version becomes 20 (latest)', () => {
+  it('applies all migrations: user_version becomes 21 (latest)', () => {
     db = openDb(dbFile);
     const raw = new BetterSqlite3(dbFile, { readonly: true });
     try {
-      expect(raw.pragma('user_version', { simple: true })).toBe(20);
+      expect(raw.pragma('user_version', { simple: true })).toBe(21);
     } finally {
       raw.close();
     }
@@ -182,7 +182,7 @@ describe('migration 0008 (fresh temp DB)', () => {
 
     const raw = new BetterSqlite3(dbFile, { readonly: true });
     try {
-      expect(raw.pragma('user_version', { simple: true })).toBe(20);
+      expect(raw.pragma('user_version', { simple: true })).toBe(21);
       const count = raw
         .prepare(
           "SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='scheduled_tasks'",
@@ -217,7 +217,7 @@ describe('migration 0008 (fresh temp DB)', () => {
 
     const raw = new BetterSqlite3(dbFile, { readonly: true });
     try {
-      expect(raw.pragma('user_version', { simple: true })).toBe(20);
+      expect(raw.pragma('user_version', { simple: true })).toBe(21);
       const count = raw
         .prepare(
           "SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='scheduled_tasks'",

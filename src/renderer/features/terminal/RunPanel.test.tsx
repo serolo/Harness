@@ -50,8 +50,14 @@ describe('RunPanel', () => {
   it('renders a button per script (icon + label)', async () => {
     installApi({
       scripts: [
-        { name: 'dev', label: 'Dev Server', icon: '⚡', running: false },
-        { name: 'test', running: false },
+        {
+          name: 'dev',
+          label: 'Dev Server',
+          icon: '⚡',
+          running: false,
+          command: 'npm run dev',
+        },
+        { name: 'test', running: false, command: 'npm test' },
       ],
     });
     render(<RunPanel workspaceId="ws1" />);
@@ -75,7 +81,14 @@ describe('RunPanel', () => {
       },
     );
     installApi({
-      scripts: [{ name: 'dev', label: 'Dev', running: false }],
+      scripts: [
+        {
+          name: 'dev',
+          label: 'Dev',
+          running: false,
+          command: 'npm run dev',
+        },
+      ],
       stream,
     });
 
@@ -114,7 +127,14 @@ describe('RunPanel', () => {
       },
     );
     const api = installApi({
-      scripts: [{ name: 'dev', label: 'Dev', running: false }],
+      scripts: [
+        {
+          name: 'dev',
+          label: 'Dev',
+          running: false,
+          command: 'npm run dev',
+        },
+      ],
       stream,
     });
 

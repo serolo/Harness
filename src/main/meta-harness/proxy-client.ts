@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { connect, type Socket } from 'node:net';
 import { sanitizeErrorMessage } from '../security/sanitize-error';
 import type { BrokerMethod, BrokerResponse } from './control-broker';
+import type { WorkerOperation } from '@shared/delegation';
 
 export interface BrokerAuth {
   socketPath: string;
@@ -59,7 +60,7 @@ function parseResponse(
  */
 export function callBroker(
   auth: BrokerAuth,
-  method: BrokerMethod,
+  method: BrokerMethod | WorkerOperation | 'hook_degraded',
   params: unknown,
   options: BrokerCallOptions = {},
 ): Promise<unknown> {

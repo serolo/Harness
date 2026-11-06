@@ -42,7 +42,7 @@ export function CommentRail({
           Send to agent ({openCount})
         </Button>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="git-file-list-scrollbar min-h-0 flex-1 overflow-y-auto">
         {comments.length === 0 ? (
           <p className="p-3 text-xs text-fg-3">No comments yet.</p>
         ) : (

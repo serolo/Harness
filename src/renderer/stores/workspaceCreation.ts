@@ -20,10 +20,12 @@ interface WorkspaceCreationState {
   clear: () => void;
 }
 
-export const useWorkspaceCreationStore = create<WorkspaceCreationState>((set) => ({
-  current: null,
-  clear: () => set({ current: null }),
-}));
+export const useWorkspaceCreationStore = create<WorkspaceCreationState>(
+  (set) => ({
+    current: null,
+    clear: () => set({ current: null }),
+  }),
+);
 
 /**
  * Start creation independently of the modal that launched it. The stream deliberately

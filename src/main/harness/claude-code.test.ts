@@ -220,6 +220,51 @@ describe('Claude Code adapter — MCP passthrough (settings → .mcp.json)', () 
     });
   });
 
+  it('merges the temporary delegation hook into the single per-turn settings overlay', () => {
+    const args = buildArgs(
+      opts([], {
+        mode: 'default',
+        scopedWriteMode: true,
+        workerDelegationTrace: {
+          runId: 'run-1',
+          cleanupDir: '/private/run-1',
+          stateFile: '/private/run-1/state.json',
+          hookCommand: '/bin/sh',
+          hookArgs: ['/private/run-1/hook.sh'],
+        },
+      }),
+    );
+    const settingsIndexes = args.flatMap((arg, index) =>
+      arg === '--settings' ? [index] : [],
+    );
+
+    expect(settingsIndexes).toHaveLength(1);
+    const runtime = JSON.parse(args[settingsIndexes[0]! + 1]!) as Record<
+      string,
+      unknown
+    >;
+    expect(runtime).toMatchObject({
+      sandbox: { enabled: true, failIfUnavailable: true },
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: 'Read',
+            hooks: [
+              {
+                type: 'command',
+                command: '/bin/sh',
+                args: ['/private/run-1/hook.sh'],
+                timeout: 10,
+                onFailure: 'continue',
+              },
+            ],
+          },
+          { matcher: 'Bash' },
+        ],
+      },
+    });
+  });
+
   it('reports coordinator and scoped-write enforcement capabilities', () => {
     expect(new ClaudeCodeHarness(fakeSpawner().spawner).capabilities()).toEqual(
       {

@@ -222,6 +222,87 @@ describe('git:pull', () => {
   });
 });
 
+describe('current-branch and base fast-forward pulls', () => {
+  it('pulls only the same-named origin branch for the primary action', async () => {
+    const pullRemoteBranchFastForward = vi.fn(async () => {});
+    registerIpc({
+      git: {
+        pullRemoteBranchFastForward,
+        status: async () => ({ clean: true, files: [], branch: 'feature/x' }),
+      },
+      diff: { invalidate: vi.fn() },
+      workspaces: {
+        get: async () => ({
+          id: 'ws1',
+          baseBranch: 'main',
+          worktreePath: '/managed/worktree',
+        }),
+      },
+    } as unknown as AppContext);
+
+    await expect(
+      invoke('git:pullBranch', { workspaceId: 'ws1' }),
+    ).resolves.toBeUndefined();
+    expect(pullRemoteBranchFastForward).toHaveBeenCalledWith(
+      '/managed/worktree',
+      'origin',
+      'feature/x',
+    );
+  });
+
+  it('pulls the persisted origin base without accepting a renderer ref', async () => {
+    const pullRemoteBranchFastForward = vi.fn(async () => {});
+    registerIpc({
+      git: {
+        listBranches: async () => ['feature/x', 'main', 'origin/main'],
+        pullRemoteBranchFastForward,
+        status: async () => ({ clean: true, files: [], branch: 'feature/x' }),
+      },
+      diff: { invalidate: vi.fn() },
+      workspaces: {
+        get: async () => ({
+          id: 'ws1',
+          baseBranch: 'origin/main',
+          worktreePath: '/managed/worktree',
+        }),
+      },
+    } as unknown as AppContext);
+
+    await expect(
+      invoke('git:pullBase', { workspaceId: 'ws1' }),
+    ).resolves.toBeUndefined();
+    expect(pullRemoteBranchFastForward).toHaveBeenCalledWith(
+      '/managed/worktree',
+      'origin',
+      'main',
+    );
+  });
+
+  it('rejects a base pull from a detached HEAD', async () => {
+    const pullRemoteBranchFastForward = vi.fn(async () => {});
+    registerIpc({
+      git: {
+        listBranches: async () => ['main', 'origin/main'],
+        pullRemoteBranchFastForward,
+        status: async () => ({ clean: true, files: [], branch: null }),
+      },
+      diff: { invalidate: vi.fn() },
+      workspaces: {
+        get: async () => ({
+          id: 'ws1',
+          baseBranch: 'main',
+          worktreePath: '/managed/worktree',
+        }),
+      },
+    } as unknown as AppContext);
+
+    await expect(
+      invoke('git:pullBase', { workspaceId: 'ws1' }),
+    ).rejects.toThrow('cannot pull a detached HEAD');
+    expect(pullRemoteBranchFastForward).not.toHaveBeenCalled();
+  });
+});
+
 describe('git:getUpstream', () => {
   it('returns live Git upstream state for the persisted workspace checkout', async () => {
     const upstreamBranch = vi.fn(async () => 'origin/qa/147');
@@ -250,12 +331,25 @@ describe('Git workbench IPC', () => {
     }));
     registerIpc({
       git: {
+        aheadBehind: async (_path: string, ref: string) =>
+          ref === 'origin/feature'
+            ? { ahead: 2, behind: 1 }
+            : { ahead: 2, behind: 3 },
+        listBranches: async () => [
+          'feature',
+          'main',
+          'origin/feature',
+          'origin/main',
+        ],
         workingChanges,
         status: async () => ({ branch: 'feature', ahead: 2, behind: 1 }),
         upstreamBranch: async () => 'origin/feature',
       },
       workspaces: {
-        get: async () => ({ worktreePath: '/managed/worktree' }),
+        get: async () => ({
+          baseBranch: 'main',
+          worktreePath: '/managed/worktree',
+        }),
       },
     } as unknown as AppContext);
 
@@ -268,6 +362,11 @@ describe('Git workbench IPC', () => {
       behind: 1,
       unstaged: [{ path: 'src/dirty.ts', change: 'modified' }],
       staged: [{ path: 'src/ready.ts', change: 'added' }],
+      publishRef: 'origin/feature',
+      publishAhead: 2,
+      publishBehind: 1,
+      baseRef: 'origin/main',
+      baseBehind: 3,
     });
     expect(workingChanges).toHaveBeenCalledWith('/managed/worktree');
   });
@@ -361,7 +460,7 @@ describe('Git workbench IPC', () => {
     registerIpc({
       git: {
         status: async () => ({ branch: 'feature/safe' }),
-        hasUpstream: async () => false,
+        upstreamBranch: async () => 'origin/main',
         push,
       },
       diff: { invalidate: vi.fn() },

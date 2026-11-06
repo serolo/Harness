@@ -5,9 +5,24 @@
 // and collapsing the section — see `TerminalTab`. Tab identity lives in the client-side
 // `terminalStore`; the shells themselves live in main.
 
-import { useEffect } from 'react';
-import { ChevronDown, ChevronUp, Plus } from 'lucide-react';
-import { IconButton, PanelTab, PanelTabBar } from '@renderer/components/ui';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Play,
+  Plus,
+  RotateCw,
+  Settings,
+  Square,
+  SquareTerminal,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type { TerminalActionInfo } from '@shared/ipc';
+import { IconButton } from '@renderer/components/ui';
+import { invoke } from '@renderer/ipc';
+import { subscribeToProjectActionUpdates } from './projectActionUpdates';
+import { dispatchTerminalControl } from './terminalControls';
 import { TerminalTab } from './TerminalTab';
 import { useTerminalStore, type TerminalTabInfo } from './terminalStore';
 
@@ -18,12 +33,238 @@ export interface TerminalPanelProps {
   workspaceId: string | null;
   collapsed: boolean;
   onToggleCollapsed: () => void;
+  onConfigureActions: () => void;
+  /** Render inside the workspace-tools Terminal tab without duplicate top-level actions. */
+  embedded?: boolean;
+}
+
+export interface TerminalPanelActionsProps {
+  workspaceId: string;
+  onConfigureActions: () => void;
+}
+
+function ProjectActionMenu({
+  workspaceId,
+  onRun,
+  onConfigure,
+}: {
+  workspaceId: string;
+  onRun: (action: TerminalActionInfo) => void;
+  onConfigure: () => void;
+}): React.JSX.Element {
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [actions, setActions] = useState<TerminalActionInfo[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const requestIdRef = useRef(0);
+
+  const loadActions = useCallback((): void => {
+    const requestId = ++requestIdRef.current;
+    setError(null);
+    setLoading(true);
+
+    void invoke('terminal:listActions', { workspaceId })
+      .then((projectActions) => {
+        if (requestId !== requestIdRef.current) return;
+        setActions(
+          projectActions.filter(
+            (action) =>
+              action.title.trim() !== '' && action.command.trim() !== '',
+          ),
+        );
+      })
+      .catch((reason: unknown) => {
+        if (requestId !== requestIdRef.current) return;
+        setActions([]);
+        setError(
+          reason instanceof Error
+            ? reason.message
+            : 'Project actions could not be loaded.',
+        );
+      })
+      .finally(() => {
+        if (requestId === requestIdRef.current) setLoading(false);
+      });
+  }, [workspaceId]);
+
+  useEffect(() => {
+    setOpen(false);
+    setActions([]);
+    loadActions();
+
+    return () => {
+      requestIdRef.current += 1;
+    };
+  }, [loadActions]);
+
+  useEffect(
+    () => subscribeToProjectActionUpdates(() => loadActions()),
+    [loadActions],
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    const closeOnOutsideClick = (event: MouseEvent): void => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', closeOnOutsideClick);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('mousedown', closeOnOutsideClick);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [open]);
+
+  const toggleMenu = (): void => {
+    if (loading || error !== null || actions.length === 0) return;
+    if (open) {
+      setOpen(false);
+      return;
+    }
+
+    setOpen(true);
+  };
+
+  const lifecycleActions = actions.filter(
+    (action) => action.kind === 'setup' || action.kind === 'archive',
+  );
+  const customActions = actions.filter((action) => action.kind === 'custom');
+  const buttonLabel = loading
+    ? 'Loading project actions'
+    : error !== null
+      ? 'Project actions unavailable'
+      : actions.length === 0
+        ? 'No project actions configured'
+        : 'Run project action';
+
+  const renderAction = (action: TerminalActionInfo): React.JSX.Element => (
+    <button
+      key={action.id}
+      type="button"
+      role="menuitem"
+      className="flex w-full items-center gap-2.5 rounded-2 px-2.5 py-2 text-left hover:bg-bg-3"
+      data-testid={`terminal-project-action-${action.id}`}
+      onClick={() => {
+        onRun(action);
+        setOpen(false);
+      }}
+    >
+      <Play
+        className="h-3.5 w-3.5 shrink-0 fill-current text-success"
+        aria-hidden="true"
+      />
+      <span className="min-w-0 flex-1">
+        <span
+          className={`block truncate text-xs text-fg-1 ${action.kind === 'custom' ? 'font-medium' : 'font-semibold'}`}
+        >
+          {action.title}
+        </span>
+        {action.kind === 'custom' ? (
+          <span className="block truncate font-mono text-2xs text-fg-3">
+            {action.command}
+          </span>
+        ) : null}
+      </span>
+    </button>
+  );
+
+  return (
+    <div className="relative" ref={rootRef}>
+      <button
+        type="button"
+        aria-label={buttonLabel}
+        title={buttonLabel}
+        disabled={loading || error !== null || actions.length === 0}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        data-testid="terminal-project-actions"
+        className={`group inline-flex h-8 items-stretch overflow-hidden rounded-3 border border-border-2 text-fg-1 shadow-1 transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${open ? 'bg-bg-4' : 'bg-surface-card hover:bg-bg-3'}`}
+        onClick={toggleMenu}
+      >
+        <span className="flex items-center gap-2 px-2.5 text-xs font-semibold">
+          <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+          Run
+        </span>
+        <span className="flex w-7 items-center justify-center border-l border-border-2 bg-bg-2/60 group-hover:bg-bg-3">
+          <ChevronDown
+            className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-180' : ''}`}
+            aria-hidden="true"
+          />
+        </span>
+      </button>
+      {open ? (
+        <div
+          role="menu"
+          aria-label="Project actions"
+          className="absolute right-0 top-full z-50 mt-1 w-72 rounded-3 border border-border-1 bg-surface-card p-1.5 shadow-4"
+          data-testid="terminal-project-actions-menu"
+        >
+          {lifecycleActions.map(renderAction)}
+          {lifecycleActions.length > 0 && customActions.length > 0 ? (
+            <div
+              role="separator"
+              aria-orientation="horizontal"
+              className="mx-1 my-1 border-t border-border-1"
+            />
+          ) : null}
+          {customActions.map(renderAction)}
+          <div
+            role="separator"
+            aria-orientation="horizontal"
+            className="mx-1 my-1 border-t border-border-1"
+          />
+          <button
+            type="button"
+            role="menuitem"
+            className="flex w-full items-center gap-2.5 rounded-2 px-2.5 py-2 text-left text-fg-1 hover:bg-bg-3"
+            data-testid="terminal-project-actions-configure"
+            onClick={() => {
+              setOpen(false);
+              onConfigure();
+            }}
+          >
+            <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="text-xs font-semibold">Configure</span>
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Actions hosted in the shared workspace-tools header while Terminal is active. */
+export function TerminalPanelActions({
+  workspaceId,
+  onConfigureActions,
+}: TerminalPanelActionsProps): React.JSX.Element {
+  const openTab = useTerminalStore((state) => state.openTab);
+
+  return (
+    <>
+      <ProjectActionMenu
+        workspaceId={workspaceId}
+        onConfigure={onConfigureActions}
+        onRun={(action) =>
+          openTab(workspaceId, {
+            title: action.title,
+            initialCommand: action.command,
+          })
+        }
+      />
+    </>
+  );
 }
 
 export function TerminalPanel({
   workspaceId,
   collapsed,
   onToggleCollapsed,
+  onConfigureActions,
+  embedded = false,
 }: TerminalPanelProps): React.JSX.Element {
   const tabs = useTerminalStore((s) =>
     workspaceId ? (s.tabsByWorkspace[workspaceId] ?? EMPTY_TABS) : EMPTY_TABS,
@@ -34,6 +275,31 @@ export function TerminalPanel({
   const openTab = useTerminalStore((s) => s.openTab);
   const closeTab = useTerminalStore((s) => s.closeTab);
   const setActiveTab = useTerminalStore((s) => s.setActiveTab);
+  const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
+  const sessionMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!sessionMenuOpen) return;
+    const closeOnOutsideClick = (event: MouseEvent): void => {
+      if (!sessionMenuRef.current?.contains(event.target as Node)) {
+        setSessionMenuOpen(false);
+      }
+    };
+    const closeOnEscape = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setSessionMenuOpen(false);
+    };
+    document.addEventListener('mousedown', closeOnOutsideClick);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('mousedown', closeOnOutsideClick);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [sessionMenuOpen]);
+
+  useEffect(() => setSessionMenuOpen(false), [workspaceId]);
+
+  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
+  const activeRunTab = activeTab?.initialCommand ? activeTab : null;
 
   // Give each workspace a ready-to-use shell the first time its terminal section is
   // mounted. This only reacts to workspace changes, so closing the last tab still leaves
@@ -57,61 +323,172 @@ export function TerminalPanel({
 
   return (
     <div
-      className={`flex flex-col border-0 bg-surface-panel outline-none ${collapsed ? '' : 'h-full'}`}
+      className={`flex flex-col overflow-hidden border-0 bg-transparent outline-none ${collapsed ? '' : 'h-full'}`}
       data-testid="terminal-panel"
       data-collapsed={collapsed}
     >
-      <PanelTabBar
-        label="Terminals"
-        testId="terminal-tabs"
-        actions={
-          <>
-            <IconButton
-              label="New terminal"
-              size="sm"
-              data-testid="terminal-new"
-              onClick={() => openTab(workspaceId)}
-            >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-            </IconButton>
-            <IconButton
-              label={
-                collapsed
-                  ? 'Expand terminal section'
-                  : 'Collapse terminal section'
-              }
-              size="sm"
-              data-testid="terminal-collapse-toggle"
-              aria-expanded={!collapsed}
-              onClick={onToggleCollapsed}
-            >
-              {collapsed ? (
-                <ChevronUp className="h-4 w-4" aria-hidden="true" />
-              ) : (
-                <ChevronDown className="h-4 w-4" aria-hidden="true" />
-              )}
-            </IconButton>
-          </>
-        }
+      <div
+        className="flex h-12 shrink-0 items-center gap-2 border-b border-border-1 bg-transparent px-3"
+        data-testid="terminal-tabs"
+        data-ui="terminal-session-bar"
       >
+        <div
+          className="flex min-w-0 items-center gap-1 overflow-x-auto"
+          role="tablist"
+          aria-label="Terminal sessions"
+        >
+          {tabs.map((tab) => {
+            const active = tab.id === activeTabId;
+            return (
+              <div
+                key={tab.id}
+                className={`flex h-8 shrink-0 items-center rounded-3 border transition-colors duration-fast ease-out ${
+                  active
+                    ? 'border-accent-border bg-accent-muted text-fg-1'
+                    : 'border-transparent text-fg-2 hover:bg-bg-3 hover:text-fg-1'
+                }`}
+                data-active={active}
+                data-terminal-kind={tab.initialCommand ? 'run' : 'terminal'}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className="flex h-full max-w-40 items-center gap-2 whitespace-nowrap pl-3 pr-1.5 text-xs font-medium"
+                  data-testid={`terminal-tab-${tab.id}`}
+                  onClick={() => setActiveTab(workspaceId, tab.id)}
+                >
+                  {tab.initialCommand ? (
+                    <Play
+                      className="h-3.5 w-3.5 shrink-0 fill-current text-success"
+                      data-testid="terminal-tab-icon-run"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <SquareTerminal
+                      className="h-3.5 w-3.5 shrink-0 text-fg-3"
+                      data-testid="terminal-tab-icon-terminal"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="truncate">{tab.title}</span>
+                </button>
+                <button
+                  type="button"
+                  className="mr-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-1 text-fg-3 hover:bg-bg-4 hover:text-fg-1"
+                  aria-label={`Close ${tab.title}`}
+                  data-testid={`terminal-tab-close-${tab.id}`}
+                  onClick={() => closeTab(workspaceId, tab.id)}
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
         {tabs.length === 0 ? (
-          <span className="px-1 text-xs text-fg-3">No terminals open.</span>
+          <span className="min-w-0 flex-1 truncate text-xs text-fg-3">
+            No terminals open.
+          </span>
         ) : (
-          tabs.map((tab) => (
-            <PanelTab
-              key={tab.id}
-              active={tab.id === activeTabId}
-              testId={`terminal-tab-${tab.id}`}
-              closeLabel={`Close ${tab.title}`}
-              closeTestId={`terminal-tab-close-${tab.id}`}
-              onClick={() => setActiveTab(workspaceId, tab.id)}
-              onClose={() => closeTab(workspaceId, tab.id)}
-            >
-              {tab.title}
-            </PanelTab>
-          ))
+          <span className="min-w-0 flex-1" />
         )}
-      </PanelTabBar>
+        <TerminalPanelActions
+          workspaceId={workspaceId}
+          onConfigureActions={onConfigureActions}
+        />
+        <IconButton
+          label="New terminal"
+          size="md"
+          data-testid="terminal-new"
+          onClick={() => openTab(workspaceId)}
+        >
+          <Plus className="h-4 w-4" aria-hidden="true" />
+        </IconButton>
+        <div className="relative" ref={sessionMenuRef}>
+          <IconButton
+            label="Terminal options"
+            size="md"
+            aria-haspopup="menu"
+            aria-expanded={sessionMenuOpen}
+            onClick={() => setSessionMenuOpen((open) => !open)}
+          >
+            <ChevronDown
+              className={`h-4 w-4 transition-transform ${sessionMenuOpen ? 'rotate-180' : ''}`}
+              aria-hidden="true"
+            />
+          </IconButton>
+          {sessionMenuOpen ? (
+            <div
+              role="menu"
+              aria-label="Terminal options"
+              className="absolute right-0 top-full z-40 mt-1 w-48 rounded-3 border border-border-1 bg-surface-card p-1.5 shadow-3"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                className="flex w-full items-center gap-2 rounded-2 px-2.5 py-2 text-left text-xs font-medium text-fg-1 hover:bg-bg-3"
+                onClick={() => {
+                  openTab(workspaceId);
+                  setSessionMenuOpen(false);
+                }}
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                New local terminal
+              </button>
+            </div>
+          ) : null}
+        </div>
+        {!embedded ? (
+          <IconButton
+            label={
+              collapsed
+                ? 'Expand terminal section'
+                : 'Collapse terminal section'
+            }
+            size="sm"
+            data-testid="terminal-collapse-toggle"
+            aria-expanded={!collapsed}
+            onClick={onToggleCollapsed}
+          >
+            {collapsed ? (
+              <ChevronUp className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="h-4 w-4" aria-hidden="true" />
+            )}
+          </IconButton>
+        ) : null}
+      </div>
+
+      {activeRunTab ? (
+        <div
+          className="flex h-10 shrink-0 items-center gap-1 border-b border-border-1 px-3"
+          data-testid="terminal-run-toolbar"
+        >
+          <IconButton
+            label="Rerun action"
+            size="md"
+            onClick={() => dispatchTerminalControl(activeRunTab.id, 'rerun')}
+          >
+            <RotateCw className="h-4 w-4 text-success" aria-hidden="true" />
+          </IconButton>
+          <IconButton
+            label="Stop action"
+            size="md"
+            onClick={() => dispatchTerminalControl(activeRunTab.id, 'stop')}
+          >
+            <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+          </IconButton>
+          <span className="mx-1 h-5 w-px bg-border-1" aria-hidden="true" />
+          <IconButton
+            label="Clear output"
+            size="md"
+            onClick={() => dispatchTerminalControl(activeRunTab.id, 'clear')}
+          >
+            <Trash2 className="h-4 w-4" aria-hidden="true" />
+          </IconButton>
+        </div>
+      ) : null}
 
       {/* Keep surfaces mounted while collapsed so live shells survive expansion. */}
       <div
@@ -129,6 +506,7 @@ export function TerminalPanel({
               workspaceId={workspaceId}
               tabId={tab.id}
               active={tab.id === activeTabId}
+              initialCommand={tab.initialCommand}
             />
           ))
         )}

@@ -28,10 +28,7 @@ const naturalCollator = new Intl.Collator(undefined, {
   sensitivity: 'base',
 });
 
-function comparePages(
-  left: WikiPageSummary,
-  right: WikiPageSummary,
-): number {
+function comparePages(left: WikiPageSummary, right: WikiPageSummary): number {
   return (
     naturalCollator.compare(left.title, right.title) ||
     naturalCollator.compare(left.path, right.path)
@@ -199,12 +196,8 @@ export function KnowledgeFolderBrowser({
           </span>
         </button>
         {open ? (
-          <ul
-            className="ml-3 border-l border-border-1 pl-1"
-          >
-            {folder.folders.map((child) =>
-              renderFolder(child, level + 1),
-            )}
+          <ul className="ml-3 border-l border-border-1 pl-1">
+            {folder.folders.map((child) => renderFolder(child, level + 1))}
             {folder.pages.map((page) => renderPage(page, level + 1))}
           </ul>
         ) : null}

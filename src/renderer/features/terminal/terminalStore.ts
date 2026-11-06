@@ -15,6 +15,15 @@ import { create } from 'zustand';
 export interface TerminalTabInfo {
   id: string;
   title: string;
+  /** A saved project action to submit once this tab's PTY reports ready. */
+  initialCommand?: string;
+}
+
+export interface OpenTerminalTabOptions {
+  /** Visible tab title. Falls back to the next numbered terminal name. */
+  title?: string;
+  /** Command submitted once, after the PTY's leading `started` frame. */
+  initialCommand?: string;
 }
 
 export interface TerminalState {
@@ -26,7 +35,7 @@ export interface TerminalState {
   bigTerminal: boolean;
 
   /** Open a new tab for a workspace and focus it; returns the new tab's id. */
-  openTab: (workspaceId: string) => string;
+  openTab: (workspaceId: string, options?: OpenTerminalTabOptions) => string;
   /** Close a tab; if it was active, focus the last remaining tab (or none). */
   closeTab: (workspaceId: string, tabId: string) => void;
   /** Focus an existing tab. */
@@ -37,16 +46,36 @@ export interface TerminalState {
   setBigTerminal: (big: boolean) => void;
 }
 
+function nextLocalTitle(tabs: readonly TerminalTabInfo[]): string {
+  let highestNumber = 0;
+
+  for (const tab of tabs) {
+    if (tab.title === 'Local') {
+      highestNumber = Math.max(highestNumber, 1);
+      continue;
+    }
+    const match = /^Local \((\d+)\)$/.exec(tab.title);
+    if (match) highestNumber = Math.max(highestNumber, Number(match[1]));
+  }
+
+  return highestNumber === 0 ? 'Local' : `Local (${highestNumber + 1})`;
+}
+
 export const useTerminalStore = create<TerminalState>((set) => ({
   tabsByWorkspace: {},
   activeTabByWorkspace: {},
   bigTerminal: false,
 
-  openTab: (workspaceId) => {
+  openTab: (workspaceId, options) => {
     const id = crypto.randomUUID();
     set((state) => {
       const tabs = state.tabsByWorkspace[workspaceId] ?? [];
-      const tab: TerminalTabInfo = { id, title: `Terminal ${tabs.length + 1}` };
+      const requestedTitle = options?.title?.trim();
+      const tab: TerminalTabInfo = {
+        id,
+        title: requestedTitle || nextLocalTitle(tabs),
+        initialCommand: options?.initialCommand,
+      };
       return {
         tabsByWorkspace: {
           ...state.tabsByWorkspace,

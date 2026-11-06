@@ -8,10 +8,13 @@ function parseScalar(raw: string): unknown {
   if (
     (value.startsWith('"') && value.endsWith('"')) ||
     (value.startsWith("'") && value.endsWith("'"))
-  ) return value.slice(1, -1);
+  )
+    return value.slice(1, -1);
   if (value.startsWith('[') && value.endsWith(']')) {
     const inner = value.slice(1, -1).trim();
-    return inner === '' ? [] : inner.split(',').map((item) => String(parseScalar(item)));
+    return inner === ''
+      ? []
+      : inner.split(',').map((item) => String(parseScalar(item)));
   }
   return value;
 }

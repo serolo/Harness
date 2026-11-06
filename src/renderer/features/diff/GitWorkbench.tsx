@@ -167,7 +167,7 @@ function ChangeSection({
       className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-surface-card"
       data-testid={`git-${area}-section`}
     >
-      <header className="flex h-9 min-w-0 shrink-0 items-center justify-between border-b border-border-1 bg-surface-panel px-3">
+      <header className="flex h-8 min-w-0 shrink-0 items-center justify-between border-b border-border-1 bg-surface-panel px-2">
         <div className="flex min-w-0 items-center gap-2">
           <h3 className="truncate text-xs font-semibold text-fg-1">{title}</h3>
           <span className="rounded-full bg-bg-3 px-1.5 py-0.5 text-2xs tabular-nums text-fg-3">
@@ -184,13 +184,13 @@ function ChangeSection({
           {action} all
         </Button>
       </header>
-      <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-surface-card">
+      <div className="git-file-list-scrollbar min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-surface-card">
         {files.length === 0 ? (
-          <p className="px-3 py-4 text-xs text-fg-3">
+          <p className="px-2 py-3 text-xs text-fg-3">
             No {title.toLowerCase()} files.
           </p>
         ) : (
-          <ul className="min-w-0 py-1">
+          <ul className="min-w-0 py-0.5">
             {files.map((file) => {
               const active =
                 selected?.area === area && selected.path === file.path;
@@ -198,11 +198,11 @@ function ChangeSection({
               return (
                 <li
                   key={file.path}
-                  className="group flex min-w-0 items-center pr-1"
+                  className="group relative flex min-w-0 items-center"
                 >
                   <button
                     type="button"
-                    className={`flex min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-left text-xs transition-colors ${
+                    className={`flex w-full min-w-0 items-center gap-1.5 px-2 py-1 text-left text-xs transition-colors ${
                       active ? 'bg-accent-muted' : 'hover:bg-bg-3'
                     }`}
                     data-testid={`git-file-${area}-${file.path}`}
@@ -217,7 +217,7 @@ function ChangeSection({
                       {badge.label}
                     </span>
                     <PathLabel path={file.path} />
-                    <span className="shrink-0 font-mono text-2xs tabular-nums">
+                    <span className="shrink-0 font-mono text-2xs tabular-nums transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
                       {file.additions > 0 ? (
                         <span className="text-diff-add-accent">
                           +{file.additions}
@@ -232,7 +232,7 @@ function ChangeSection({
                   </button>
                   <button
                     type="button"
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-1 text-fg-3 opacity-0 hover:bg-bg-4 hover:text-fg-1 focus:opacity-100 group-hover:opacity-100"
+                    className="absolute right-1 flex h-6 w-6 items-center justify-center rounded-1 text-fg-3 opacity-0 transition-opacity hover:bg-bg-4 hover:text-fg-1 focus:opacity-100 group-hover:opacity-100"
                     aria-label={`${action} ${file.path}`}
                     disabled={busy !== null}
                     onClick={() => onMoveFile(file.path)}
@@ -355,10 +355,13 @@ export function GitWorkbench({
   };
 
   return (
-    <div className="h-full min-h-0 overflow-auto bg-surface-app">
+    <div
+      className="h-full min-h-0 min-w-0 overflow-hidden bg-surface-app"
+      data-testid="git-workbench"
+    >
       <div
         ref={workbenchRef}
-        className="grid h-full min-h-[440px] min-w-[580px]"
+        className="grid h-full min-h-0 min-w-0 overflow-hidden"
         data-testid="git-workbench-grid"
         style={{
           gridTemplateColumns:
@@ -425,7 +428,7 @@ export function GitWorkbench({
 
         <div className="flex min-h-0 min-w-0 flex-col overflow-hidden">
           <section
-            className="relative flex min-h-0 min-w-0 flex-1 bg-surface-card"
+            className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-surface-card"
             data-testid="git-file-changes"
           >
             {error ? (
@@ -433,7 +436,7 @@ export function GitWorkbench({
                 {error}
               </div>
             ) : null}
-            <div className="min-w-0 flex-1">
+            <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
               <DiffView
                 path={selection?.path ?? null}
                 fileDiff={fileDiff}
@@ -442,7 +445,7 @@ export function GitWorkbench({
               />
             </div>
             {comments.length > 0 ? (
-              <aside className="w-52 shrink-0 border-l border-border-1">
+              <aside className="min-h-0 w-52 shrink-0 overflow-hidden border-l border-border-1">
                 <CommentRail
                   comments={comments}
                   openCount={openCommentCount}

@@ -45,3 +45,12 @@
 - A mutually-exclusive choice is one `question_request` question with an `options` array, never one
   free-response question per option. Narrowly collapse numbered `Decision 1`/`Decision 2` batches
   from providers so the renderer can present a single selector plus its free-form fallback.
+- Context snapshots describe only the coordinator branch. Preserve subagent text and tool activity,
+  but never publish their assistant usage as `context_usage`; normalize top-level Claude
+  `system/compact_boundary` records into persisted `context_compaction` events.
+- Worker delegation is eligible only for manual Claude/Codex turns. Snapshot its project settings at
+  turn preparation, omit `code_write` in plan mode, and keep scheduled, meta-agent, and Cursor turns
+  unchanged. Claude receives a temporary hook overlay; Codex receives advisory MCP guidance only.
+- The supervisor owns an accepted `workerDelegationTrace`: activate it only after the turn row exists,
+  abort it with the provider, and revoke it on every terminal or startup-failure path. Every fallback
+  must remain visible and re-enable the coordinator's normal read/write path.

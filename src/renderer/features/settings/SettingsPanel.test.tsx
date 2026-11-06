@@ -25,6 +25,7 @@ vi.mock('../onboarding/OnboardingLoginTerminal', () => ({
 }));
 
 import { SettingsPanel } from './SettingsPanel';
+import { subscribeToProjectActionUpdates } from '../terminal/projectActionUpdates';
 import type { HarnessInfo } from '@shared/ipc';
 import type {
   EffectiveSettings,
@@ -92,6 +93,17 @@ const EFFECTIVE: EffectiveSettings = {
       { status: 'On QA', color: 'teal' },
     ],
   },
+  delegation: {
+    bulkReader: {
+      enabled: false,
+      provider: 'gemini',
+      minLines: 350,
+    },
+    codeWriter: {
+      enabled: false,
+      provider: 'kimi',
+    },
+  },
 };
 
 const PROVENANCE: SettingsProvenance = {
@@ -145,6 +157,7 @@ function installApi(
         ]);
       case 'settings:getProject':
       case 'settings:setProject':
+      case 'settings:setProjectLayer':
         return Promise.resolve({
           settings: projectEffective,
           provenance: PROVENANCE,
@@ -167,6 +180,24 @@ function installApi(
         });
       case 'knowledge:qmdStatus':
         return Promise.resolve({ installed: false });
+      case 'delegation:providers':
+        return Promise.resolve([
+          {
+            provider: 'gemini',
+            installed: true,
+            compatible: true,
+            authenticated: false,
+            version: '0.22.0',
+            message: 'Authentication is checked on the first worker call.',
+          },
+          {
+            provider: 'kimi',
+            installed: false,
+            compatible: false,
+            authenticated: false,
+            message: 'Install the official Kimi CLI.',
+          },
+        ]);
       case 'git:sshKeys':
         return Promise.resolve([
           {
@@ -675,6 +706,66 @@ describe('SettingsPanel rendering', () => {
 });
 
 describe('SettingsPanel writes', () => {
+  it('opens directly on the requested project Actions settings', async () => {
+    installApi();
+    render(<SettingsPanel initialProjectId="project-1" />);
+
+    expect(
+      await screen.findByTestId('repo-settings-content'),
+    ).toHaveTextContent('Harness');
+    expect(screen.getByRole('button', { name: 'Projects' })).toHaveClass(
+      'border-fg-1',
+    );
+    expect(screen.getByTestId('repo-project-project-1')).toHaveClass('bg-bg-4');
+    expect(screen.getByTestId('repo-settings-tab-scripts')).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+  });
+
+  it('keeps worker roles off by default, probes CLIs only on request, and stores delegation locally', async () => {
+    const { api } = installApi();
+    render(<SettingsPanel initialProjectId="project-1" />);
+
+    fireEvent.click(await screen.findByTestId('repo-settings-tab-delegation'));
+    expect(
+      screen.getByRole('switch', { name: 'Enable bulk reader' }),
+    ).not.toBeChecked();
+    expect(
+      screen.getByRole('switch', { name: 'Enable code writer' }),
+    ).not.toBeChecked();
+    expect(screen.getByLabelText('Bulk reader provider')).toHaveValue('gemini');
+    expect(screen.getByLabelText('Code writer provider')).toHaveValue('kimi');
+    expect(screen.getAllByText(/Not checked/)).toHaveLength(2);
+    expect(api.invoke).not.toHaveBeenCalledWith(
+      'delegation:providers',
+      undefined,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Recheck CLIs' }));
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith(
+        'delegation:providers',
+        undefined,
+      ),
+    );
+    expect(
+      await screen.findByText(
+        'CLI available; authentication is checked on the first worker call.',
+      ),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Enable bulk reader' }));
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('settings:setProjectLayer', {
+        projectId: 'project-1',
+        keyPath: 'delegation.bulkReader.enabled',
+        value: true,
+        layer: 'project-local',
+      }),
+    );
+  });
+
   it('shows the active ACLI Jira Cloud account without exposing credentials', async () => {
     installApi();
     render(<SettingsPanel />);
@@ -845,6 +936,13 @@ describe('SettingsPanel writes', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Projects' }));
     expect(await screen.findByText('/src/harness')).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Actions' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(
+      screen.getByRole('heading', { name: 'Custom actions' }),
+    ).toBeTruthy();
 
     const setup = await screen.findByTestId('repo-setup-script');
     fireEvent.change(setup, { target: { value: 'npm install' } });
@@ -869,9 +967,95 @@ describe('SettingsPanel writes', () => {
       expect(api.invoke).toHaveBeenCalledWith('settings:setProject', {
         projectId: 'project-1',
         keyPath: 'scripts.run',
-        value: [{ name: 'script-1', command: '' }],
+        value: [{ name: 'action-1', command: '' }],
       });
     });
+  });
+
+  it('publishes project action updates after scripts are saved', async () => {
+    const listener = vi.fn();
+    const unsubscribe = subscribeToProjectActionUpdates(listener);
+
+    try {
+      installApi();
+      render(<SettingsPanel initialProjectId="project-1" />);
+
+      fireEvent.click(await screen.findByTestId('repo-run-add'));
+
+      await waitFor(() => expect(listener).toHaveBeenCalledWith('project-1'));
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('persists multiline custom actions without a tinted row background', async () => {
+    const projectEffective = structuredClone(EFFECTIVE);
+    projectEffective.scripts.run = [
+      { name: 'verify', label: 'Verify', command: 'npm run lint' },
+    ];
+    const { api } = installApi([], projectEffective);
+    render(<SettingsPanel initialProjectId="project-1" />);
+
+    const command = await screen.findByTestId('repo-run-command-0');
+    expect(command.tagName).toBe('TEXTAREA');
+    expect(screen.getByTestId('repo-run-row-0')).not.toHaveClass(
+      'bg-surface-well',
+    );
+
+    fireEvent.change(command, {
+      target: { value: 'npm run lint\nnpm run test\nnpm run build' },
+    });
+    fireEvent.blur(command);
+
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('settings:setProject', {
+        projectId: 'project-1',
+        keyPath: 'scripts.run',
+        value: [
+          {
+            name: 'verify',
+            label: 'Verify',
+            command: 'npm run lint\nnpm run test\nnpm run build',
+          },
+        ],
+      }),
+    );
+  });
+
+  it('persists custom action order after drag and drop', async () => {
+    const projectEffective = structuredClone(EFFECTIVE);
+    projectEffective.scripts.run = [
+      { name: 'api', label: 'Start API', command: 'npm run api' },
+      { name: 'web', label: 'Start Web', command: 'npm run web' },
+      { name: 'test', label: 'Run tests', command: 'npm test' },
+    ];
+    const { api } = installApi([], projectEffective);
+    render(<SettingsPanel initialProjectId="project-1" />);
+
+    const dataTransfer = {
+      dropEffect: 'move',
+      effectAllowed: 'move',
+      setData: vi.fn(),
+      getData: vi.fn(),
+    };
+    const dragHandle = await screen.findByTestId('repo-run-drag-0');
+    const dropTarget = screen.getByTestId('repo-run-row-2');
+
+    fireEvent.dragStart(dragHandle, { dataTransfer });
+    fireEvent.dragOver(dropTarget, { dataTransfer });
+    fireEvent.drop(dropTarget, { dataTransfer });
+
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('settings:setProject', {
+        projectId: 'project-1',
+        keyPath: 'scripts.run',
+        value: [
+          { name: 'web', label: 'Start Web', command: 'npm run web' },
+          { name: 'test', label: 'Run tests', command: 'npm test' },
+          { name: 'api', label: 'Start API', command: 'npm run api' },
+        ],
+      }),
+    );
   });
 
   it('writes the delete-worktree-on-archive toggle', async () => {

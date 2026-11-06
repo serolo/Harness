@@ -14,6 +14,7 @@ import {
 
 import { ChatPanel } from './ChatPanel';
 import { useChatStore } from '@renderer/stores/chat';
+import { useComposerStore } from '@renderer/stores/composer';
 import { useWorkspaceCreationStore } from '@renderer/stores/workspaceCreation';
 import { useWorkspaceArchiveStore } from '@renderer/stores/workspaceArchive';
 import { useWorkspacesStore } from '@renderer/stores/workspaces';
@@ -263,6 +264,10 @@ beforeEach(() => {
   useWorkspaceCreationStore.setState({ current: null });
   useWorkspaceArchiveStore.setState({ current: null });
   useHarnessStore.setState({ infoById: {}, loaded: false, loading: false });
+  useComposerStore.setState({
+    pendingPromptByWorkspace: {},
+    pendingPromptByContext: {},
+  });
   useWorkspacesStore.setState({
     projects: [],
     workspaces: [],
@@ -965,7 +970,9 @@ describe('ChatPanel reconstruction', () => {
 
     fireEvent.mouseEnter(screen.getByTestId('composer-context'));
     const contextPopover = screen.getByTestId('composer-context-popover');
-    expect(contextPopover).toHaveTextContent('30/200.0k');
+    expect(contextPopover).toHaveTextContent('Context30Capacity unknown');
+    expect(contextPopover).not.toHaveTextContent('/200.0k');
+    expect(contextPopover).not.toHaveTextContent('Free space');
     fireEvent.mouseEnter(contextPopover);
     fireEvent.mouseLeave(contextPopover);
     expect(
@@ -1170,12 +1177,10 @@ describe('ChatPanel reconstruction', () => {
     render(<ChatPanel workspaceId="ws1" />);
 
     fireEvent.click(await screen.findByTestId('composer-context'));
-    expect(screen.getByTestId('composer-context-popover')).toHaveTextContent(
-      '170/200.0k',
-    );
-    expect(
-      screen.getByTestId('composer-context-popover'),
-    ).not.toHaveTextContent('280/200.0k');
+    const popover = screen.getByTestId('composer-context-popover');
+    expect(popover).toHaveTextContent('Context170Capacity unknown');
+    expect(popover).not.toHaveTextContent('/200.0k');
+    expect(popover).not.toHaveTextContent('280');
   });
 
   it('uses the latest per-call context snapshot instead of cumulative Claude turn usage', async () => {
@@ -1214,12 +1219,298 @@ describe('ChatPanel reconstruction', () => {
     render(<ChatPanel workspaceId="ws1" />);
 
     fireEvent.click(await screen.findByTestId('composer-context'));
-    expect(screen.getByTestId('composer-context-popover')).toHaveTextContent(
-      '107.5k/200.0k',
-    );
+    const popover = screen.getByTestId('composer-context-popover');
+    expect(popover).toHaveTextContent('Context107.5kCapacity unknown');
+    expect(popover).not.toHaveTextContent('/200.0k');
     expect(screen.getByTestId('turn-divider')).toHaveTextContent(
       '107k in / 500 out',
     );
+  });
+
+  it('accounts Fable context against 1M and renders message and tool totals as counts', async () => {
+    writeModelPreferences({
+      ...DEFAULT_MODEL_PREFERENCES,
+      defaultModel: 'claude-fable-5',
+    });
+    installApi({
+      history: {
+        turns: [
+          {
+            id: 't-fable-context',
+            workspaceId: 'ws1',
+            idx: 0,
+            status: 'completed',
+            sessionId: 'sess-fable-context',
+            mode: 'default',
+            model: 'claude-fable-5',
+            startedAt: 1,
+            endedAt: 2,
+            inputTokens: 999_999,
+            outputTokens: 123,
+            contextId: 'ctx-ws1-1',
+            events: [
+              {
+                id: 'fable-user',
+                turnId: 't-fable-context',
+                kind: 'user_message',
+                ts: 1,
+                event: { kind: 'user_message', text: 'Inspect the context' },
+              },
+              {
+                id: 'fable-text',
+                turnId: 't-fable-context',
+                kind: 'text',
+                ts: 2,
+                event: { kind: 'text', delta: 'I will inspect it.' },
+              },
+              {
+                id: 'fable-tool-use',
+                turnId: 't-fable-context',
+                kind: 'tool_use',
+                ts: 3,
+                event: {
+                  kind: 'tool_use',
+                  name: 'Read',
+                  input: { path: 'src/context.ts' },
+                },
+              },
+              {
+                id: 'fable-tool-result',
+                turnId: 't-fable-context',
+                kind: 'tool_result',
+                ts: 4,
+                event: { kind: 'tool_result', output: 'context source' },
+              },
+              {
+                id: 'fable-context-usage',
+                turnId: 't-fable-context',
+                kind: 'context_usage',
+                ts: 5,
+                event: {
+                  kind: 'context_usage',
+                  usage: { inputTokens: 436_600, outputTokens: 0 },
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    render(<ChatPanel workspaceId="ws1" />);
+
+    fireEvent.click(await screen.findByTestId('composer-context'));
+    const popover = screen.getByTestId('composer-context-popover');
+    expect(popover).toHaveTextContent('436.6k/1.0M');
+    expect(
+      within(popover).getByText('Free space').parentElement,
+    ).toHaveTextContent('56.3%');
+    expect(
+      within(popover).getByText('Input tokens').parentElement,
+    ).toHaveTextContent('43.7%');
+    const messages = within(popover).getByText('Messages').parentElement;
+    const tools = within(popover).getByText('Tool events').parentElement;
+    expect(messages).toHaveTextContent('2');
+    expect(messages).not.toHaveTextContent('%');
+    expect(tools).toHaveTextContent('2');
+    expect(tools).not.toHaveTextContent('%');
+  });
+
+  it('uses the model from the turn supplying the latest context snapshot', async () => {
+    writeModelPreferences({
+      ...DEFAULT_MODEL_PREFERENCES,
+      defaultModel: 'claude-haiku-4-5',
+    });
+    installApi({
+      history: {
+        turns: [
+          {
+            id: 't-codex-context',
+            workspaceId: 'ws1',
+            idx: 0,
+            status: 'completed',
+            sessionId: 'sess-codex-context',
+            mode: 'default',
+            model: 'gpt-6.1-sol',
+            startedAt: 1,
+            endedAt: 2,
+            inputTokens: 100_000,
+            outputTokens: 0,
+            contextId: 'ctx-ws1-1',
+            events: [
+              {
+                id: 'codex-context-usage',
+                turnId: 't-codex-context',
+                kind: 'context_usage',
+                ts: 1,
+                event: {
+                  kind: 'context_usage',
+                  usage: { inputTokens: 100_000, outputTokens: 0 },
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    render(<ChatPanel workspaceId="ws1" />);
+
+    expect(await screen.findByTestId('composer-model')).toHaveTextContent(
+      'Haiku 4.5',
+    );
+    fireEvent.click(screen.getByTestId('composer-context'));
+    expect(screen.getByTestId('composer-context-popover')).toHaveTextContent(
+      '100.0k/500.0k',
+    );
+  });
+
+  it('keeps usage above a known capacity visible while only the bar is capped', async () => {
+    installApi({
+      history: {
+        turns: [
+          {
+            id: 't-over-capacity',
+            workspaceId: 'ws1',
+            idx: 0,
+            status: 'completed',
+            sessionId: 'sess-over-capacity',
+            mode: 'default',
+            model: 'claude-fable-5',
+            startedAt: 1,
+            endedAt: 2,
+            inputTokens: 1_100_000,
+            outputTokens: 0,
+            contextId: 'ctx-ws1-1',
+            events: [
+              {
+                id: 'over-capacity-usage',
+                turnId: 't-over-capacity',
+                kind: 'context_usage',
+                ts: 1,
+                event: {
+                  kind: 'context_usage',
+                  usage: { inputTokens: 1_100_000, outputTokens: 0 },
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    render(<ChatPanel workspaceId="ws1" />);
+
+    fireEvent.click(await screen.findByTestId('composer-context'));
+    const popover = screen.getByTestId('composer-context-popover');
+    expect(popover).toHaveTextContent('1.1M/1.0M');
+    expect(
+      within(popover).getByText('Input tokens').parentElement,
+    ).toHaveTextContent('110.0%');
+  });
+
+  it('shows usage without a fabricated capacity for an unknown model', async () => {
+    installApi({
+      history: {
+        turns: [
+          {
+            id: 't-custom-context',
+            workspaceId: 'ws1',
+            idx: 0,
+            status: 'completed',
+            sessionId: 'sess-custom-context',
+            mode: 'default',
+            model: 'vendor/custom-model',
+            startedAt: 1,
+            endedAt: 2,
+            inputTokens: 88_000,
+            outputTokens: 0,
+            contextId: 'ctx-ws1-1',
+            events: [
+              {
+                id: 'custom-context-usage',
+                turnId: 't-custom-context',
+                kind: 'context_usage',
+                ts: 1,
+                event: {
+                  kind: 'context_usage',
+                  usage: { inputTokens: 88_000, outputTokens: 0 },
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    render(<ChatPanel workspaceId="ws1" />);
+
+    fireEvent.click(await screen.findByTestId('composer-context'));
+    const popover = screen.getByTestId('composer-context-popover');
+    expect(popover).toHaveTextContent('88.0k');
+    expect(popover).toHaveTextContent('Capacity unknown');
+    expect(popover).not.toHaveTextContent('/200.0k');
+  });
+
+  it('reconstructs compaction as a transcript marker and context-popover summary', async () => {
+    installApi({
+      history: {
+        turns: [
+          {
+            id: 't-reconstructed-compaction',
+            workspaceId: 'ws1',
+            idx: 0,
+            status: 'completed',
+            sessionId: 'sess-reconstructed-compaction',
+            mode: 'default',
+            model: 'claude-fable-5',
+            startedAt: 1,
+            endedAt: 2,
+            inputTokens: 23_170,
+            outputTokens: 0,
+            contextId: 'ctx-ws1-1',
+            events: [
+              {
+                id: 'reconstructed-compaction',
+                turnId: 't-reconstructed-compaction',
+                kind: 'context_compaction',
+                ts: 1,
+                event: {
+                  kind: 'context_compaction',
+                  trigger: 'auto',
+                  preTokens: 167_166,
+                  postTokens: 23_170,
+                  cumulativeDroppedTokens: 143_996,
+                  durationMs: 88_049,
+                },
+              },
+              {
+                id: 'reconstructed-compaction-usage',
+                turnId: 't-reconstructed-compaction',
+                kind: 'context_usage',
+                ts: 2,
+                event: {
+                  kind: 'context_usage',
+                  usage: { inputTokens: 23_170, outputTokens: 0 },
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    render(<ChatPanel workspaceId="ws1" />);
+
+    expect(
+      await screen.findByTestId('context-compaction-event'),
+    ).toHaveTextContent('Context compacted automatically · 167.2k → 23.2k');
+    fireEvent.click(screen.getByTestId('composer-context'));
+    const popover = screen.getByTestId('composer-context-popover');
+    expect(
+      within(popover).getByText('Compactions').parentElement,
+    ).toHaveTextContent('1');
+    expect(popover).toHaveTextContent('167.2k → 23.2k');
   });
 
   it('restores a completed plan from history and approves it into a default turn', async () => {
@@ -1818,7 +2109,7 @@ describe('ChatPanel reconstruction', () => {
     expect(api.invoke).toHaveBeenCalledWith('plan:read', { path: planPath });
   });
 
-  it('shows a tool-written plan and hands it to a fresh session', async () => {
+  it('copies a tool-written plan into a fresh session without starting it', async () => {
     const planPath = '/Users/test/.claude/plans/tool-written.md';
     const plan = '# Tool-written plan\n\n1. Fix plan rendering.';
     const stream = vi.fn(
@@ -1883,14 +2174,35 @@ describe('ChatPanel reconstruction', () => {
     expect(await screen.findByTestId('plan-preview')).toHaveTextContent(
       'Tool-written plan',
     );
-    fireEvent.click(screen.getByTestId('plan-handoff'));
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Copy to new session' }),
+    );
 
+    await waitFor(() =>
+      expect(
+        (screen.getByTestId('composer-input') as HTMLTextAreaElement).value,
+      ).toContain(plan),
+    );
+    expect(stream).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole('tab', { name: /Plan implementation/i }),
+    ).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.click(screen.getByTestId('composer-model'));
+    fireEvent.click(
+      await screen.findByTestId('composer-model-option-claude-fable-5'),
+    );
+    expect(stream).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('composer-send'));
     await waitFor(() =>
       expect(stream).toHaveBeenCalledWith(
         'turn:start',
         expect.objectContaining({
           workspaceId: 'ws1',
           prompt: expect.stringContaining(plan),
+          harness: 'claude_code',
+          model: 'claude-fable-5',
           mode: 'default',
           sessionId: null,
         }),
@@ -1898,9 +2210,6 @@ describe('ChatPanel reconstruction', () => {
         expect.anything(),
       ),
     );
-    expect(
-      screen.getByRole('tab', { name: /Plan implementation/i }),
-    ).toHaveAttribute('aria-selected', 'true');
   });
 
   it('turns lettered prose choices into clickable answers', async () => {
@@ -3311,6 +3620,64 @@ describe('ChatPanel streaming', () => {
     expect(
       screen.getByTestId('composer-context-popover'),
     ).not.toHaveTextContent('0/1.0M');
+  });
+
+  it('renders live compaction identically and updates the context popover', async () => {
+    writeModelPreferences({
+      ...DEFAULT_MODEL_PREFERENCES,
+      defaultModel: 'claude-fable-5',
+    });
+    const stream = vi.fn(
+      (
+        _channel: string,
+        _arg: unknown,
+        onChunk: (c: TurnStreamChunk) => void,
+      ) => {
+        onChunk({
+          kind: 'started',
+          turnId: 't-live-compaction',
+          sessionId: 'sess-live-compaction',
+          mode: 'default',
+        });
+        onChunk({
+          kind: 'event',
+          event: {
+            kind: 'context_compaction',
+            trigger: 'auto',
+            preTokens: 167_166,
+            postTokens: 23_170,
+            cumulativeDroppedTokens: 143_996,
+            durationMs: 88_049,
+          },
+        });
+        onChunk({
+          kind: 'event',
+          event: {
+            kind: 'context_usage',
+            usage: { inputTokens: 23_170, outputTokens: 0 },
+          },
+        });
+        onChunk({ kind: 'event', event: { kind: 'turn_end' } });
+        return Promise.resolve();
+      },
+    );
+    installApi({ stream });
+    render(<ChatPanel workspaceId="ws1" />);
+
+    fireEvent.change(await screen.findByTestId('composer-input'), {
+      target: { value: 'Continue after compaction' },
+    });
+    fireEvent.click(screen.getByTestId('composer-send'));
+
+    expect(
+      await screen.findByTestId('context-compaction-event'),
+    ).toHaveTextContent('Context compacted automatically · 167.2k → 23.2k');
+    fireEvent.click(screen.getByTestId('composer-context'));
+    const popover = screen.getByTestId('composer-context-popover');
+    expect(
+      within(popover).getByText('Compactions').parentElement,
+    ).toHaveTextContent('1');
+    expect(popover).toHaveTextContent('167.2k → 23.2k');
   });
 
   it('streams a turn: started + text + turn_end render, then completes', async () => {

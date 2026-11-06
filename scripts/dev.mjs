@@ -16,12 +16,7 @@ const electronPackageDir = dirname(
 const sourceApp = join(electronPackageDir, 'dist', 'Electron.app');
 const runtimeDir = join(projectDir, '.electron-dev');
 const runtimeApp = join(runtimeDir, 'Harness.app');
-const runtimeExecutable = join(
-  runtimeApp,
-  'Contents',
-  'MacOS',
-  'Electron',
-);
+const runtimeExecutable = join(runtimeApp, 'Contents', 'MacOS', 'Electron');
 const sourceVersion = JSON.parse(
   readFileSync(join(electronPackageDir, 'package.json'), 'utf8'),
 ).version;

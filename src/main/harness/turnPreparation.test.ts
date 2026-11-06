@@ -54,6 +54,10 @@ function settings(overrides: Partial<EffectiveSettings['knowledge']> = {}) {
       search: { max_context_tokens: 4_000 },
       ...overrides,
     },
+    delegation: {
+      bulkReader: { enabled: false, provider: 'gemini', minLines: 350 },
+      codeWriter: { enabled: false, provider: 'kimi' },
+    },
   } as unknown as EffectiveSettings;
 }
 
@@ -108,6 +112,9 @@ describe('TurnPreparationService', () => {
     jiraIssueForTurn?: ConstructorParameters<
       typeof TurnPreparationService
     >[0]['jiraIssueForTurn'],
+    delegation?: ConstructorParameters<
+      typeof TurnPreparationService
+    >[0]['delegation'],
   ) {
     return new TurnPreparationService({
       getProject: async () => project,
@@ -119,6 +126,7 @@ describe('TurnPreparationService', () => {
       },
       warn,
       jiraIssueForTurn,
+      delegation,
     });
   }
 
@@ -292,6 +300,102 @@ describe('TurnPreparationService', () => {
       'harness-questions',
     ]);
     expect(opts.prompt).not.toContain('search_project_knowledge');
+  });
+
+  it.each([
+    ['codex', 'advisory in v1'],
+    ['claude_code', 'temporary turn-scoped hook'],
+  ] as const)(
+    'adds the run-scoped worker MCP only to an eligible manual %s turn',
+    async (harness, expectedGuidance) => {
+      const enabled = settings();
+      enabled.delegation.bulkReader.enabled = true;
+      enabled.delegation.codeWriter.enabled = true;
+      const prepare = vi.fn(async () => ({
+        instruction: 'worker routing instruction',
+        server: {
+          name: 'harness-worker-delegation',
+          command: '/app/electron',
+          args: ['/app/delegation-mcp.js'],
+        },
+        trace: {
+          runId: 'run-1',
+          cleanupDir: join(root, 'worker-run'),
+          stateFile: join(root, 'worker-run', 'state.json'),
+        },
+      }));
+
+      const opts = await service(enabled, undefined, {
+        prepare,
+      } as never).prepareTurn(
+        { ...workspace, harness },
+        raw,
+        'manual',
+        harness,
+      );
+
+      expect(prepare).toHaveBeenCalledWith(
+        expect.objectContaining({
+          harness,
+          mode: 'default',
+          settings: enabled.delegation,
+        }),
+      );
+      expect(opts.mcpConfig.map((server) => server.name)).toContain(
+        'harness-worker-delegation',
+      );
+      expect(opts.prompt).toContain('worker routing instruction');
+      expect(opts.prompt).toContain(expectedGuidance);
+      expect(opts.workerDelegationTrace?.runId).toBe('run-1');
+    },
+  );
+
+  it.each([
+    ['scheduled', 'codex'],
+    ['meta-coordinator', 'codex'],
+    ['meta-child', 'codex'],
+    ['manual', 'cursor'],
+  ] as const)(
+    'does not prepare worker routing for a %s %s turn',
+    async (origin, harness) => {
+      const enabled = settings();
+      enabled.delegation.bulkReader.enabled = true;
+      const prepare = vi.fn();
+
+      const opts = await service(enabled, undefined, {
+        prepare,
+      } as never).prepareTurn({ ...workspace, harness }, raw, origin, harness);
+
+      expect(prepare).not.toHaveBeenCalled();
+      expect(opts.mcpConfig.map((server) => server.name)).not.toContain(
+        'harness-worker-delegation',
+      );
+    },
+  );
+
+  it('keeps the direct path usable and emits visible setup fallbacks when the broker cannot start', async () => {
+    const enabled = settings();
+    enabled.delegation.bulkReader.enabled = true;
+    enabled.delegation.codeWriter.enabled = true;
+    const prepare = vi.fn(async () => {
+      throw new Error('/private/path and token=secret must not leak');
+    });
+
+    const opts = await service(enabled, undefined, {
+      prepare,
+    } as never).prepareTurn(workspace, raw, 'manual', 'codex');
+
+    expect(opts.mcpConfig.map((server) => server.name)).not.toContain(
+      'harness-worker-delegation',
+    );
+    expect(opts.workerDelegationFallbackEvents).toHaveLength(2);
+    expect(
+      opts.workerDelegationFallbackEvents?.every(
+        (event) => event.status === 'fallback',
+      ),
+    ).toBe(true);
+    expect(JSON.stringify(opts)).not.toContain('token=secret');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('/private/path');
   });
 
   it('injects only bounded Jira reference metadata with untrusted-content guidance', async () => {

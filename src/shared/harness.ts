@@ -9,6 +9,10 @@
 
 import type { StreamSink } from './ipc';
 import type { KnowledgeRetrievalTrace } from './knowledge';
+import type {
+  WorkerDelegationEvidence,
+  WorkerDelegationTurnTrace,
+} from './delegation';
 
 export type HarnessId = 'claude_code' | 'codex' | 'cursor';
 export type AgentAuthMethod = 'cli' | 'api_key' | 'none';
@@ -67,6 +71,10 @@ export interface StartTurnOpts {
   metaSkills?: { slug: string; digest: string }[];
   /** Main-process workspace identity used only for process registration. APPEND-ONLY. */
   workspaceId?: string;
+  /** Private main-process worker control handoff. Never persist or expose over IPC. APPEND-ONLY. */
+  workerDelegationTrace?: WorkerDelegationTurnTrace;
+  /** Visible setup fallbacks emitted before provider output. APPEND-ONLY. */
+  workerDelegationFallbackEvents?: WorkerDelegationEvidence[];
 }
 
 export interface TurnHandle {
@@ -143,7 +151,21 @@ export type AgentEvent =
       kind: 'meta_skill_access';
       skills: { slug: string; digest: string }[];
     }
-  | KnowledgeExtractionEvent;
+  | KnowledgeExtractionEvent
+  | {
+      /** Provider-reported context compaction on the coordinator branch. APPEND-ONLY. */
+      kind: 'context_compaction';
+      trigger: string;
+      preTokens: number;
+      postTokens: number;
+      cumulativeDroppedTokens: number;
+      durationMs?: number;
+    }
+  | {
+      /** Sanitized evidence for a bounded Gemini/Kimi worker call. APPEND-ONLY. */
+      kind: 'worker_delegation';
+      evidence: WorkerDelegationEvidence;
+    };
 
 export type KnowledgeTurnStatus =
   | 'not_configured'

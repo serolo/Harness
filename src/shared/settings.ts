@@ -17,6 +17,7 @@ import type {
   McpServerConfig,
   PermissionPolicy,
 } from './harness';
+import type { WorkerProvider } from './delegation';
 
 /** A single named run script (spec §5.7 `[scripts]` `run`). */
 export interface NamedScript {
@@ -169,6 +170,8 @@ export interface EffectiveSettings {
   knowledge: KnowledgeSettings;
   /** `[jira]` — project-key scope for Jira work-item discovery. */
   jira: JiraSettings;
+  /** `[delegation]` — opt-in bounded worker routing. APPEND-ONLY. */
+  delegation: DelegationSettings;
 }
 
 /**
@@ -247,4 +250,24 @@ export function isAppearanceTheme(value: unknown): value is AppearanceTheme {
     typeof value === 'string' &&
     (APPEARANCE_THEMES as readonly string[]).includes(value)
   );
+}
+
+// --- Worker delegation settings (APPEND-ONLY) ------------------------------
+
+export interface BulkReaderDelegationSettings {
+  enabled: boolean;
+  provider: WorkerProvider;
+  model?: string;
+  minLines: number;
+}
+
+export interface CodeWriterDelegationSettings {
+  enabled: boolean;
+  provider: WorkerProvider;
+  model?: string;
+}
+
+export interface DelegationSettings {
+  bulkReader: BulkReaderDelegationSettings;
+  codeWriter: CodeWriterDelegationSettings;
 }

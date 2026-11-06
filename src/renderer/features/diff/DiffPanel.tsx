@@ -2,7 +2,7 @@
 // and lazy All Files browser.
 
 import { useEffect, useState } from 'react';
-import { ArrowDown, ArrowUp, Eye, GitPullRequest } from 'lucide-react';
+import { ArrowUp, Eye, GitPullRequest } from 'lucide-react';
 import type { DiffQuery } from '@shared/review';
 import {
   Button,
@@ -15,6 +15,7 @@ import { useWorkspacePr } from '@renderer/features/github/useWorkspacePr';
 import { CommitFilter } from './CommitFilter';
 import { GitWorkbench } from './GitWorkbench';
 import { StashSplitButton } from './StashSplitButton';
+import { PullSplitButton } from './PullSplitButton';
 import { useDiff } from './useDiff';
 import { useGitWorkbench } from './useGitWorkbench';
 import { WorkspaceFileTree } from './WorkspaceFileTree';
@@ -89,22 +90,21 @@ export function DiffPanel({
   const workingCount =
     (workingState?.unstaged.length ?? 0) + (workingState?.staged.length ?? 0);
   const dirty = workingCount > 0;
-  const pullDisabled =
-    workbench.busy !== null || dirty || workingState?.upstream == null;
-  const pullTitle =
-    workingState?.upstream == null
-      ? 'No upstream branch is configured.'
-      : dirty
-        ? 'Commit, stash, or discard local changes before pulling.'
-        : workingState.behind > 0
-          ? `Current branch is behind its upstream by ${workingState.behind} commit${workingState.behind === 1 ? '' : 's'}`
-          : `Pull from ${workingState.upstream}`;
+  const publishRef = workingState?.publishRef ?? workingState?.upstream ?? null;
+  const publishAhead = workingState?.publishAhead ?? workingState?.ahead ?? 0;
+  const publishBehind =
+    workingState?.publishBehind ?? workingState?.behind ?? 0;
+  const baseRef = workingState?.baseRef ?? null;
+  const baseBehind = workingState?.baseBehind ?? 0;
+  const pushTarget = workingState?.branch
+    ? `origin/${workingState.branch}`
+    : null;
   const pushTitle =
-    workingState?.branch == null
+    pushTarget === null
       ? 'No current branch is available to push.'
-      : workingState.ahead > 0
-        ? `${workingState.ahead} commit${workingState.ahead === 1 ? '' : 's'} ready to push to origin.`
-        : `Push ${workingState.branch} to origin.`;
+      : publishAhead > 0
+        ? `${publishAhead} commit${publishAhead === 1 ? '' : 's'} ready to push to ${pushTarget}.`
+        : `Push the current branch to ${pushTarget}.`;
 
   const openPullRequest = (): void => {
     if (!pullRequest?.url) return;
@@ -141,20 +141,16 @@ export function DiffPanel({
                 </Button>
               </Tooltip>
             ) : null}
-            <Tooltip content={pullTitle} side="bottom">
-              <Button
-                variant="ghost"
-                size="sm"
-                className="text-fg-2"
-                data-testid="git-pull"
-                disabled={pullDisabled}
-                title={pullTitle}
-                onClick={() => void workbench.pull()}
-              >
-                <ArrowDown className="h-4 w-4" aria-hidden="true" />
-                {workbench.busy === 'pull' ? 'Pulling…' : 'Pull'}
-              </Button>
-            </Tooltip>
+            <PullSplitButton
+              busy={workbench.busy}
+              dirty={dirty}
+              publishRef={publishRef}
+              publishBehind={publishBehind}
+              baseRef={baseRef}
+              baseBehind={baseBehind}
+              onPull={workbench.pull}
+              onPullBase={workbench.pullBase}
+            />
             <Tooltip content={pushTitle} side="bottom">
               <Button
                 variant="ghost"
@@ -169,6 +165,15 @@ export function DiffPanel({
               >
                 <ArrowUp className="h-4 w-4" aria-hidden="true" />
                 {workbench.busy === 'push' ? 'Pushing…' : 'Push'}
+                {publishAhead > 0 ? (
+                  <span
+                    aria-hidden="true"
+                    className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border-2 bg-bg-4 px-1 text-[10px] font-semibold tabular-nums text-fg-1"
+                    data-testid="git-push-count"
+                  >
+                    {publishAhead}
+                  </span>
+                ) : null}
               </Button>
             </Tooltip>
             <StashSplitButton
@@ -241,7 +246,7 @@ export function DiffPanel({
       </PanelTabBar>
 
       {view === 'all' ? (
-        <div className="min-h-0 flex-1">
+        <div className="min-h-0 flex-1 overflow-hidden">
           <WorkspaceFileTree
             workspaceId={workspaceId}
             onSelectFile={(path) => {
@@ -254,7 +259,7 @@ export function DiffPanel({
           />
         </div>
       ) : view === 'changes' ? (
-        <div className="min-h-0 flex-1">
+        <div className="min-h-0 flex-1 overflow-hidden">
           <GitWorkbench
             state={workingState}
             selection={workbench.selection}
@@ -281,7 +286,7 @@ export function DiffPanel({
           />
         </div>
       ) : (
-        <div className="min-h-0 flex-1">
+        <div className="min-h-0 flex-1 overflow-hidden">
           <BranchHistory
             commits={menuInfo?.commits ?? []}
             loadingCommits={menuInfo === null}

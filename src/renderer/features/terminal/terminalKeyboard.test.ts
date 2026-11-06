@@ -16,20 +16,20 @@ function key(
 
 describe('terminalKeyboardAction', () => {
   it('delegates keyboard paste to xterm so the value is emitted only once', () => {
-    expect(
-      terminalKeyboardAction(key('v', { metaKey: true }), false),
-    ).toBe('delegate-to-xterm');
-    expect(
-      terminalKeyboardAction(key('v', { ctrlKey: true }), false),
-    ).toBe('delegate-to-xterm');
+    expect(terminalKeyboardAction(key('v', { metaKey: true }), false)).toBe(
+      'delegate-to-xterm',
+    );
+    expect(terminalKeyboardAction(key('v', { ctrlKey: true }), false)).toBe(
+      'delegate-to-xterm',
+    );
   });
 
   it('copies a selection but delegates Ctrl+C without one for SIGINT', () => {
-    expect(
-      terminalKeyboardAction(key('c', { metaKey: true }), true),
-    ).toBe('copy-selection');
-    expect(
-      terminalKeyboardAction(key('c', { ctrlKey: true }), false),
-    ).toBe('delegate-to-xterm');
+    expect(terminalKeyboardAction(key('c', { metaKey: true }), true)).toBe(
+      'copy-selection',
+    );
+    expect(terminalKeyboardAction(key('c', { ctrlKey: true }), false)).toBe(
+      'delegate-to-xterm',
+    );
   });
 });

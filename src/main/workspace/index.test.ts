@@ -147,6 +147,17 @@ function makeSettings(setupScript: string): EffectiveSettings {
       projectKeys: [],
       statusColors: [],
     },
+    delegation: {
+      bulkReader: {
+        enabled: false,
+        provider: 'gemini',
+        minLines: 350,
+      },
+      codeWriter: {
+        enabled: false,
+        provider: 'kimi',
+      },
+    },
   };
 }
 

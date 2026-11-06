@@ -33,9 +33,16 @@ import type {
   WebContents,
 } from 'electron';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { spawn as spawnChild } from 'node:child_process';
-import { readFile, readdir, realpath, rm, stat } from 'node:fs/promises';
+import {
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  stat,
+} from 'node:fs/promises';
 import { Octokit } from '@octokit/rest';
 import type {
   CommandChannel,
@@ -71,6 +78,7 @@ import { allocate as allocateWorkspaceName } from '../workspace/naming';
 import { TodosRepo } from '../db/repos/todos';
 import { ChatContextsRepo } from '../db/repos/chatContexts';
 import { UsageRepo } from '../db/repos/usage';
+import { WorkerInvocationsRepo } from '../db/repos/workerInvocations';
 import { GithubClient, parseOwnerName } from '../integrations/github/client';
 import {
   githubCliAuthStatus,
@@ -123,6 +131,7 @@ import { emitAll } from './events';
 import { installQmd, qmdStatus } from '../knowledge/qmd';
 import { snapshotDigest } from '../db/repos/agentRuns';
 import { sanitizeErrorMessage } from '../security/sanitize-error';
+import { terminalActionsForScripts } from './terminalActions';
 
 /** Control channel the renderer invokes to begin a scoped stream. */
 const STREAM_START_CHANNEL = 'stream:start';
@@ -341,6 +350,16 @@ function announceGitChange(ctx: AppContext, workspaceId: string): void {
     'diff:changed',
     { workspaceId },
   );
+}
+
+/** Convert a local/base branch name into its origin-tracking ref. */
+function originTrackingRef(branch: string): string {
+  return branch.startsWith('origin/') ? branch : `origin/${branch}`;
+}
+
+/** Strip the fixed origin prefix after the ref has been checked against Git's branch list. */
+function branchNameFromOriginRef(ref: string): string {
+  return ref.slice('origin/'.length);
 }
 
 /**
@@ -967,20 +986,25 @@ const WORKSPACE_OPEN_APPS: readonly WorkspaceAppConfig[] = [
   },
 ] as const;
 
-/** Run macOS `open` without a shell and resolve with its exit status. */
-function runMacOpen(args: readonly string[]): Promise<number> {
+/** Run a fixed executable without a shell and resolve with its exit status. */
+function runCommand(command: string, args: readonly string[]): Promise<number> {
   return new Promise((resolve, reject) => {
-    const child = spawnChild('/usr/bin/open', [...args], { stdio: 'ignore' });
+    const child = spawnChild(command, [...args], { stdio: 'ignore' });
     child.once('error', reject);
     child.once('close', (code) => resolve(code ?? 1));
   });
+}
+
+/** Run macOS `open` without a shell and resolve with its exit status. */
+function runMacOpen(args: readonly string[]): Promise<number> {
+  return runCommand('/usr/bin/open', args);
 }
 
 function readProcessOutput(
   command: string,
   args: readonly string[],
 ): Promise<string | null> {
-  return new Promise((resolvePath) => {
+  return new Promise((resolveOutput) => {
     const child = spawnChild(command, [...args], {
       stdio: ['ignore', 'pipe', 'ignore'],
     });
@@ -989,12 +1013,41 @@ function readProcessOutput(
     child.stdout?.on('data', (chunk: string) => {
       output += chunk;
     });
-    child.once('error', () => resolvePath(null));
+    child.once('error', () => resolveOutput(null));
     child.once('close', (code) => {
-      const appPath = output.trim();
-      resolvePath(code === 0 && appPath ? appPath : null);
+      const trimmed = output.trim();
+      resolveOutput(code === 0 && trimmed ? trimmed : null);
     });
   });
+}
+
+async function convertIcnsToDataUrl(
+  iconPath: string,
+): Promise<string | undefined> {
+  const temporaryDirectory = await mkdtemp(join(tmpdir(), 'harness-app-icon-'));
+  const pngPath = join(temporaryDirectory, 'icon.png');
+  try {
+    const exitCode = await runCommand('/usr/bin/sips', [
+      '-s',
+      'format',
+      'png',
+      '-z',
+      '64',
+      '64',
+      iconPath,
+      '--out',
+      pngPath,
+    ]);
+    if (exitCode !== 0) return undefined;
+    const png = await readFile(pngPath);
+    return `data:image/png;base64,${png.toString('base64')}`;
+  } finally {
+    try {
+      await rm(temporaryDirectory, { recursive: true, force: true });
+    } catch {
+      // Temp cleanup failure should not discard an otherwise usable app icon.
+    }
+  }
 }
 
 async function nativeApplicationIcon(
@@ -1010,13 +1063,14 @@ async function nativeApplicationIcon(
         join(bundlePath, 'Contents', 'Info.plist'),
       ]);
       if (!iconName) continue;
-      const iconFile = iconName.endsWith('.icns')
-        ? iconName
-        : `${iconName}.icns`;
-      const icon = nativeImage.createFromPath(
+      const resourceName = basename(iconName);
+      const iconFile = resourceName.endsWith('.icns')
+        ? resourceName
+        : `${resourceName}.icns`;
+      const icon = await convertIcnsToDataUrl(
         join(bundlePath, 'Contents', 'Resources', iconFile),
       );
-      if (!icon.isEmpty()) return icon.toDataURL();
+      if (icon) return icon;
     } catch {
       // A missing/unreadable icon should not hide an otherwise installed app.
     }
@@ -2290,6 +2344,38 @@ export function registerIpc(ctx: AppContext): void {
     return new UsageRepo(ctx.db).monthly(req.month, req.startAt, req.endAt);
   });
 
+  handle('delegation:providers', async () =>
+    ctx.workerDelegation.providerStatuses(),
+  );
+
+  handle('delegation:monthly', async (req) => {
+    if (
+      typeof req.projectId !== 'string' ||
+      req.projectId === '' ||
+      typeof req.month !== 'string' ||
+      !/^\d{4}-\d{2}$/.test(req.month) ||
+      typeof req.startAt !== 'number' ||
+      !Number.isFinite(req.startAt) ||
+      typeof req.endAt !== 'number' ||
+      !Number.isFinite(req.endAt) ||
+      req.startAt >= req.endAt ||
+      req.endAt - req.startAt > 32 * 24 * 60 * 60 * 1000
+    ) {
+      throw new AppError('invalid_input', 'invalid delegation month range');
+    }
+    if ((await new ProjectsRepo(ctx.db).getById(req.projectId)) === null) {
+      throw new AppError('not_found', 'project not found', {
+        projectId: req.projectId,
+      });
+    }
+    return new WorkerInvocationsRepo(ctx.db).monthly(
+      req.projectId,
+      req.month,
+      req.startAt,
+      req.endAt,
+    );
+  });
+
   handle('pricing:getCatalog', async () => ctx.pricing.ready());
 
   // workspace:readFile — read-only preview for chat file tabs. Paths are relative to
@@ -2543,8 +2629,30 @@ export function registerIpc(ctx: AppContext): void {
         icon: s.icon,
         running: live !== undefined,
         runId: live?.runId,
+        // This is user-authored project configuration, not an executable supplied by
+        // main. The renderer can place it into an already-open interactive PTY through
+        // the existing pty:write boundary; no shell interpolation happens here.
+        command: s.command,
       };
     });
+  });
+
+  // terminal:listActions — user-authored commands that can be launched in a named
+  // interactive workspace terminal. This is read-only; execution still goes through
+  // the existing pty:write boundary after the terminal reports that it has started.
+  handle('terminal:listActions', async (req) => {
+    if (typeof req.workspaceId !== 'string' || req.workspaceId === '') {
+      throw new AppError('invalid_input', 'workspaceId is required');
+    }
+    const workspace = await ctx.workspaces.get(req.workspaceId);
+    if (workspace === null) {
+      throw new AppError('not_found', 'workspace not found', {
+        workspaceId: req.workspaceId,
+      });
+    }
+
+    const settings = await settingsForProject(ctx, workspace.projectId);
+    return terminalActionsForScripts(settings.scripts);
   });
 
   // ide:open — launch an external IDE at the worktree. Enum-validate `ide`; spawn with an
@@ -2678,6 +2786,59 @@ export function registerIpc(ctx: AppContext): void {
     );
   });
 
+  // git:pullBranch — the primary Pull action always targets the same-named branch
+  // on origin, independent of the review base/configured upstream.
+  handle('git:pullBranch', async (req) => {
+    const worktreePath = await resolveWorkspaceCheckout(ctx, req.workspaceId);
+    const status = await ctx.git.status(worktreePath);
+    if (!status.clean) {
+      throw new AppError(
+        'conflict',
+        'commit or discard uncommitted changes before pulling',
+      );
+    }
+    if (status.branch === null) {
+      throw new AppError('conflict', 'cannot pull a detached HEAD');
+    }
+    await ctx.git.pullRemoteBranchFastForward(
+      worktreePath,
+      'origin',
+      status.branch,
+    );
+    announceGitChange(ctx, req.workspaceId);
+  });
+
+  // git:pullBase — the secondary Pull option resolves the persisted base in main,
+  // proves its origin-tracking ref is in Git's branch allowlist, and stays ff-only.
+  handle('git:pullBase', async (req) => {
+    assertWorkspaceId(req.workspaceId);
+    const workspace = await ctx.workspaces.get(req.workspaceId);
+    if (workspace === null || workspace.worktreePath === null) {
+      throw new AppError('not_found', 'workspace checkout is unavailable');
+    }
+    const status = await ctx.git.status(workspace.worktreePath);
+    if (!status.clean) {
+      throw new AppError(
+        'conflict',
+        'commit or discard uncommitted changes before pulling',
+      );
+    }
+    if (status.branch === null) {
+      throw new AppError('conflict', 'cannot pull a detached HEAD');
+    }
+    const baseRef = originTrackingRef(workspace.baseBranch);
+    const branches = await ctx.git.listBranches(workspace.worktreePath);
+    if (!branches.includes(baseRef)) {
+      throw new AppError('conflict', 'origin base branch is unavailable');
+    }
+    await ctx.git.pullRemoteBranchFastForward(
+      workspace.worktreePath,
+      'origin',
+      branchNameFromOriginRef(baseRef),
+    );
+    announceGitChange(ctx, req.workspaceId);
+  });
+
   // git:getUpstream — resolve the workspace path in main and return only the safe ref
   // name. The renderer never supplies or receives a filesystem path.
   handle('git:getUpstream', async (req) => {
@@ -2719,12 +2880,39 @@ export function registerIpc(ctx: AppContext): void {
   // Git workbench — current HEAD/index/worktree state. The checkout path is resolved
   // from persistence and never accepted from or returned to the renderer.
   handle('git:workingChanges', async (req) => {
-    const worktreePath = await resolveWorkspaceCheckout(ctx, req.workspaceId);
-    const [status, changes, upstream] = await Promise.all([
+    assertWorkspaceId(req.workspaceId);
+    const workspace = await ctx.workspaces.get(req.workspaceId);
+    if (workspace === null || workspace.worktreePath === null) {
+      throw new AppError('not_found', 'workspace checkout is unavailable');
+    }
+    const worktreePath = workspace.worktreePath;
+    const [status, changes, upstream, branches] = await Promise.all([
       ctx.git.status(worktreePath),
       ctx.git.workingChanges(worktreePath),
       ctx.git.upstreamBranch(worktreePath),
+      ctx.git.listBranches(worktreePath),
     ]);
+    const publishCandidate =
+      status.branch === null ? null : originTrackingRef(status.branch);
+    const publishRef =
+      publishCandidate !== null && branches.includes(publishCandidate)
+        ? publishCandidate
+        : null;
+    const baseCandidate = originTrackingRef(workspace.baseBranch);
+    const baseRef = branches.includes(baseCandidate) ? baseCandidate : null;
+    const localBaseRef = branches.includes(workspace.baseBranch)
+      ? workspace.baseBranch
+      : null;
+    const publishComparisonRef = publishRef ?? baseRef ?? localBaseRef;
+    const publishCounts = publishComparisonRef
+      ? await ctx.git.aheadBehind(worktreePath, publishComparisonRef)
+      : { ahead: 0, behind: 0 };
+    const baseCounts =
+      baseRef === null
+        ? { ahead: 0, behind: 0 }
+        : baseRef === publishComparisonRef
+          ? publishCounts
+          : await ctx.git.aheadBehind(worktreePath, baseRef);
     return {
       branch: status.branch,
       upstream,
@@ -2732,6 +2920,11 @@ export function registerIpc(ctx: AppContext): void {
       behind: status.behind,
       unstaged: changes.unstaged,
       staged: changes.staged,
+      publishRef,
+      publishAhead: publishCounts.ahead,
+      publishBehind: publishRef === null ? 0 : publishCounts.behind,
+      baseRef,
+      baseBehind: baseCounts.behind,
     };
   });
 
@@ -2792,9 +2985,10 @@ export function registerIpc(ctx: AppContext): void {
     if (status.branch === null) {
       throw new AppError('conflict', 'cannot push a detached HEAD');
     }
-    const hasUpstream = await ctx.git.hasUpstream(worktreePath);
+    const upstream = await ctx.git.upstreamBranch(worktreePath);
+    const publishRef = originTrackingRef(status.branch);
     await ctx.git.push(worktreePath, 'origin', status.branch, {
-      setUpstream: !hasUpstream,
+      setUpstream: upstream !== publishRef,
     });
     announceGitChange(ctx, req.workspaceId);
   });
@@ -3646,16 +3840,33 @@ export function registerIpc(ctx: AppContext): void {
     };
   });
 
-  handle('settings:setProject', async (req) => {
-    if (typeof req.keyPath !== 'string' || req.keyPath === '') {
+  const setProjectSetting = async (
+    projectId: unknown,
+    keyPath: unknown,
+    value: unknown,
+    layer: 'project-shared' | 'project-local',
+  ) => {
+    if (typeof keyPath !== 'string' || keyPath === '') {
       throw new AppError('invalid_input', 'keyPath is required');
     }
-    const { project, service } = await projectSettings(req.projectId);
+    const { project, service, stored } = await projectSettings(projectId);
+    if (layer === 'project-local') {
+      service.set('project-local', keyPath, value);
+      const result = service.loadResult({
+        projectDir: project.repoPath,
+        projectSettings: stored.value,
+      });
+      return {
+        settings: result.settings,
+        provenance: result.provenance,
+        issues: result.issues,
+      };
+    }
     const projectSettingsValue = await saveStoredProjectSetting(
       ctx.db,
       project,
-      req.keyPath,
-      req.value,
+      keyPath,
+      value,
     );
     const result = service.loadResult({
       projectDir: project.repoPath,
@@ -3666,6 +3877,17 @@ export function registerIpc(ctx: AppContext): void {
       provenance: result.provenance,
       issues: result.issues,
     };
+  };
+
+  handle('settings:setProject', async (req) =>
+    setProjectSetting(req.projectId, req.keyPath, req.value, 'project-shared'),
+  );
+
+  handle('settings:setProjectLayer', async (req) => {
+    if (req.layer !== 'project-shared' && req.layer !== 'project-local') {
+      throw new AppError('invalid_input', 'unknown project settings layer');
+    }
+    return setProjectSetting(req.projectId, req.keyPath, req.value, req.layer);
   });
 
   // Sound names are narrowed to the shared allowlist before the privileged main

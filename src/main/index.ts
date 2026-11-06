@@ -68,6 +68,9 @@ import { IntegrationService } from './integrations';
 import { githubCliAuthStatus } from './integrations/github/ghCli';
 import { LinearService } from './integrations/linear';
 import { JiraCliService } from './integrations/jira';
+import { WorkerInvocationsRepo } from './db/repos/workerInvocations';
+import { WorkerService } from './delegation/worker-service';
+import { WorkerDelegationBroker } from './delegation/broker';
 import { OnboardingService } from './onboarding';
 import { qmdStatus } from './knowledge/qmd';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -401,12 +404,17 @@ async function createAppContext(): Promise<AppContext> {
   const todos = new TodosRepo(db);
   const knowledge = new WikiService(db);
   const jira = new JiraCliService({ workspaces: workspacesRepo });
+  const workerDelegation = new WorkerDelegationBroker(
+    new WorkerService(),
+    new WorkerInvocationsRepo(db),
+  );
   const turnPreparation = new TurnPreparationService({
     getProject: (projectId) => projectsRepo.getById(projectId),
     settingsForProject: settingsForStoredProject,
     knowledge,
     warn: (message) => logger.warn(message),
     jiraIssueForTurn: (workspace) => jira.issueForTurn(workspace),
+    delegation: workerDelegation,
   });
 
   // Native turn notifications; clicks route the workspace deep link (log-only nav).
@@ -836,6 +844,7 @@ async function createAppContext(): Promise<AppContext> {
     turnPreparation,
     telemetry,
     jira,
+    workerDelegation,
   };
 
   return ctx;
@@ -1177,8 +1186,14 @@ if (!gotSingleInstanceLock) {
         win.removeListener('focus', refreshChecksOnFocus);
       }
     }
-    void ctx.metaHarness
+    void ctx.workerDelegation
       .shutdown()
+      .catch((err) =>
+        logger.error(
+          `[shutdown] worker delegation teardown failed: ${sanitizeErrorMessage(err)}`,
+        ),
+      )
+      .then(() => ctx.metaHarness.shutdown())
       .catch((err) =>
         logger.error(
           `[shutdown] meta-harness teardown failed: ${sanitizeErrorMessage(err)}`,

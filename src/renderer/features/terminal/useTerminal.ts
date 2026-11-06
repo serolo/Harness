@@ -16,9 +16,14 @@ import { WebglAddon } from '@xterm/addon-webgl';
 import '@xterm/xterm/css/xterm.css';
 import { invoke, subscribeStream } from '@renderer/ipc';
 import { useTheme } from '@renderer/app/providers';
+import { subscribeTerminalControls } from './terminalControls';
 import { terminalKeyboardAction } from './terminalKeyboard';
 
-function cssVar(style: CSSStyleDeclaration, name: string, fallback: string): string {
+function cssVar(
+  style: CSSStyleDeclaration,
+  name: string,
+  fallback: string,
+): string {
   return style.getPropertyValue(name).trim() || fallback;
 }
 
@@ -28,8 +33,50 @@ function terminalThemeFromCss(): ITheme {
     background: cssVar(style, '--terminal-bg', '#0c0c0d'),
     foreground: cssVar(style, '--terminal-fg', '#f1f1f3'),
     cursor: cssVar(style, '--accent', '#5b8cff'),
-    selectionBackground: cssVar(style, '--selection-bg', 'rgba(91, 140, 255, 0.28)'),
+    selectionBackground: cssVar(
+      style,
+      '--selection-bg',
+      'rgba(91, 140, 255, 0.28)',
+    ),
   };
+}
+
+/** Quote one value as a single POSIX-shell argument, preserving embedded apostrophes. */
+function quoteShellArgument(value: string): string {
+  return `'${value.replace(/'/g, `'"'"'`)}'`;
+}
+
+/**
+ * Submit a saved action followed by one Return key.
+ *
+ * A multiline action must reach the interactive shell as ONE complete command. Sending
+ * Return after every line queues the remaining lines as terminal input while the first
+ * long-running child owns the PTY, allowing that child to consume them from stdin. A
+ * nested shell parses the complete program first, then runs its lines sequentially.
+ */
+export function writeInitialTerminalCommand(
+  ptyId: string,
+  command: string,
+): Promise<void> {
+  const normalized = command.replace(/\r\n?/g, '\n');
+  const input = normalized.includes('\n')
+    ? `sh -c ${quoteShellArgument(normalized)}`
+    : normalized;
+  return invoke('pty:write', { ptyId, data: `${input}\r` });
+}
+
+/** Interrupt the foreground process just like pressing Ctrl+C in the terminal. */
+export function stopTerminalCommand(ptyId: string): Promise<void> {
+  return invoke('pty:write', { ptyId, data: '\x03' });
+}
+
+/** Interrupt any current run, then submit the saved project action again. */
+export async function rerunTerminalCommand(
+  ptyId: string,
+  command: string,
+): Promise<void> {
+  await stopTerminalCommand(ptyId);
+  await writeInitialTerminalCommand(ptyId, command);
 }
 
 /**
@@ -45,6 +92,7 @@ export function useTerminal(
   workspaceId: string,
   tabId: string,
   containerRef: React.RefObject<HTMLDivElement | null>,
+  initialCommand?: string,
 ): void {
   const theme = useTheme();
   const terminalRef = useRef<Terminal | null>(null);
@@ -114,13 +162,32 @@ export function useTerminal(
     // Cmd/Ctrl+C copies a selection (and still sends SIGINT when there is no selection).
     // Paste stays with xterm's native textarea path, which emits it once through onData.
     term.attachCustomKeyEventHandler((e) => {
-      if (
-        terminalKeyboardAction(e, term.hasSelection()) === 'copy-selection'
-      ) {
+      if (terminalKeyboardAction(e, term.hasSelection()) === 'copy-selection') {
         void navigator.clipboard.writeText(term.getSelection());
         return false;
       }
       return true;
+    });
+
+    const unsubscribeControls = subscribeTerminalControls(tabId, (control) => {
+      if (control === 'clear') {
+        term.clear();
+        return;
+      }
+      if (!ptyId) return;
+      if (control === 'stop') {
+        void stopTerminalCommand(ptyId).catch(() => {});
+        return;
+      }
+      if (initialCommand) {
+        void rerunTerminalCommand(ptyId, initialCommand).catch(() => {
+          if (!disposed) {
+            term.write(
+              '\r\n\x1b[31m[custom action could not be restarted]\x1b[0m\r\n',
+            );
+          }
+        });
+      }
     });
 
     void subscribeStream(
@@ -129,6 +196,20 @@ export function useTerminal(
       (chunk) => {
         if (chunk.kind === 'started') {
           ptyId = chunk.ptyId;
+          if (initialCommand) {
+            // Submit only after main confirms the interactive shell exists. The command
+            // is already user-authored project configuration; append Enter exactly as
+            // if the user had pasted it into xterm and pressed Return.
+            void writeInitialTerminalCommand(ptyId, initialCommand).catch(
+              () => {
+                if (!disposed) {
+                  term.write(
+                    '\r\n\x1b[31m[custom action could not be started]\x1b[0m\r\n',
+                  );
+                }
+              },
+            );
+          }
           return;
         }
         term.write(chunk.data);
@@ -144,6 +225,7 @@ export function useTerminal(
       disposed = true;
       controller.abort();
       observer.disconnect();
+      unsubscribeControls();
       dataSub.dispose();
       resizeSub.dispose();
       term.dispose();
@@ -154,5 +236,5 @@ export function useTerminal(
       // `pty:close` is the explicit deregister so a leaked PTY can't survive the window).
       if (ptyId) void invoke('pty:close', { ptyId }).catch(() => {});
     };
-  }, [workspaceId, tabId, containerRef]);
+  }, [workspaceId, tabId, containerRef, initialCommand]);
 }

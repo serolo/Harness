@@ -1,5 +1,10 @@
 import { useEffect } from 'react';
-import { CheckCircle2, LoaderCircle, TerminalSquare, XCircle } from 'lucide-react';
+import {
+  CheckCircle2,
+  LoaderCircle,
+  TerminalSquare,
+  XCircle,
+} from 'lucide-react';
 
 import { useWorkspaceCreationStore } from '@renderer/stores/workspaceCreation';
 
@@ -16,10 +21,7 @@ export function WorkspaceCreationTerminal({
     const completedRunId = creation.runId;
     const timer = window.setTimeout(() => {
       const current = useWorkspaceCreationStore.getState().current;
-      if (
-        current?.runId === completedRunId &&
-        current.status === 'complete'
-      ) {
+      if (current?.runId === completedRunId && current.status === 'complete') {
         clear();
       }
     }, 5_000);

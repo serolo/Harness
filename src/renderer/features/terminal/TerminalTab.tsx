@@ -9,20 +9,22 @@ export interface TerminalTabProps {
   workspaceId: string;
   tabId: string;
   active: boolean;
+  initialCommand?: string;
 }
 
 export function TerminalTab({
   workspaceId,
   tabId,
   active,
+  initialCommand,
 }: TerminalTabProps): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement>(null);
-  useTerminal(workspaceId, tabId, containerRef);
+  useTerminal(workspaceId, tabId, containerRef, initialCommand);
   return (
     <div
       data-testid="terminal-surface"
       data-active={active}
-      className={`terminal-surface absolute inset-0 overflow-hidden border-0 bg-[var(--terminal-bg)] p-2 pb-6 outline-none ${
+      className={`terminal-surface absolute inset-0 overflow-hidden border-0 bg-[var(--terminal-bg)] p-3 pb-5 outline-none ${
         active ? '' : 'hidden'
       }`}
     >

@@ -38,7 +38,25 @@ vi.mock('@monaco-editor/react', () => ({
     original?: string;
     modified?: string;
     theme?: string;
-    options?: { compactMode?: boolean };
+    options?: {
+      compactMode?: boolean;
+      scrollbar?: {
+        verticalScrollbarSize?: number;
+        verticalSliderSize?: number;
+      };
+      renderOverviewRuler?: boolean;
+      overviewRulerLanes?: number;
+      glyphMargin?: boolean;
+      folding?: boolean;
+      lineDecorationsWidth?: number;
+      lineNumbersMinChars?: number;
+      hideUnchangedRegions?: {
+        enabled?: boolean;
+        contextLineCount?: number;
+        minimumLineCount?: number;
+        revealLineCount?: number;
+      };
+    };
   }) => (
     <div
       data-testid="monaco-diff"
@@ -46,6 +64,30 @@ vi.mock('@monaco-editor/react', () => ({
       data-modified={props.modified}
       data-theme={props.theme}
       data-compact-mode={String(props.options?.compactMode)}
+      data-vertical-scrollbar-size={String(
+        props.options?.scrollbar?.verticalScrollbarSize,
+      )}
+      data-vertical-slider-size={String(
+        props.options?.scrollbar?.verticalSliderSize,
+      )}
+      data-render-overview-ruler={String(props.options?.renderOverviewRuler)}
+      data-overview-ruler-lanes={String(props.options?.overviewRulerLanes)}
+      data-glyph-margin={String(props.options?.glyphMargin)}
+      data-folding={String(props.options?.folding)}
+      data-line-decorations-width={String(props.options?.lineDecorationsWidth)}
+      data-line-numbers-min-chars={String(props.options?.lineNumbersMinChars)}
+      data-hide-unchanged-regions={String(
+        props.options?.hideUnchangedRegions?.enabled,
+      )}
+      data-unchanged-context-lines={String(
+        props.options?.hideUnchangedRegions?.contextLineCount,
+      )}
+      data-unchanged-minimum-lines={String(
+        props.options?.hideUnchangedRegions?.minimumLineCount,
+      )}
+      data-unchanged-reveal-lines={String(
+        props.options?.hideUnchangedRegions?.revealLineCount,
+      )}
     />
   ),
   default: () => null,
@@ -150,8 +192,10 @@ function installApi(opts: {
   comparisonBehind?: number;
   setBaseBranchError?: Error;
   behind?: number;
+  baseBehind?: number;
   uncommittedFileCount?: number;
   pull?: () => Promise<void>;
+  pullBase?: () => Promise<void>;
   workingState?: GitWorkingState;
   stage?: (paths?: string[]) => Promise<void>;
   unstage?: (paths?: string[]) => Promise<void>;
@@ -252,8 +296,10 @@ function installApi(opts: {
         return opts.workspacePrOpenError
           ? Promise.reject(opts.workspacePrOpenError)
           : Promise.resolve(undefined);
-      case 'git:pull':
+      case 'git:pullBranch':
         return opts.pull?.() ?? Promise.resolve(undefined);
+      case 'git:pullBase':
+        return opts.pullBase?.() ?? Promise.resolve(undefined);
       case 'git:workingChanges': {
         if (opts.workingState) return Promise.resolve(opts.workingState);
         const files = opts.diffSet?.files ?? UNCOMMITTED_DIFF_SET.files;
@@ -265,6 +311,11 @@ function installApi(opts: {
           behind: opts.behind ?? 0,
           unstaged: clean ? [] : files,
           staged: [],
+          publishRef: 'origin/agent/montpellier',
+          publishAhead: 0,
+          publishBehind: opts.behind ?? 0,
+          baseRef: 'origin/main',
+          baseBehind: opts.baseBehind ?? 0,
         } satisfies GitWorkingState);
       }
       case 'git:fileChange':
@@ -380,14 +431,29 @@ describe('DiffPanel file list + diff view', () => {
     const stagedSection = screen.getByTestId('git-staged-section');
     const fileChanges = screen.getByTestId('git-file-changes');
     const commitDescription = screen.getByTestId('git-commit-description');
+    const unstagedHeader = unstagedSection.querySelector('header');
+    const unstagedFileList = unstagedSection.querySelector('.overflow-y-auto');
+    const pendingFile = screen.getByTestId('git-file-unstaged-src/pending.ts');
+    const stagePendingFile = screen.getByRole('button', {
+      name: 'Stage src/pending.ts',
+    });
     expect(unstagedSection).toHaveClass('bg-surface-card');
     expect(stagedSection).toHaveClass('bg-surface-card');
-    expect(unstagedSection.querySelector('header')).toHaveClass(
-      'bg-surface-panel',
-    );
+    expect(unstagedHeader).toHaveClass('bg-surface-panel', 'px-2');
+    expect(unstagedHeader).not.toHaveClass('px-3');
     expect(stagedSection.querySelector('header')).toHaveClass(
       'bg-surface-panel',
     );
+    expect(unstagedFileList).toHaveClass('git-file-list-scrollbar');
+    expect(screen.getByTestId('git-workbench')).toHaveClass('overflow-hidden');
+    expect(screen.getByTestId('git-workbench-grid')).toHaveClass(
+      'min-h-0',
+      'min-w-0',
+      'overflow-hidden',
+    );
+    expect(pendingFile).toHaveClass('w-full', 'gap-1.5', 'px-2', 'py-1');
+    expect(pendingFile.parentElement).toHaveClass('relative');
+    expect(stagePendingFile).toHaveClass('absolute', 'right-1');
     expect(fileChanges).toHaveClass('bg-surface-card');
     expect(commitDescription).toHaveClass('bg-surface-card');
     expect(screen.getByRole('button', { name: 'Pull' })).toBeInTheDocument();
@@ -437,17 +503,32 @@ describe('DiffPanel file list + diff view', () => {
     );
 
     expect(screen.queryByTestId('diff-view-loading')).not.toBeInTheDocument();
-    expect(screen.getByTestId('monaco-diff')).toHaveAttribute(
-      'data-modified',
-      FILE_DIFF.newContent,
-    );
-    expect(screen.getByTestId('monaco-diff')).toHaveAttribute(
-      'data-compact-mode',
-      'true',
-    );
+    const monaco = screen.getByTestId('monaco-diff');
+    const detailHeader = screen.getByText('src/foo.ts').parentElement;
+    expect(monaco).toHaveAttribute('data-modified', FILE_DIFF.newContent);
+    expect(monaco).toHaveAttribute('data-compact-mode', 'true');
+    expect(monaco).toHaveAttribute('data-vertical-scrollbar-size', '8');
+    expect(monaco).toHaveAttribute('data-vertical-slider-size', '6');
+    expect(monaco).toHaveAttribute('data-render-overview-ruler', 'false');
+    expect(monaco).toHaveAttribute('data-overview-ruler-lanes', '0');
+    expect(monaco).toHaveAttribute('data-glyph-margin', 'false');
+    expect(monaco).toHaveAttribute('data-folding', 'false');
+    expect(monaco).toHaveAttribute('data-line-decorations-width', '4');
+    expect(monaco).toHaveAttribute('data-line-numbers-min-chars', '3');
+    expect(monaco).toHaveAttribute('data-hide-unchanged-regions', 'true');
+    expect(monaco).toHaveAttribute('data-unchanged-context-lines', '3');
+    expect(monaco).toHaveAttribute('data-unchanged-minimum-lines', '3');
+    expect(monaco).toHaveAttribute('data-unchanged-reveal-lines', '20');
     expect(screen.getByTestId('diff-view')).toHaveClass('bg-surface-card');
-    expect(screen.getByText('src/foo.ts').parentElement).toHaveClass(
-      'bg-surface-panel',
+    expect(detailHeader).toHaveClass('bg-surface-panel', 'h-8', 'px-2');
+    expect(detailHeader).not.toHaveClass('px-3', 'py-1.5');
+    expect(screen.getByTestId('diff-view-toggle-layout')).toHaveClass(
+      'h-7',
+      'px-2',
+    );
+    expect(screen.getByTestId('diff-view-add-comment')).toHaveClass(
+      'h-7',
+      'px-2',
     );
   });
 
@@ -640,9 +721,11 @@ describe('DiffPanel file list + diff view', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: 'All files' }));
 
-    expect(
-      await screen.findByTestId('workspace-file-tree'),
-    ).toBeInTheDocument();
+    const fileTree = await screen.findByTestId('workspace-file-tree');
+    expect(fileTree).toBeInTheDocument();
+    expect(fileTree.querySelector('.overflow-y-auto')).toHaveClass(
+      'git-file-list-scrollbar',
+    );
     expect(screen.getByRole('tab', { name: 'All files' })).toHaveAttribute(
       'aria-pressed',
       'true',
@@ -704,6 +787,13 @@ describe('DiffPanel file list + diff view', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'History 1' }));
     const commitRow = await screen.findByTestId(
       `branch-history-commit-${COMMITS[0].sha}`,
+    );
+    expect(screen.getByTestId('branch-history-shell')).toHaveClass(
+      'overflow-hidden',
+    );
+    expect(screen.getByTestId('branch-history-list')).toHaveClass(
+      'git-file-list-scrollbar',
+      'overflow-auto',
     );
     expect(commitRow).toHaveTextContent('More ui changes');
     expect(commitRow).toHaveTextContent('Sebastian Romero');
@@ -909,7 +999,10 @@ describe('DiffPanel existing pull request action', () => {
       'title',
       'Commit, stash, or discard local changes before pulling.',
     );
-    expect(push).toHaveAttribute('title', '2 commits ready to push to origin.');
+    expect(push).toHaveAttribute(
+      'title',
+      '2 commits ready to push to origin/agent/montpellier.',
+    );
     expect(stash).toHaveAttribute(
       'title',
       'Stash staged, unstaged, and untracked changes.',
@@ -1102,7 +1195,7 @@ describe('DiffPanel existing pull request action', () => {
 });
 
 describe('DiffPanel pull action', () => {
-  it('shows Pull when the current branch is behind its upstream', async () => {
+  it('shows Pull when the current branch is behind its origin branch', async () => {
     const api = installApi({
       workspacePr: {
         number: 42,
@@ -1122,12 +1215,54 @@ describe('DiffPanel pull action', () => {
     expect(pull).toBeEnabled();
     expect(pull).toHaveAttribute(
       'title',
-      'Current branch is behind its upstream by 14 commits',
+      'Current branch is behind origin/agent/montpellier by 14 commits.',
     );
 
     expect(screen.getByRole('button', { name: 'Open PR' })).toBeEnabled();
     await act(async () => fireEvent.click(pull));
-    expect(api.invoke).toHaveBeenCalledWith('git:pull', {
+    expect(api.invoke).toHaveBeenCalledWith('git:pullBranch', {
+      workspaceId: 'ws1',
+    });
+  });
+
+  it('shows current-branch counters and offers a separate base fast-forward', async () => {
+    const api = installApi({
+      uncommittedFileCount: 0,
+      pullBase: async () => {},
+      workingState: {
+        branch: 'feature/review',
+        upstream: 'origin/main',
+        ahead: 9,
+        behind: 45,
+        unstaged: [],
+        staged: [],
+        publishRef: 'origin/feature/review',
+        publishAhead: 9,
+        publishBehind: 45,
+        baseRef: 'origin/main',
+        baseBehind: 3,
+      },
+    });
+
+    renderDiffPanel({ workspaceId: 'ws1' });
+
+    expect(await screen.findByTestId('git-pull-count')).toHaveTextContent('45');
+    expect(screen.getByTestId('git-push-count')).toHaveTextContent('9');
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Show pull options' }),
+      );
+    });
+    const pullBaseOption = await screen.findByRole('menuitem', {
+      name: /Fast-forward from origin\/main/,
+    });
+    await act(async () => {
+      fireEvent.click(pullBaseOption);
+      await Promise.resolve();
+    });
+
+    expect(api.invoke).toHaveBeenCalledWith('git:pullBase', {
       workspaceId: 'ws1',
     });
   });

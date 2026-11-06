@@ -33,6 +33,7 @@ export interface UseGitWorkbench {
   stashError: string | null;
   loadStashes: () => Promise<void>;
   pull: () => Promise<boolean>;
+  pullBase: () => Promise<boolean>;
   push: () => Promise<boolean>;
   stash: () => Promise<boolean>;
   applyStash: (stashRef: string, deleteAfterApply: boolean) => Promise<boolean>;
@@ -188,7 +189,13 @@ export function useGitWorkbench(workspaceId: string | null): UseGitWorkbench {
     stashError,
     loadStashes,
     pull: () =>
-      mutate('pull', () => invoke('git:pull', { workspaceId: workspaceId! })),
+      mutate('pull', () =>
+        invoke('git:pullBranch', { workspaceId: workspaceId! }),
+      ),
+    pullBase: () =>
+      mutate('pull', () =>
+        invoke('git:pullBase', { workspaceId: workspaceId! }),
+      ),
     push: () =>
       mutate('push', () => invoke('git:push', { workspaceId: workspaceId! })),
     stash: () =>

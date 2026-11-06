@@ -1134,6 +1134,35 @@ export class GitService {
   }
 
   /**
+   * Count commits on each side of one comparison ref and `HEAD`.
+   * The ref is passed as one argv token; callers must supply a Git-derived or
+   * otherwise validated ref rather than renderer input.
+   */
+  async aheadBehind(
+    worktreePath: string,
+    baseRef: string,
+  ): Promise<{ ahead: number; behind: number }> {
+    const args = [
+      '-C',
+      worktreePath,
+      'rev-list',
+      '--left-right',
+      '--count',
+      `${baseRef}...HEAD`,
+    ];
+    try {
+      const result = await gitExeca(args);
+      const parts = result.stdout.trim().split(/\s+/);
+      return {
+        behind: Number.parseInt(parts[0] ?? '0', 10) || 0,
+        ahead: Number.parseInt(parts[1] ?? '0', 10) || 0,
+      };
+    } catch (e) {
+      throw toGitError(e, `git ${args.join(' ')}`);
+    }
+  }
+
+  /**
    * Retrieve HEAD state for a worktree, optionally with ahead/behind counts
    * relative to a `baseRef`.
    *
@@ -1176,25 +1205,9 @@ export class GitService {
     let behind = 0;
 
     if (baseRef !== undefined) {
-      const args = [
-        '-C',
-        worktreePath,
-        'rev-list',
-        '--left-right',
-        '--count',
-        `${baseRef}...HEAD`,
-      ];
-      try {
-        const result = await gitExeca(args);
-        // Output: "<behind>\t<ahead>"
-        const parts = result.stdout.trim().split('\t');
-        if (parts.length === 2) {
-          behind = parseInt(parts[0], 10);
-          ahead = parseInt(parts[1], 10);
-        }
-      } catch (e) {
-        throw toGitError(e, `git ${args.join(' ')}`);
-      }
+      const counts = await this.aheadBehind(worktreePath, baseRef);
+      ahead = counts.ahead;
+      behind = counts.behind;
     }
 
     return { sha, branch, ahead, behind };
@@ -1915,6 +1928,32 @@ export class GitService {
    */
   async pullFastForward(worktreePath: string): Promise<void> {
     const args = ['-C', worktreePath, 'pull', '--ff-only'];
+    await this.runFastForwardPull(args);
+  }
+
+  /**
+   * Fast-forward the checked-out branch from one explicit branch on origin.
+   * A fully-qualified refspec keeps a branch beginning with `-` from becoming
+   * an option, and `--ff-only` guarantees that Git never creates a merge commit.
+   */
+  async pullRemoteBranchFastForward(
+    worktreePath: string,
+    remote: 'origin',
+    branch: string,
+  ): Promise<void> {
+    const args = [
+      '-C',
+      worktreePath,
+      'pull',
+      '--ff-only',
+      '--no-rebase',
+      remote,
+      `refs/heads/${branch}`,
+    ];
+    await this.runFastForwardPull(args);
+  }
+
+  private async runFastForwardPull(args: string[]): Promise<void> {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         await gitExeca(args);

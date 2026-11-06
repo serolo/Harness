@@ -36,6 +36,16 @@ export interface GitWorkingState {
   behind: number;
   unstaged: GitWorkingFile[];
   staged: GitWorkingFile[];
+  /** Same-named origin branch used by the primary Pull and Push controls. APPEND-ONLY. */
+  publishRef?: string | null;
+  /** Commits the checked-out branch would push to `publishRef` (or its base before first push). APPEND-ONLY. */
+  publishAhead?: number;
+  /** Commits the checked-out branch can fast-forward from `publishRef`. APPEND-ONLY. */
+  publishBehind?: number;
+  /** Origin-tracking base ref offered by the Pull options menu. APPEND-ONLY. */
+  baseRef?: string | null;
+  /** Commits the checked-out branch is behind `baseRef`. APPEND-ONLY. */
+  baseBehind?: number;
 }
 
 /** One entry in the workspace's local Git stash stack. APPEND-ONLY. */

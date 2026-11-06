@@ -1,9 +1,4 @@
-import {
-  lstat,
-  open,
-  readdir,
-  realpath,
-} from 'node:fs/promises';
+import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { basename, relative, resolve, sep } from 'node:path';
@@ -56,10 +51,7 @@ interface DiscoveryState {
   createdAt: number;
   sources: Map<string, SourceDescriptor>;
   blockedBundleIds: Set<string>;
-  bundleManifests: Map<
-    string,
-    { root: string; relativePaths: string[] }
-  >;
+  bundleManifests: Map<string, { root: string; relativePaths: string[] }>;
 }
 
 function inside(root: string, path: string): boolean {
@@ -115,10 +107,7 @@ async function markdownFiles(
 
   const visit = async (dir: string, isRoot: boolean): Promise<void> => {
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-    if (
-      !isRoot &&
-      entries.some((entry) => entry.name === '.git')
-    ) {
+    if (!isRoot && entries.some((entry) => entry.name === '.git')) {
       return;
     }
     for (const entry of entries) {
@@ -141,7 +130,8 @@ async function markdownFiles(
         );
       }
       const fileReal = await realpath(path).catch(() => null);
-      if (fileReal !== null && inside(rootReal, fileReal)) result.push(fileReal);
+      if (fileReal !== null && inside(rootReal, fileReal))
+        result.push(fileReal);
     }
   };
   await visit(rootReal, true);
@@ -226,9 +216,7 @@ ${preserved.join('\n')}
 ${input.content.slice(end)}`;
 }
 
-function exclusionFor(
-  content: Buffer,
-): AgentMemoryExclusionReason | undefined {
+function exclusionFor(content: Buffer): AgentMemoryExclusionReason | undefined {
   if (content.byteLength > MAX_SOURCE_BYTES) return 'too_large';
   if (content.includes(0)) return 'binary';
   if (hasSecret(content.toString('utf8'))) return 'secret_detected';
@@ -239,9 +227,7 @@ async function readConfinedRegularFile(
   root: string,
   path: string,
   maxBytes = MAX_SOURCE_BYTES,
-): Promise<
-  { bytes: Buffer } | { reason: 'unreadable' | 'too_large' }
-> {
+): Promise<{ bytes: Buffer } | { reason: 'unreadable' | 'too_large' }> {
   const rootReal = await realpath(root).catch(() => null);
   if (rootReal === null) return { reason: 'unreadable' };
   const handle = await open(
@@ -353,8 +339,7 @@ export class AgentMemoryImporter {
         candidate.path,
       );
       const id = randomUUID();
-      const reason =
-        'reason' in read ? read.reason : exclusionFor(read.bytes);
+      const reason = 'reason' in read ? read.reason : exclusionFor(read.bytes);
       const bytes = 'bytes' in read ? read.bytes : null;
       const label = basename(candidate.path).replace(/\.md$/i, '');
       const source: AgentMemorySource = {
@@ -366,7 +351,12 @@ export class AgentMemoryImporter {
         kind: candidate.kind,
         eligible: reason === undefined,
         ...(reason === undefined
-          ? { preview: bytes!.toString('utf8').replace(/\s+/g, ' ').slice(0, 400) }
+          ? {
+              preview: bytes!
+                .toString('utf8')
+                .replace(/\s+/g, ' ')
+                .slice(0, 400),
+            }
           : { exclusionReason: reason }),
       };
       sources.push(source);
@@ -386,16 +376,11 @@ export class AgentMemoryImporter {
           identityKey: `${candidate.kind}:${digest(candidate.root).slice(
             0,
             16,
-          )}:${relative(candidate.root, candidate.path)
-            .split(sep)
-            .join('/')}`,
+          )}:${relative(candidate.root, candidate.path).split(sep).join('/')}`,
           ...(bundleId
             ? {
                 bundleId,
-                bundleRelativePath: relative(
-                  candidate.root,
-                  candidate.path,
-                )
+                bundleRelativePath: relative(candidate.root, candidate.path)
                   .split(sep)
                   .join('/'),
               }
@@ -461,7 +446,10 @@ export class AgentMemoryImporter {
       throw new AppError('not_found', 'agent memory discovery not found');
     }
     if (this.consuming.has(input.discoveryId)) {
-      throw new AppError('conflict', 'agent memory discovery is already in use');
+      throw new AppError(
+        'conflict',
+        'agent memory discovery is already in use',
+      );
     }
     if (Date.now() - state.createdAt > DISCOVERY_TTL_MS) {
       this.discoveries.delete(input.discoveryId);
@@ -471,7 +459,10 @@ export class AgentMemoryImporter {
       state.projectId !== input.projectId ||
       state.provider !== input.provider
     ) {
-      throw new AppError('invalid_input', 'agent memory discovery does not match');
+      throw new AppError(
+        'invalid_input',
+        'agent memory discovery does not match',
+      );
     }
     if (
       input.sourceIds.length === 0 ||
@@ -483,7 +474,9 @@ export class AgentMemoryImporter {
     if (input.sourceIds.some((sourceId) => !state.sources.has(sourceId))) {
       throw new AppError('invalid_input', 'unknown agent memory source');
     }
-    const selected = input.sourceIds.map((sourceId) => state.sources.get(sourceId)!);
+    const selected = input.sourceIds.map((sourceId) =>
+      state.sources.get(sourceId)!,
+    );
     const selectedBundleIds = new Set(
       selected.flatMap((source) =>
         source.bundleId === undefined ? [] : [source.bundleId],
@@ -499,7 +492,9 @@ export class AgentMemoryImporter {
       const bundleSourceIds = [...state.sources.values()]
         .filter((source) => source.bundleId === bundleId)
         .map((source) => source.id);
-      if (bundleSourceIds.some((sourceId) => !input.sourceIds.includes(sourceId))) {
+      if (
+        bundleSourceIds.some((sourceId) => !input.sourceIds.includes(sourceId))
+      ) {
         throw new AppError(
           'invalid_input',
           'Claude memory bundle must be imported as a whole',
@@ -535,7 +530,8 @@ export class AgentMemoryImporter {
       const existingByIdentity = new Map<string, WikiPage>();
       for (const page of input.existingPages) {
         const identity = page.frontmatter.source_identity;
-        if (typeof identity === 'string') existingByIdentity.set(identity, page);
+        if (typeof identity === 'string')
+          existingByIdentity.set(identity, page);
       }
 
       let totalBytes = 0;
@@ -561,12 +557,16 @@ export class AgentMemoryImporter {
         const { bytes } = read;
         totalBytes += bytes.byteLength;
         if (totalBytes > MAX_TOTAL_BYTES) {
-          throw new AppError('invalid_input', 'selected agent memory exceeds 5 MB');
+          throw new AppError(
+            'invalid_input',
+            'selected agent memory exceeds 5 MB',
+          );
         }
         const body = bytes.toString('utf8').trim();
-        const identity = `${input.provider}:${digest(
-          source.identityKey,
-        ).slice(0, 24)}`;
+        const identity = `${input.provider}:${digest(source.identityKey).slice(
+          0,
+          24,
+        )}`;
         const contentDigest = digest(body);
         const existing = existingByIdentity.get(identity);
         if (existing?.frontmatter.source_digest === contentDigest) {

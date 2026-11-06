@@ -25,9 +25,10 @@ function textContent(value: unknown): string | undefined {
 }
 
 function claudePermissionText(text: string): PermissionCardProps | null {
-  const readMatch = /^Claude requested permissions to read from (.+), but you haven't granted it yet\.$/.exec(
-    text,
-  );
+  const readMatch =
+    /^Claude requested permissions to read from (.+), but you haven't granted it yet\.$/.exec(
+      text,
+    );
   if (readMatch) {
     return {
       title: 'File access requires approval',
@@ -35,9 +36,10 @@ function claudePermissionText(text: string): PermissionCardProps | null {
     };
   }
 
-  const commandMatch = /^(.+) was blocked\. Claude Code requires approval before reading it\.$/.exec(
-    text,
-  );
+  const commandMatch =
+    /^(.+) was blocked\. Claude Code requires approval before reading it\.$/.exec(
+      text,
+    );
   if (commandMatch) {
     return {
       title: 'File access requires approval',
@@ -76,8 +78,10 @@ export function permissionFromToolResult(
   }
   return {
     title: stringField(record, 'title') ?? 'Permission requested',
-    description: stringField(record, 'message') ?? stringField(record, 'reason'),
-    toolName: stringField(record, 'toolName') ?? stringField(record, 'tool_name'),
+    description:
+      stringField(record, 'message') ?? stringField(record, 'reason'),
+    toolName:
+      stringField(record, 'toolName') ?? stringField(record, 'tool_name'),
     input: record?.input,
   };
 }

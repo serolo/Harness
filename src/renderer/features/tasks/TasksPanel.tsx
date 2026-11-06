@@ -26,11 +26,13 @@ import { Markdown } from '../chat/markdown';
 import { AgentsPanel } from '../agents/AgentsPanel';
 import { SkillsPanel } from '../skills/SkillsPanel';
 import { JiraPanel } from '../jira/JiraPanel';
+import { TerminalPanel } from '../terminal/TerminalPanel';
 
 export interface TasksPanelProps {
   workspaceId: string | null;
   projectId?: string | null;
   knowledgeReviewRequestId?: number;
+  onConfigureActions?: () => void;
 }
 
 /** The open form dialog: create, or edit a specific task (optionally on the schedule field). */
@@ -43,6 +45,7 @@ export function TasksPanel({
   workspaceId,
   projectId = null,
   knowledgeReviewRequestId = 0,
+  onConfigureActions = () => {},
 }: TasksPanelProps): React.JSX.Element {
   const { tasks, loading, error, updateTask, deleteTask, runNow, markDone } =
     useTasks(workspaceId);
@@ -53,8 +56,11 @@ export function TasksPanel({
     string
   > | null>(null);
   const [activeTab, setActiveTab] = useState<
-    'tasks' | 'agents' | 'skills' | 'knowledge' | 'jira'
-  >('tasks');
+    'terminal' | 'tasks' | 'agents' | 'skills' | 'knowledge' | 'jira'
+  >('terminal');
+  const [terminalWorkspaceIds, setTerminalWorkspaceIds] = useState<string[]>(
+    [],
+  );
   const [expandedKnowledgeFolders, setExpandedKnowledgeFolders] = useState<
     Set<string>
   >(() => new Set());
@@ -66,6 +72,13 @@ export function TasksPanel({
   useEffect(() => {
     if (knowledgeReviewRequestId > 0) setActiveTab('knowledge');
   }, [knowledgeReviewRequestId]);
+
+  useEffect(() => {
+    if (activeTab !== 'terminal' || !workspaceId) return;
+    setTerminalWorkspaceIds((ids) =>
+      ids.includes(workspaceId) ? ids : [...ids, workspaceId],
+    );
+  }, [activeTab, workspaceId]);
 
   // Fetch the effective agent.mode once so the inherited option shows its actual value.
   useEffect(() => {
@@ -175,6 +188,13 @@ export function TasksPanel({
         }
       >
         <PanelTab
+          active={activeTab === 'terminal'}
+          testId="workspace-tab-terminal"
+          onClick={() => setActiveTab('terminal')}
+        >
+          Terminal
+        </PanelTab>
+        <PanelTab
           active={activeTab === 'tasks'}
           testId="workspace-tab-tasks"
           onClick={() => setActiveTab('tasks')}
@@ -211,7 +231,29 @@ export function TasksPanel({
         </PanelTab>
       </PanelTabBar>
 
-      {activeTab === 'agents' ? (
+      <div
+        className={`min-h-0 flex-1 ${activeTab === 'terminal' ? '' : 'hidden'}`}
+        data-testid="workspace-terminal-content"
+      >
+        {terminalWorkspaceIds.map((terminalWorkspaceId) => (
+          <div
+            key={terminalWorkspaceId}
+            className={
+              terminalWorkspaceId === workspaceId ? 'h-full' : 'hidden'
+            }
+          >
+            <TerminalPanel
+              workspaceId={terminalWorkspaceId}
+              collapsed={false}
+              embedded
+              onConfigureActions={onConfigureActions}
+              onToggleCollapsed={() => {}}
+            />
+          </div>
+        ))}
+      </div>
+
+      {activeTab === 'terminal' ? null : activeTab === 'agents' ? (
         <AgentsPanel projectId={projectId} workspaceId={workspaceId} />
       ) : activeTab === 'skills' ? (
         <SkillsPanel workspaceId={workspaceId} />

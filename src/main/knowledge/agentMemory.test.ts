@@ -9,10 +9,16 @@ import type { WikiOperation } from '@shared/knowledge';
 const roots: string[] = [];
 
 afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true })));
+  await Promise.all(
+    roots.splice(0).map((root) => rm(root, { recursive: true })),
+  );
 });
 
-async function fixture(): Promise<{ root: string; home: string; repo: string }> {
+async function fixture(): Promise<{
+  root: string;
+  home: string;
+  repo: string;
+}> {
   const root = await mkdtemp(join(tmpdir(), 'harness-agent-memory-'));
   roots.push(root);
   const home = join(root, 'home');
@@ -27,7 +33,10 @@ async function fixture(): Promise<{ root: string; home: string; repo: string }> 
 describe('AgentMemoryImporter', () => {
   it('discovers only provider-relevant project memory and creates a proposal', async () => {
     const { home, repo } = await fixture();
-    await writeFile(join(repo, 'CLAUDE.md'), '# Working agreement\n\nUse npm.\n');
+    await writeFile(
+      join(repo, 'CLAUDE.md'),
+      '# Working agreement\n\nUse npm.\n',
+    );
     await writeFile(join(repo, 'AGENTS.md'), '# Codex agreement\n');
     const projectMemory = join(home, '.claude-memory');
     const memory = join(projectMemory, 'memory');
@@ -116,9 +125,7 @@ describe('AgentMemoryImporter', () => {
       'Document',
     );
     expect(testingPage.content).not.toContain('source_identity: attacker');
-    expect(
-      testingPage.content.match(/^source_identity:/gm),
-    ).toHaveLength(1);
+    expect(testingPage.content.match(/^source_identity:/gm)).toHaveLength(1);
   });
 
   it('excludes secret-bearing sources without returning their content', async () => {

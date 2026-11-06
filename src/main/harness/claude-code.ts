@@ -728,6 +728,8 @@ export function buildArgs(
     args.push('--session-id', freshSessionId);
   }
 
+  const runtimeSettings: Record<string, unknown> = {};
+
   // Plan mode must reach Claude as an actual read-only planning turn. The renderer
   // offers a separate approval action that resumes the session in default mode.
   // Other modes remain non-blocking because Harness has no generic permission bridge.
@@ -737,29 +739,44 @@ export function buildArgs(
     // `acceptEdits` confines built-in writes to the working tree. Bash subprocesses
     // receive an OS sandbox with no unsandboxed fallback; fail closed on hosts where
     // that provider boundary is unavailable.
-    args.push(
-      '--permission-mode',
-      'acceptEdits',
-      '--settings',
-      JSON.stringify({
-        permissions: {
-          disableBypassPermissionsMode: 'disable',
-          deny: [
-            'Bash(git push *)',
-            'Bash(git merge *)',
-            'Bash(git rebase *)',
-            'Bash(gh pr *)',
-          ],
-        },
-        sandbox: {
-          enabled: true,
-          failIfUnavailable: true,
-          allowUnsandboxedCommands: false,
-        },
-      }),
-    );
+    args.push('--permission-mode', 'acceptEdits');
+    runtimeSettings.permissions = {
+      disableBypassPermissionsMode: 'disable',
+      deny: [
+        'Bash(git push *)',
+        'Bash(git merge *)',
+        'Bash(git rebase *)',
+        'Bash(gh pr *)',
+      ],
+    };
+    runtimeSettings.sandbox = {
+      enabled: true,
+      failIfUnavailable: true,
+      allowUnsandboxedCommands: false,
+    };
   } else {
     args.push('--dangerously-skip-permissions');
+  }
+
+  const hook = opts.workerDelegationTrace;
+  if (hook?.hookCommand) {
+    const handler = {
+      type: 'command',
+      command: hook.hookCommand,
+      args: hook.hookArgs ?? [],
+      timeout: 10,
+      onFailure: 'continue',
+    };
+    runtimeSettings.hooks = {
+      PreToolUse: [
+        { matcher: 'Read', hooks: [handler] },
+        { matcher: 'Bash', hooks: [handler] },
+      ],
+    };
+  }
+  if (Object.keys(runtimeSettings).length > 0) {
+    // One temporary per-turn overlay. Never mutate project/global Claude settings.
+    args.push('--settings', JSON.stringify(runtimeSettings));
   }
 
   // Phase 12: optional model override (e.g. `--model sonnet`). A DISCRETE argv element

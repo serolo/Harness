@@ -56,6 +56,31 @@ body,
   background-color: rgba(255, 255, 255, 0.42);
 }
 
+/* Git panes own their scrolling. Keep those local scroll affordances visible without
+   surrendering a full native scrollbar gutter inside the workbench. */
+.git-file-list-scrollbar {
+  scrollbar-color: var(--border-2) transparent;
+  scrollbar-width: thin;
+}
+
+.git-file-list-scrollbar::-webkit-scrollbar {
+  height: 6px;
+  width: 6px;
+}
+
+.git-file-list-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.git-file-list-scrollbar::-webkit-scrollbar-thumb {
+  background-color: var(--border-2);
+  border-radius: 999px;
+}
+
+.git-file-list-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: var(--fg-3);
+}
+
 /* The composer lives inside resizable panes, so viewport breakpoints cannot tell when
    its toolbar is out of room. Keep Send pinned, compact labels first, then move status
    controls into the actions menu based on the prompt card's own width. */
@@ -93,15 +118,22 @@ body,
   }
 }
 
-/* xterm requires a scrollable viewport for wheel/trackpad navigation, but its native
-   scrollbar reserves a visible gutter inside the terminal surface. Hide only the
-   scrollbar chrome; overflow and programmatic scrolling remain intact. */
+/* Keep terminal history discoverable without letting the scrollbar dominate the pane. */
 .terminal-surface .xterm-viewport {
-  scrollbar-width: none;
+  scrollbar-color: var(--border-2) transparent;
+  scrollbar-width: thin;
 }
 
 .terminal-surface .xterm-viewport::-webkit-scrollbar {
-  display: none;
-  height: 0;
-  width: 0;
+  height: 8px;
+  width: 8px;
+}
+
+.terminal-surface .xterm-viewport::-webkit-scrollbar-thumb {
+  background: var(--border-2);
+  border-radius: 999px;
+}
+
+.terminal-surface .xterm-viewport::-webkit-scrollbar-track {
+  background: transparent;
 }

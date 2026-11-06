@@ -114,7 +114,7 @@ function CommitList({
         </div>
       ) : (
         <div
-          className="min-h-0 flex-1 overflow-auto"
+          className="git-file-list-scrollbar min-h-0 flex-1 overflow-auto"
           data-testid="branch-history-list"
         >
           <div className="min-w-[660px] py-1">
@@ -341,10 +341,13 @@ export function BranchHistory({
   };
 
   return (
-    <div className="h-full min-h-0 overflow-auto bg-surface-app">
+    <div
+      className="h-full min-h-0 min-w-0 overflow-hidden bg-surface-app"
+      data-testid="branch-history-shell"
+    >
       <div
         ref={rootRef}
-        className="grid h-full min-h-[420px] min-w-[680px]"
+        className="grid h-full min-h-0 min-w-0 overflow-hidden"
         data-testid="branch-history"
         style={{
           gridTemplateRows:
@@ -395,8 +398,8 @@ export function BranchHistory({
                 onSelect={openFile}
               />
             ) : selectedPath ? (
-              <div className="flex h-full min-h-0">
-                <div className="min-w-0 flex-1">
+              <div className="flex h-full min-h-0 overflow-hidden">
+                <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
                   <DiffView
                     path={selectedPath}
                     fileDiff={fileDiff}
@@ -405,7 +408,7 @@ export function BranchHistory({
                   />
                 </div>
                 {comments.length > 0 ? (
-                  <aside className="w-52 shrink-0 border-l border-border-1">
+                  <aside className="min-h-0 w-52 shrink-0 overflow-hidden border-l border-border-1">
                     <CommentRail
                       comments={comments}
                       openCount={openCommentCount}

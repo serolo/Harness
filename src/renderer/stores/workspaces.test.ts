@@ -71,10 +71,12 @@ describe('useWorkspacesStore workspace selection persistence', () => {
       selectedProjectId: 'project-1',
     });
 
-    useWorkspacesStore.getState().setWorkspaces([
-      workspace('ws-1', 'project-1'),
-      workspace('ws-2', 'project-2'),
-    ]);
+    useWorkspacesStore
+      .getState()
+      .setWorkspaces([
+        workspace('ws-1', 'project-1'),
+        workspace('ws-2', 'project-2'),
+      ]);
 
     expect(useWorkspacesStore.getState().selectedWorkspaceId).toBe('ws-1');
     expect(useWorkspacesStore.getState().selectedProjectId).toBe('project-1');
@@ -92,10 +94,12 @@ describe('useWorkspacesStore workspace selection persistence', () => {
   });
 
   it('moves project focus when selecting a loaded workspace directly', () => {
-    useWorkspacesStore.getState().setWorkspaces([
-      workspace('ws-1', 'project-1'),
-      workspace('ws-2', 'project-2'),
-    ]);
+    useWorkspacesStore
+      .getState()
+      .setWorkspaces([
+        workspace('ws-1', 'project-1'),
+        workspace('ws-2', 'project-2'),
+      ]);
 
     useWorkspacesStore.getState().selectWorkspace('ws-2');
 
@@ -104,11 +108,13 @@ describe('useWorkspacesStore workspace selection persistence', () => {
   });
 
   it('moves selection to another live workspace in the same project when archiving the selected workspace', () => {
-    useWorkspacesStore.getState().setWorkspaces([
-      workspace('ws-1', 'project-1'),
-      workspace('ws-2', 'project-1'),
-      workspace('ws-3', 'project-2'),
-    ]);
+    useWorkspacesStore
+      .getState()
+      .setWorkspaces([
+        workspace('ws-1', 'project-1'),
+        workspace('ws-2', 'project-1'),
+        workspace('ws-3', 'project-2'),
+      ]);
     useWorkspacesStore.getState().selectWorkspace('ws-1');
 
     useWorkspacesStore.getState().markArchived('ws-1', null);

@@ -271,6 +271,34 @@ const jiraSchema = z
   })
   .default({});
 
+const workerProviderSchema = z.enum(['gemini', 'kimi']);
+const optionalWorkerModelSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(120)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/, 'Invalid worker model name')
+  .optional();
+const delegationSchema = z
+  .object({
+    bulkReader: z
+      .object({
+        enabled: z.boolean().default(false),
+        provider: workerProviderSchema.default('gemini'),
+        model: optionalWorkerModelSchema,
+        minLines: z.number().int().min(201).max(100_000).default(350),
+      })
+      .default({}),
+    codeWriter: z
+      .object({
+        enabled: z.boolean().default(false),
+        provider: workerProviderSchema.default('kimi'),
+        model: optionalWorkerModelSchema,
+      })
+      .default({}),
+  })
+  .default({});
+
 // --- Top-level EffectiveSettings ---------------------------------------------
 
 /**
@@ -295,6 +323,8 @@ export const EffectiveSettingsSchema = z
     knowledge: knowledgeSchema,
     /** `[jira]` — Jira Cloud project keys used by the work-item picker. */
     jira: jiraSchema,
+    /** `[delegation]` — disabled-by-default bounded worker routing. */
+    delegation: delegationSchema,
   })
   .default({});
 

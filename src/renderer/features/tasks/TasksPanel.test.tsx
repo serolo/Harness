@@ -7,7 +7,13 @@
 // event triggers a refetch.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import {
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+  within,
+} from '@testing-library/react';
 
 import { TasksPanel } from './TasksPanel';
 import { useTasksStore } from '@renderer/stores/tasks';
@@ -22,6 +28,23 @@ import type {
   WikiProposal,
   WikiSearchResult,
 } from '@shared/knowledge';
+
+vi.mock('../terminal/TerminalPanel', () => ({
+  TerminalPanel: ({
+    workspaceId,
+    embedded,
+  }: {
+    workspaceId: string;
+    embedded?: boolean;
+  }) => (
+    <div
+      data-testid={`embedded-terminal-${workspaceId}`}
+      data-embedded={embedded}
+    >
+      <div data-testid="terminal-toolbar-actions">Run {workspaceId}</div>
+    </div>
+  ),
+}));
 
 interface ApiStub {
   invoke: ReturnType<typeof vi.fn>;
@@ -46,6 +69,17 @@ function makeTask(over: Partial<ScheduledTask>): ScheduledTask {
     harnessOverride: null,
     ...over,
   };
+}
+
+function renderTasksTab(
+  workspaceId: string,
+  projectId?: string,
+): ReturnType<typeof render> {
+  const result = render(
+    <TasksPanel workspaceId={workspaceId} projectId={projectId} />,
+  );
+  fireEvent.click(screen.getByTestId('workspace-tab-tasks'));
+  return result;
 }
 
 const TASKS: ScheduledTask[] = [
@@ -236,9 +270,41 @@ afterEach(() => {
 });
 
 describe('TasksPanel rendering', () => {
+  it('selects Terminal by default and shows its controls in the workspace tools header', async () => {
+    installApi(TASKS);
+    render(<TasksPanel workspaceId="ws1" projectId="project-1" />);
+
+    const header = screen.getByTestId('workspace-tools-header');
+    expect(
+      within(header)
+        .getAllByRole('tab')
+        .map((tab) => tab.textContent),
+    ).toEqual(['Terminal', 'Tasks', 'Agents', 'Skills', 'Jira', 'Knowledge']);
+
+    expect(
+      within(header).getByRole('tab', { name: 'Terminal' }),
+    ).toHaveAttribute('aria-selected', 'true');
+    expect(within(header).getByRole('tab', { name: 'Tasks' })).toHaveAttribute(
+      'aria-selected',
+      'false',
+    );
+
+    expect(await screen.findByTestId('embedded-terminal-ws1')).toHaveAttribute(
+      'data-embedded',
+      'true',
+    );
+    expect(header).not.toContainElement(
+      screen.getByTestId('terminal-toolbar-actions'),
+    );
+    expect(screen.getByTestId('embedded-terminal-ws1')).toContainElement(
+      screen.getByTestId('terminal-toolbar-actions'),
+    );
+    expect(screen.queryByTestId('task-new')).not.toBeInTheDocument();
+  });
+
   it('renders a state badge per task', async () => {
     installApi(TASKS);
-    render(<TasksPanel workspaceId="ws1" />);
+    renderTasksTab('ws1');
 
     expect(
       await screen.findByTestId('task-state-scheduled'),
@@ -252,7 +318,7 @@ describe('TasksPanel rendering', () => {
 
   it('shows Reschedule + Run now on a missed task', async () => {
     installApi(TASKS);
-    render(<TasksPanel workspaceId="ws1" />);
+    renderTasksTab('ws1');
 
     expect(await screen.findByTestId('task-reschedule-b')).toBeInTheDocument();
     expect(screen.getByTestId('task-run-b')).toBeInTheDocument();
@@ -282,7 +348,7 @@ describe('TasksPanel rendering', () => {
       agentRevision: 'revision-old',
     });
     const { api } = installApi([task], undefined, [agent]);
-    render(<TasksPanel workspaceId="ws1" projectId="project-1" />);
+    renderTasksTab('ws1', 'project-1');
 
     expect(await screen.findByText(/stale snapshot/)).toBeInTheDocument();
     expect(api.invoke).not.toHaveBeenCalledWith(
@@ -308,7 +374,7 @@ describe('TasksPanel rendering', () => {
     });
     installApi([task], undefined, []);
 
-    render(<TasksPanel workspaceId="ws1" projectId="project-1" />);
+    renderTasksTab('ws1', 'project-1');
 
     expect(await screen.findByText(/stored-r/)).toBeInTheDocument();
     expect(screen.queryByText(/stale snapshot/)).toBeNull();
@@ -349,7 +415,7 @@ describe('TasksPanel rendering', () => {
         },
       ],
     });
-    render(<TasksPanel workspaceId="ws1" projectId="project-1" />);
+    renderTasksTab('ws1', 'project-1');
 
     fireEvent.click(screen.getByTestId('workspace-tab-knowledge'));
 
@@ -378,7 +444,7 @@ describe('TasksPanel rendering', () => {
 
   it('opens the neighboring Skills tab and loads both provider catalogues', async () => {
     const { api } = installApi(TASKS);
-    render(<TasksPanel workspaceId="ws1" projectId="project-1" />);
+    renderTasksTab('ws1', 'project-1');
 
     fireEvent.click(screen.getByTestId('workspace-tab-skills'));
 
@@ -411,7 +477,7 @@ describe('TasksPanel rendering', () => {
       },
       pages: [],
     });
-    render(<TasksPanel workspaceId="ws1" projectId="project-1" />);
+    renderTasksTab('ws1', 'project-1');
 
     fireEvent.click(screen.getByTestId('workspace-tab-knowledge'));
 
@@ -461,7 +527,7 @@ describe('TasksPanel rendering', () => {
       ],
       searchResults,
     });
-    render(<TasksPanel workspaceId="ws1" projectId="project-1" />);
+    renderTasksTab('ws1', 'project-1');
 
     fireEvent.click(screen.getByTestId('workspace-tab-knowledge'));
     await screen.findByTestId('workspace-knowledge-available');
@@ -537,7 +603,7 @@ describe('TasksPanel rendering', () => {
       ],
       searchResults: [],
     });
-    render(<TasksPanel workspaceId="ws1" projectId="project-1" />);
+    renderTasksTab('ws1', 'project-1');
 
     fireEvent.click(screen.getByTestId('workspace-tab-knowledge'));
     await screen.findByTestId('workspace-knowledge-available');
@@ -580,7 +646,7 @@ describe('TasksPanel rendering', () => {
         },
       ],
     });
-    render(<TasksPanel workspaceId="ws1" projectId="project-1" />);
+    renderTasksTab('ws1', 'project-1');
 
     fireEvent.click(screen.getByTestId('workspace-tab-knowledge'));
     fireEvent.click(
@@ -731,7 +797,7 @@ describe('TasksPanel rendering', () => {
 describe('TasksPanel create form', () => {
   it('does not expose workspace selection', async () => {
     installApi([]);
-    render(<TasksPanel workspaceId="ws1" />);
+    renderTasksTab('ws1');
 
     fireEvent.click(await screen.findByTestId('task-new'));
 
@@ -743,7 +809,7 @@ describe('TasksPanel create form', () => {
 
   it('uses the chat composer layout without cost or context controls', async () => {
     installApi([]);
-    render(<TasksPanel workspaceId="ws1" />);
+    renderTasksTab('ws1');
 
     fireEvent.click(await screen.findByTestId('task-new'));
 
@@ -762,7 +828,7 @@ describe('TasksPanel create form', () => {
 
   it('shows the resolved default model and mode without workspace-default text', async () => {
     installApi([]);
-    render(<TasksPanel workspaceId="ws1" />);
+    renderTasksTab('ws1');
 
     fireEvent.click(await screen.findByTestId('task-new'));
 
@@ -773,7 +839,7 @@ describe('TasksPanel create form', () => {
 
   it('offers workspace skills and expands the selected slash command on submit', async () => {
     const { api } = installApi([]);
-    render(<TasksPanel workspaceId="ws1" />);
+    renderTasksTab('ws1');
 
     fireEvent.click(await screen.findByTestId('task-new'));
     fireEvent.change(screen.getByTestId('task-prompt'), {
@@ -799,7 +865,7 @@ describe('TasksPanel create form', () => {
 
   it('submits plan mode and attached files from composer controls', async () => {
     const { api } = installApi([]);
-    render(<TasksPanel workspaceId="ws1" />);
+    renderTasksTab('ws1');
 
     fireEvent.click(await screen.findByTestId('task-new'));
     fireEvent.change(screen.getByTestId('task-prompt'), {
@@ -831,7 +897,7 @@ describe('TasksPanel create form', () => {
 
   it('submits the selected reasoning effort', async () => {
     const { api } = installApi([]);
-    render(<TasksPanel workspaceId="ws1" />);
+    renderTasksTab('ws1');
 
     fireEvent.click(await screen.findByTestId('task-new'));
     fireEvent.change(screen.getByTestId('task-prompt'), {
@@ -852,7 +918,7 @@ describe('TasksPanel create form', () => {
   it('schedules after a predefined minute or hour delay', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
     const { api } = installApi([]);
-    render(<TasksPanel workspaceId="ws1" />);
+    renderTasksTab('ws1');
 
     fireEvent.click(await screen.findByTestId('task-new'));
     expect(screen.getByTestId('task-schedule-now')).toBeChecked();
@@ -888,7 +954,7 @@ describe('TasksPanel create form', () => {
 
   it('submits the current workspace and normalized cross-provider model', async () => {
     const { api } = installApi([]);
-    render(<TasksPanel workspaceId="ws1" />);
+    renderTasksTab('ws1');
 
     // Open the form.
     fireEvent.click(await screen.findByTestId('task-new'));
@@ -920,7 +986,7 @@ describe('TasksPanel create form', () => {
 
   it('renders the full model menu outside the clipping task modal', async () => {
     installApi([]);
-    render(<TasksPanel workspaceId="ws1" />);
+    renderTasksTab('ws1');
 
     fireEvent.click(await screen.findByTestId('task-new'));
     fireEvent.click(screen.getByTestId('task-model-select'));
@@ -932,7 +998,7 @@ describe('TasksPanel create form', () => {
 
   it('uses the exact Claude model selected from the Chat catalogue', async () => {
     const { api } = installApi([]);
-    render(<TasksPanel workspaceId="ws1" />);
+    renderTasksTab('ws1');
 
     fireEvent.click(await screen.findByTestId('task-new'));
     fireEvent.change(screen.getByTestId('task-prompt'), {
@@ -957,7 +1023,7 @@ describe('TasksPanel create form', () => {
 describe('TasksPanel edit form', () => {
   it('does not expose or mutate task workspace assignment', async () => {
     const { api } = installApi([makeTask({ id: 'editable' })]);
-    render(<TasksPanel workspaceId="ws1" />);
+    renderTasksTab('ws1');
 
     fireEvent.click(await screen.findByTestId('task-edit-editable'));
     expect(
@@ -986,7 +1052,7 @@ describe('TasksPanel edit form', () => {
 describe('TasksPanel task:changed subscription', () => {
   it('refetches when a task:changed event fires for this workspace', async () => {
     const { api, listeners } = installApi(TASKS);
-    render(<TasksPanel workspaceId="ws1" />);
+    renderTasksTab('ws1');
 
     await screen.findByTestId('task-state-scheduled');
     const before = api.invoke.mock.calls.filter(

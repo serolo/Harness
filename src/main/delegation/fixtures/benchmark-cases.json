@@ -1,0 +1,29 @@
+{
+  "small": {
+    "description": "Targeted coordinator read below the routing threshold",
+    "sourceSeed": "export const small = true;\n",
+    "repeat": 20,
+    "expectedRoute": "direct"
+  },
+  "large": {
+    "description": "One broad source file routed through bulk_read",
+    "sourceSeed": "export const value = 42;\n",
+    "repeat": 600,
+    "workerAnswer": "The module exports one repeated numeric constant [src/large.ts]."
+  },
+  "multiFile": {
+    "description": "Two broad source files routed in one bulk_read call",
+    "sources": [
+      { "seed": "export const alpha = 'a';\n", "repeat": 300 },
+      { "seed": "export const beta = 'b';\n", "repeat": 300 }
+    ],
+    "workerAnswer": "Both modules export repeated string constants [src/alpha.ts, src/beta.ts]."
+  },
+  "generatedTest": {
+    "description": "One predictable generated test from a reference test",
+    "referenceSeed": "it('matches the reference', () => expect(true).toBe(true));\n",
+    "referenceRepeat": 100,
+    "generatedSeed": "it('covers generated behavior', () => expect(true).toBe(true));\n",
+    "generatedRepeat": 20
+  }
+}

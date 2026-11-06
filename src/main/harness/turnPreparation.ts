@@ -8,7 +8,9 @@ import type {
 import type { Workspace } from '@shared/models';
 import type { EffectiveSettings } from '@shared/settings';
 import type { WorkspaceJiraIssue } from '@shared/jira';
+import type { WorkerDelegationEvidence } from '@shared/delegation';
 import { AppError } from '@shared/errors';
+import { v7 as uuidv7 } from 'uuid';
 import type { StoredProject } from '../db/repos/projects';
 import type { WikiService } from '../knowledge';
 import { KNOWLEDGE_RECONCILIATION_INSTRUCTION } from '../knowledge';
@@ -21,6 +23,8 @@ import {
   STRUCTURED_QUESTION_INSTRUCTION,
   structuredQuestionMcp,
 } from './questions';
+import type { WorkerDelegationBroker } from '../delegation/broker';
+import { revokeWorkerDelegationTrace } from '../delegation/broker';
 
 export type TurnOrigin =
   'manual' | 'scheduled' | 'meta-coordinator' | 'meta-child';
@@ -44,6 +48,7 @@ export interface TurnPreparationDeps {
   jiraIssueForTurn?: (
     workspace: Workspace,
   ) => Promise<WorkspaceJiraIssue | null>;
+  delegation?: Pick<WorkerDelegationBroker, 'prepare'>;
 }
 
 const KNOWLEDGE_ORIGINS = new Set<TurnOrigin>([
@@ -126,6 +131,28 @@ export class TurnPreparationService {
       origin === 'manual' && harness === 'codex'
         ? structuredQuestionMcp()
         : undefined;
+    const workerEligible =
+      origin === 'manual' && (harness === 'claude_code' || harness === 'codex');
+    let worker:
+      Awaited<ReturnType<WorkerDelegationBroker['prepare']>> | undefined;
+    let workerFallbackEvents: WorkerDelegationEvidence[] = [];
+    if (workerEligible && this.deps.delegation) {
+      try {
+        worker = await this.deps.delegation.prepare({
+          projectId: workspace.projectId,
+          workspaceId: workspace.id,
+          workspaceDir: rawOpts.workspaceDir,
+          harness,
+          mode,
+          settings: settings.delegation,
+        });
+      } catch {
+        this.deps.warn(
+          `[delegation] private worker routing unavailable for workspace ${workspace.id}; continuing directly`,
+        );
+        workerFallbackEvents = setupFallbackEvents(settings.delegation, mode);
+      }
+    }
 
     if (mcpKnowledge !== undefined) {
       knowledgeStatus = {
@@ -167,6 +194,7 @@ export class TurnPreparationService {
           ...baseMcp,
           ...(mcpKnowledge === undefined ? [] : [mcpKnowledge.server]),
           ...(questionServer === undefined ? [] : [questionServer]),
+          ...(worker === undefined ? [] : [worker.server]),
         ],
         knowledgeSources: selection.sources,
         ...(selection.retrieval === undefined
@@ -175,10 +203,23 @@ export class TurnPreparationService {
         ...(mcpKnowledge === undefined
           ? {}
           : { knowledgeTrace: mcpKnowledge.trace }),
+        ...(worker === undefined
+          ? {}
+          : { workerDelegationTrace: worker.trace }),
+        ...(workerFallbackEvents.length === 0
+          ? {}
+          : { workerDelegationFallbackEvents: workerFallbackEvents }),
         knowledgeStatus,
         prompt: [
           rawOpts.prompt,
           questionServer === undefined ? '' : STRUCTURED_QUESTION_INSTRUCTION,
+          worker === undefined
+            ? ''
+            : `${worker.instruction}\n${
+                harness === 'claude_code'
+                  ? 'Large unbounded Claude Read/Bash calls are enforced by a temporary turn-scoped hook. When redirected, call bulk_read; after a visible fallback, retry the normal direct read.'
+                  : 'For Codex this routing is advisory in v1: proactively call bulk_read for broad large-file reads. No synchronous Codex pre-read hook is installed.'
+              }`,
           mcpKnowledge?.instruction ?? '',
           selection.context,
           jiraIssue === null ? '' : jiraReferenceInstruction(jiraIssue),
@@ -189,6 +230,7 @@ export class TurnPreparationService {
       };
     } catch (error) {
       consumeKnowledgeTrace(mcpKnowledge?.trace);
+      revokeWorkerDelegationTrace(worker?.trace);
       throw error;
     }
   }
@@ -208,9 +250,59 @@ export class TurnPreparationService {
   }
 
   /** Release private MCP preparation state when no supervisor accepted the turn. */
-  discard(opts: Pick<StartTurnOpts, 'knowledgeTrace'> | undefined): void {
+  discard(
+    opts:
+      | Pick<StartTurnOpts, 'knowledgeTrace' | 'workerDelegationTrace'>
+      | undefined,
+  ): void {
     consumeKnowledgeTrace(opts?.knowledgeTrace);
+    revokeWorkerDelegationTrace(opts?.workerDelegationTrace);
   }
+}
+
+function setupFallbackEvents(
+  settings: EffectiveSettings['delegation'],
+  mode: StartTurnOpts['mode'],
+): WorkerDelegationEvidence[] {
+  const createdAt = Date.now();
+  const common = {
+    status: 'fallback' as const,
+    inputBytes: 0,
+    outputBytes: 0,
+    estimatedCoordinatorTokensAvoided: 0,
+    latencyMs: 0,
+    fallbackReason:
+      'Worker routing could not start. The coordinator continued on its normal path.',
+    createdAt,
+  };
+  return [
+    ...(settings.bulkReader.enabled
+      ? [
+          {
+            invocationId: uuidv7(),
+            operation: 'bulk_read' as const,
+            provider: settings.bulkReader.provider,
+            ...(settings.bulkReader.model
+              ? { model: settings.bulkReader.model }
+              : {}),
+            ...common,
+          },
+        ]
+      : []),
+    ...(settings.codeWriter.enabled && mode !== 'plan'
+      ? [
+          {
+            invocationId: uuidv7(),
+            operation: 'code_write' as const,
+            provider: settings.codeWriter.provider,
+            ...(settings.codeWriter.model
+              ? { model: settings.codeWriter.model }
+              : {}),
+            ...common,
+          },
+        ]
+      : []),
+  ];
 }
 
 function jiraReferenceInstruction(issue: WorkspaceJiraIssue): string {

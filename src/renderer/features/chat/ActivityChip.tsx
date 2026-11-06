@@ -16,7 +16,9 @@ export function ActivityChip({
     >
       <Activity className="h-4 w-4 shrink-0 text-fg-3" aria-hidden />
       <span className="shrink-0 font-medium text-fg-1">{title}</span>
-      {detail && <span className="min-w-0 truncate font-mono text-sm">{detail}</span>}
+      {detail && (
+        <span className="min-w-0 truncate font-mono text-sm">{detail}</span>
+      )}
     </div>
   );
 }

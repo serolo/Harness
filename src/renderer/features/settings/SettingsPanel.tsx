@@ -37,9 +37,11 @@ import type { AgentAuthMethod, HarnessId } from '@shared/harness';
 import type { HarnessInfo } from '@shared/ipc';
 import type { Project } from '@shared/models';
 import type { QmdStatus } from '@shared/knowledge';
+import type { WorkerProvider, WorkerProviderStatus } from '@shared/delegation';
 import {
   JIRA_STATUS_COLORS,
   isCompletionSound,
+  type DelegationSettings,
   type JiraStatusColor,
   type JiraStatusColorRule,
   type ProjectSettingsSnapshot,
@@ -47,7 +49,7 @@ import {
   type SettingsIssue,
 } from '@shared/settings';
 import type { GitSshKey } from '@shared/git';
-import { Button, Input, Switch } from '@renderer/components/ui';
+import { Button, Input, Select, Switch } from '@renderer/components/ui';
 import { invoke, subscribeStream } from '@renderer/ipc';
 import { useSettings } from './useSettings';
 import { SETTINGS_SECTIONS, getAtPath } from './fields';
@@ -68,17 +70,23 @@ import { TelemetryConsentControls } from '../privacy/TelemetryConsentControls';
 import { JiraSettingsPanel } from './JiraSettingsPanel';
 import { jiraColorPresentation } from '../jira/statusPresentation';
 import { publishProjectJiraSettings } from '../jira/useProjectJiraSettings';
+import { publishProjectActionsChanged } from '../terminal/projectActionUpdates';
 
 export interface SettingsPanelProps {
   /** Close affordance for the overlay host (a header button). */
   onClose?: () => void;
+  /** Open directly on one project's Actions settings. */
+  initialProjectId?: string | null;
 }
 
 export function SettingsPanel({
   onClose,
+  initialProjectId = null,
 }: SettingsPanelProps): React.JSX.Element {
   const { effective, provenance, issues, loading, error, set } = useSettings();
-  const [scope, setScope] = useState<'user' | 'repo'>('user');
+  const [scope, setScope] = useState<'user' | 'repo'>(
+    initialProjectId === null ? 'user' : 'repo',
+  );
   const [activeSection, setActiveSection] =
     useState<SettingsSectionId>('general');
   const [sshKeys, setSshKeys] = useState<GitSshKey[]>([]);
@@ -92,7 +100,7 @@ export function SettingsPanel({
   const [githubPat, setGithubPat] = useState('');
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
-    null,
+    initialProjectId,
   );
   const [repoSettings, setRepoSettings] =
     useState<ProjectSettingsSnapshot | null>(null);
@@ -105,6 +113,13 @@ export function SettingsPanel({
     force: boolean;
   } | null>(null);
   const [qmdStatus, setQmdStatus] = useState<QmdStatus | null>(null);
+  const [workerProviders, setWorkerProviders] = useState<
+    WorkerProviderStatus[] | null
+  >(null);
+  const [workerProvidersChecking, setWorkerProvidersChecking] = useState(false);
+  const [workerProviderError, setWorkerProviderError] = useState<string | null>(
+    null,
+  );
 
   const updateSetting = (keyPath: string, value: unknown): void => {
     void set(keyPath, value)
@@ -170,6 +185,25 @@ export function SettingsPanel({
     }
   }, []);
 
+  const refreshWorkerProviders = useCallback(async (): Promise<void> => {
+    setWorkerProviderError(null);
+    setWorkerProvidersChecking(true);
+    try {
+      setWorkerProviders(await invoke('delegation:providers', undefined));
+    } catch (reason) {
+      setWorkerProviders([]);
+      setWorkerProviderError(
+        isMissingIpcHandler(reason)
+          ? 'Restart the app to check worker CLI status in this development session.'
+          : reason instanceof Error
+            ? reason.message
+            : String(reason),
+      );
+    } finally {
+      setWorkerProvidersChecking(false);
+    }
+  }, []);
+
   useEffect(() => {
     void refreshAgents();
   }, [refreshAgents]);
@@ -232,14 +266,25 @@ export function SettingsPanel({
   const updateRepoSetting = (keyPath: string, value: unknown): void => {
     if (selectedProjectId === null) return;
     setRepoError(null);
-    void invoke('settings:setProject', {
-      projectId: selectedProjectId,
-      keyPath,
-      value,
-    })
+    const update = keyPath.startsWith('delegation.')
+      ? invoke('settings:setProjectLayer', {
+          projectId: selectedProjectId,
+          layer: 'project-local',
+          keyPath,
+          value,
+        })
+      : invoke('settings:setProject', {
+          projectId: selectedProjectId,
+          keyPath,
+          value,
+        });
+    void update
       .then((snapshot) => {
         setRepoSettings(snapshot);
         publishProjectJiraSettings(selectedProjectId, snapshot.settings.jira);
+        if (keyPath.startsWith('scripts.')) {
+          publishProjectActionsChanged(selectedProjectId);
+        }
       })
       .catch((err: unknown) =>
         setRepoError(err instanceof Error ? err.message : String(err)),
@@ -420,6 +465,10 @@ export function SettingsPanel({
               error={repoError}
               onSet={updateRepoSetting}
               qmdStatus={qmdStatus}
+              workerProviders={workerProviders}
+              workerProvidersChecking={workerProvidersChecking}
+              workerProviderError={workerProviderError}
+              onRefreshWorkerProviders={() => void refreshWorkerProviders()}
             />
           ) : loading && effective === null ? (
             <div
@@ -793,6 +842,10 @@ function RepoSettingsContent({
   error,
   onSet,
   qmdStatus,
+  workerProviders,
+  workerProvidersChecking,
+  workerProviderError,
+  onRefreshWorkerProviders,
 }: {
   projects: Project[];
   selectedProjectId: string | null;
@@ -801,9 +854,13 @@ function RepoSettingsContent({
   error: string | null;
   onSet: (keyPath: string, value: unknown) => void;
   qmdStatus: QmdStatus | null;
+  workerProviders: WorkerProviderStatus[] | null;
+  workerProvidersChecking: boolean;
+  workerProviderError: string | null;
+  onRefreshWorkerProviders: () => void;
 }): React.JSX.Element {
   const [activeProjectSection, setActiveProjectSection] = useState<
-    'scripts' | 'knowledge' | 'jira'
+    'scripts' | 'delegation' | 'knowledge' | 'jira'
   >('scripts');
   const [knowledgeImporting, setKnowledgeImporting] = useState(false);
   const [knowledgeImportMessage, setKnowledgeImportMessage] = useState<
@@ -900,7 +957,7 @@ function RepoSettingsContent({
           {project.name}
         </h1>
         <p className="mt-1 truncate text-xs text-fg-3">
-          Stored locally in the Harness database
+          Project settings; delegation overrides stay local to this checkout
         </p>
       </div>
       <div
@@ -920,7 +977,21 @@ function RepoSettingsContent({
               : 'border-transparent text-fg-3 hover:text-fg-1'
           }`}
         >
-          Scripts
+          Actions
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeProjectSection === 'delegation'}
+          data-testid="repo-settings-tab-delegation"
+          onClick={() => setActiveProjectSection('delegation')}
+          className={`border-b-2 px-4 py-3 text-sm font-semibold ${
+            activeProjectSection === 'delegation'
+              ? 'border-accent text-fg-1'
+              : 'border-transparent text-fg-3 hover:text-fg-1'
+          }`}
+        >
+          Delegation
         </button>
         <button
           type="button"
@@ -958,12 +1029,21 @@ function RepoSettingsContent({
       ) : null}
       <SettingsIssuesBanner issues={snapshot.issues} />
       {activeProjectSection === 'scripts' ? (
-        <div role="tabpanel" aria-label="Scripts">
+        <div role="tabpanel" aria-label="Actions">
           <RepoScriptsEditor
             scripts={snapshot.settings.scripts}
             onSet={onSet}
           />
         </div>
+      ) : activeProjectSection === 'delegation' ? (
+        <DelegationProjectSettings
+          settings={snapshot.settings.delegation}
+          providers={workerProviders}
+          providersChecking={workerProvidersChecking}
+          providerError={workerProviderError}
+          onRefreshProviders={onRefreshWorkerProviders}
+          onSet={onSet}
+        />
       ) : activeProjectSection === 'jira' ? (
         <JiraProjectKeysEditor
           projectKeys={snapshot.settings.jira.projectKeys}
@@ -1165,6 +1245,293 @@ function RepoSettingsContent({
       <p className="mt-8 text-xs text-fg-3">
         These settings are stored locally in the Harness database.
       </p>
+    </div>
+  );
+}
+
+const WORKER_PROVIDER_OPTIONS = [
+  { value: 'gemini', label: 'Gemini CLI' },
+  { value: 'kimi', label: 'Kimi Code CLI' },
+];
+
+function DelegationProjectSettings({
+  settings,
+  providers,
+  providersChecking,
+  providerError,
+  onRefreshProviders,
+  onSet,
+}: {
+  settings: DelegationSettings;
+  providers: WorkerProviderStatus[] | null;
+  providersChecking: boolean;
+  providerError: string | null;
+  onRefreshProviders: () => void;
+  onSet: (keyPath: string, value: unknown) => void;
+}): React.JSX.Element {
+  return (
+    <div
+      role="tabpanel"
+      aria-label="Delegation"
+      data-testid="delegation-settings"
+    >
+      <div className="flex items-start justify-between gap-6">
+        <div>
+          <h2 className="font-display text-lg font-semibold text-fg-1">
+            Worker delegation
+          </h2>
+          <p className="mt-1 max-w-2xl text-sm leading-relaxed text-fg-3">
+            Route bounded, I/O-heavy work to an authenticated local CLI. Claude
+            enforces eligible large reads; Codex follows the same routing as
+            advisory guidance.
+          </p>
+        </div>
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={onRefreshProviders}
+          disabled={providersChecking}
+        >
+          <RefreshCw className="h-3.5 w-3.5" aria-hidden />
+          Recheck CLIs
+        </Button>
+      </div>
+
+      <div className="mt-5 border-y border-warn/30 bg-warn-muted px-4 py-3 text-xs leading-relaxed text-fg-2">
+        Project file content is sent to the vendor selected for each role.
+        Harness uses local CLI authentication and stores no Gemini or Kimi
+        credentials. Isolated Kimi workers require an environment API key plus a
+        project model override or KIMI_MODEL_NAME; ambient profile plugins and
+        hooks are never loaded.
+      </div>
+
+      <div className="mt-5 grid gap-4 lg:grid-cols-2">
+        <DelegationRolePanel
+          title="Bulk reader"
+          description="Summarizes bounded large-file reads without placing source bodies in the coordinator context."
+          enabled={settings.bulkReader.enabled}
+          provider={settings.bulkReader.provider}
+          model={settings.bulkReader.model}
+          onEnabledChange={(enabled) =>
+            onSet('delegation.bulkReader.enabled', enabled)
+          }
+          onProviderChange={(provider) =>
+            onSet('delegation.bulkReader.provider', provider)
+          }
+          onModelCommit={(model) => onSet('delegation.bulkReader.model', model)}
+        >
+          <label className="block text-xs font-medium text-fg-2">
+            Large-file threshold
+            <Input
+              key={settings.bulkReader.minLines}
+              className="mt-1.5 w-full"
+              type="number"
+              min={201}
+              max={100000}
+              step={1}
+              defaultValue={settings.bulkReader.minLines}
+              aria-label="Bulk reader minimum lines"
+              onBlur={(event) => {
+                const value = Number(event.currentTarget.value);
+                if (!Number.isInteger(value) || value < 201 || value > 100000) {
+                  event.currentTarget.value = String(
+                    settings.bulkReader.minLines,
+                  );
+                  return;
+                }
+                onSet('delegation.bulkReader.minLines', value);
+              }}
+            />
+            <span className="mt-1 block font-normal text-fg-3">
+              Unbounded reads above this line count are routed. Targeted reads
+              of up to 200 lines remain direct.
+            </span>
+          </label>
+        </DelegationRolePanel>
+
+        <DelegationRolePanel
+          title="Code writer"
+          description="Creates one new predictable test, config, stub, or scaffold file from an explicit reference. Existing targets are rejected in v1."
+          enabled={settings.codeWriter.enabled}
+          provider={settings.codeWriter.provider}
+          model={settings.codeWriter.model}
+          onEnabledChange={(enabled) =>
+            onSet('delegation.codeWriter.enabled', enabled)
+          }
+          onProviderChange={(provider) =>
+            onSet('delegation.codeWriter.provider', provider)
+          }
+          onModelCommit={(model) => onSet('delegation.codeWriter.model', model)}
+        >
+          <p className="text-xs leading-relaxed text-fg-3">
+            Instruction-driven for both coordinators. Planning turns never
+            receive this tool; successful writes return metadata instead of
+            generated code.
+          </p>
+        </DelegationRolePanel>
+      </div>
+
+      <div className="mt-5" data-testid="delegation-provider-status">
+        <div className="mb-2 flex items-baseline justify-between gap-4">
+          <h3 className="text-sm font-semibold text-fg-1">Local CLI status</h3>
+          <span className="text-xs text-fg-3">Authentication stays local</span>
+        </div>
+        {providerError ? (
+          <p className="mb-2 text-xs text-danger">{providerError}</p>
+        ) : null}
+        <div className="divide-y divide-border-1 border-y border-border-1">
+          {(['gemini', 'kimi'] as const).map((provider) => (
+            <WorkerProviderStatusRow
+              key={provider}
+              provider={provider}
+              status={providers?.find((item) => item.provider === provider)}
+              loading={providersChecking}
+            />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DelegationRolePanel({
+  title,
+  description,
+  enabled,
+  provider,
+  model,
+  onEnabledChange,
+  onProviderChange,
+  onModelCommit,
+  children,
+}: {
+  title: string;
+  description: string;
+  enabled: boolean;
+  provider: WorkerProvider;
+  model?: string;
+  onEnabledChange: (enabled: boolean) => void;
+  onProviderChange: (provider: WorkerProvider) => void;
+  onModelCommit: (model: string | undefined) => void;
+  children: React.ReactNode;
+}): React.JSX.Element {
+  const slug = title.toLowerCase().replace(/\s+/g, '-');
+  return (
+    <section
+      className="border-l-2 border-border-2 bg-surface-panel px-4 py-4"
+      data-testid={`delegation-${slug}`}
+    >
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h3 className="text-sm font-semibold text-fg-1">{title}</h3>
+          <p className="mt-1 text-xs leading-relaxed text-fg-3">
+            {description}
+          </p>
+        </div>
+        <Switch
+          checked={enabled}
+          onChange={onEnabledChange}
+          aria-label={`Enable ${title.toLowerCase()}`}
+        />
+      </div>
+      <div
+        className={`mt-4 space-y-4 ${enabled ? '' : 'opacity-60'}`}
+        aria-disabled={!enabled}
+      >
+        <label className="block text-xs font-medium text-fg-2">
+          Provider
+          <Select
+            className="mt-1.5 w-full"
+            options={WORKER_PROVIDER_OPTIONS}
+            value={provider}
+            disabled={!enabled}
+            aria-label={`${title} provider`}
+            onChange={(event) =>
+              onProviderChange(event.currentTarget.value as WorkerProvider)
+            }
+          />
+        </label>
+        <label className="block text-xs font-medium text-fg-2">
+          Model override
+          <Input
+            key={`${provider}:${model ?? ''}`}
+            className="mt-1.5 w-full"
+            mono
+            disabled={!enabled}
+            defaultValue={model ?? ''}
+            placeholder="Use the CLI default"
+            aria-label={`${title} model override`}
+            maxLength={120}
+            onBlur={(event) => {
+              const value = event.currentTarget.value.trim();
+              onModelCommit(value === '' ? undefined : value);
+            }}
+          />
+        </label>
+        {children}
+      </div>
+    </section>
+  );
+}
+
+function WorkerProviderStatusRow({
+  provider,
+  status,
+  loading,
+}: {
+  provider: WorkerProvider;
+  status?: WorkerProviderStatus;
+  loading: boolean;
+}): React.JSX.Element {
+  const available = status?.installed === true && status.compatible;
+  const label = provider === 'gemini' ? 'Gemini CLI' : 'Kimi Code CLI';
+  const setupUrl =
+    provider === 'gemini'
+      ? 'https://github.com/google-gemini/gemini-cli'
+      : 'https://github.com/MoonshotAI/kimi-code';
+
+  return (
+    <div className="flex items-center gap-3 py-3 text-xs">
+      {loading ? (
+        <span className="h-2 w-2 rounded-full bg-fg-3" aria-hidden />
+      ) : available ? (
+        <CheckCircle2 className="h-4 w-4 text-ok" aria-hidden />
+      ) : (
+        <span className="h-2 w-2 rounded-full bg-warn" aria-hidden />
+      )}
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline gap-2">
+          <span className="font-medium text-fg-1">{label}</span>
+          {status?.version ? (
+            <span className="font-mono text-2xs text-fg-3">
+              {status.version}
+            </span>
+          ) : null}
+        </div>
+        <p className="mt-0.5 truncate text-fg-3">
+          {loading
+            ? 'Checking local installation…'
+            : available
+              ? status.authenticated
+                ? 'Installed, compatible, and authenticated'
+                : provider === 'kimi'
+                  ? 'CLI available; isolated calls require KIMI_MODEL_API_KEY (or KIMI_API_KEY) plus a model override or KIMI_MODEL_NAME.'
+                  : 'CLI available; authentication is checked on the first worker call.'
+              : (status?.message ??
+                'Not checked. Recheck to inspect the local CLI installation.')}
+        </p>
+      </div>
+      {status !== undefined && !available && !loading ? (
+        <a
+          className="inline-flex items-center gap-1 font-medium text-link hover:text-link-hover"
+          href={setupUrl}
+          target="_blank"
+          rel="noreferrer"
+        >
+          Setup
+          <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+        </a>
+      ) : null}
     </div>
   );
 }

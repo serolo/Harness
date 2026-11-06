@@ -271,6 +271,96 @@ describe('normalize — normalization table', () => {
     ]);
   });
 
+  it('keeps subagent activity but excludes its context snapshot', () => {
+    expect(
+      normalize({
+        type: 'assistant',
+        parent_tool_use_id: 'toolu_parent_agent',
+        agent_id: 'agent-child',
+        message: {
+          content: [
+            { type: 'text', text: 'Subagent progress' },
+            {
+              type: 'tool_use',
+              name: 'Read',
+              input: { file_path: '/repo/src/app.ts' },
+            },
+          ],
+          usage: {
+            input_tokens: 2,
+            cache_read_input_tokens: 52_747,
+            output_tokens: 8,
+          },
+        },
+      }),
+    ).toEqual([
+      {
+        type: 'event',
+        event: { kind: 'text', delta: 'Subagent progress' },
+      },
+      {
+        type: 'event',
+        event: {
+          kind: 'tool_use',
+          name: 'Read',
+          input: { file_path: '/repo/src/app.ts' },
+        },
+      },
+    ]);
+  });
+
+  it('normalizes a coordinator auto-compaction boundary', () => {
+    expect(
+      normalize({
+        type: 'system',
+        subtype: 'compact_boundary',
+        session_id: 'session-main',
+        compact_metadata: {
+          trigger: 'auto',
+          pre_tokens: 167_166,
+          post_tokens: 23_170,
+          cumulative_dropped_tokens: 143_996,
+          duration_ms: 88_049,
+        },
+      }),
+    ).toEqual([
+      {
+        type: 'event',
+        event: {
+          kind: 'context_compaction',
+          trigger: 'auto',
+          preTokens: 167_166,
+          postTokens: 23_170,
+          cumulativeDroppedTokens: 143_996,
+          durationMs: 88_049,
+        },
+      },
+    ]);
+  });
+
+  it('ignores subagent and malformed compaction boundaries', () => {
+    expect(
+      normalize({
+        type: 'system',
+        subtype: 'compact_boundary',
+        parent_tool_use_id: 'toolu_parent_agent',
+        compact_metadata: {
+          trigger: 'auto',
+          pre_tokens: 50_000,
+          post_tokens: 10_000,
+          cumulative_dropped_tokens: 40_000,
+        },
+      }),
+    ).toEqual([]);
+    expect(
+      normalize({
+        type: 'system',
+        subtype: 'compact_boundary',
+        compact_metadata: { trigger: 'auto', pre_tokens: 50_000 },
+      }),
+    ).toEqual([]);
+  });
+
   it('falls back to raw tool_use when a file-edit tool has no resolvable path', () => {
     expect(
       normalize({

@@ -36,6 +36,9 @@
   output to learn the resumable id. Keep the returned handle mutable for provider-reported session
   metadata and persist it again at finalization so delayed startup cannot split one chat into fresh
   sessions.
+- A provider-native fork's source session is process input, never child-turn persistence. Begin the
+  child turn with a null session and persist only a distinct session id captured from the provider;
+  a failed fork or one that reports no child id must not make the source branch resumable here.
 - A force-stop for a reserved manual context must survive until its provider handle exists. Tab
   close revalidates context ownership immediately before reservation so a request prepared during
   close cannot spawn a model behind the closed tab.

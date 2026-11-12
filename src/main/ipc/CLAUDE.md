@@ -28,6 +28,14 @@ Three channel kinds, all typed in `@shared/ipc` (the frozen contract):
 - **Attachment previews never accept a path from the renderer.** They resolve a workspace/turn/index
   back to persisted attachment metadata, allowlist bounded raster files, and re-encode thumbnails
   as PNG data URLs. Keep this narrower than a general renderer-readable-file capability.
+- **Fork seeds are authoritative persisted data.** `chat:contexts:fork` accepts only a source turn
+  id, then resolves the workspace, completed status, provider session, harness, and model from that
+  turn. Immediately before provider reservation, `turn:start` atomically claims and clears that
+  scoped durable seed, then uses the claimed values instead of renderer input. A start failure still
+  leaves the seed consumed; retries must never branch from the source session again.
+- **Native speech is a fixed-selector capability.** `speech:control` maps the closed `start`/`stop`
+  union to macOS first-responder selectors and never accepts response text or a selector from the
+  renderer. Non-macOS calls fail through the typed IPC error boundary.
 
 ## Phase 3 divergence (decision 2 — reserved events stay unused)
 The reserved broadcast events `Events['pty:data']` and `Events['run:log']` are **typed but never

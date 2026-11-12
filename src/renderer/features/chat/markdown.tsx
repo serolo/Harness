@@ -17,20 +17,35 @@ import { FileReferencePill } from './FileReferencePill';
 export interface MarkdownProps {
   text: string;
   onOpenFile?: (path: string) => void;
+  leadingInlineSubstitution?: {
+    text: string;
+    replacement: React.ReactNode;
+  };
+}
+
+interface InlineSubstitutionContext {
+  pending: boolean;
+  text: string;
+  replacement: React.ReactNode;
 }
 
 /** Render agent markdown text as safe React elements. */
 export function Markdown({
   text,
   onOpenFile,
+  leadingInlineSubstitution,
 }: MarkdownProps): React.JSX.Element {
-  return <>{renderBlocks(text, onOpenFile)}</>;
+  const substitution = leadingInlineSubstitution
+    ? { ...leadingInlineSubstitution, pending: true }
+    : undefined;
+  return <>{renderBlocks(text, onOpenFile, substitution)}</>;
 }
 
 /** Split into fenced-code vs prose blocks, preserving order. */
 function renderBlocks(
   text: string,
   onOpenFile?: (path: string) => void,
+  substitution?: InlineSubstitutionContext,
 ): React.ReactNode[] {
   const out: React.ReactNode[] = [];
   // Split on fenced code blocks: ```lang\n...\n```
@@ -41,7 +56,12 @@ function renderBlocks(
   while ((match = fenceRe.exec(text)) !== null) {
     if (match.index > lastIndex) {
       out.push(
-        ...renderProse(text.slice(lastIndex, match.index), key, onOpenFile),
+        ...renderProse(
+          text.slice(lastIndex, match.index),
+          key,
+          onOpenFile,
+          substitution,
+        ),
       );
       key += 1;
     }
@@ -50,7 +70,9 @@ function renderBlocks(
     lastIndex = fenceRe.lastIndex;
   }
   if (lastIndex < text.length) {
-    out.push(...renderProse(text.slice(lastIndex), key, onOpenFile));
+    out.push(
+      ...renderProse(text.slice(lastIndex), key, onOpenFile, substitution),
+    );
   }
   return out;
 }
@@ -72,6 +94,7 @@ function renderProse(
   prose: string,
   baseKey: number,
   onOpenFile?: (path: string) => void,
+  substitution?: InlineSubstitutionContext,
 ): React.ReactNode[] {
   const out: React.ReactNode[] = [];
   const lines = prose.split('\n');
@@ -98,7 +121,7 @@ function renderProse(
         React.createElement(
           `h${level}`,
           { key: `${baseKey}-h-${key}`, className },
-          renderInline(heading[2], onOpenFile),
+          renderInline(heading[2], onOpenFile, substitution),
         ),
       );
       key += 1;
@@ -114,7 +137,9 @@ function renderProse(
         const item = /^\s*([-*+]|\d+\.)\s+(.+)$/.exec(lines[index]);
         if (!item || /^\d+\.$/.test(item[1]) !== ordered) break;
         items.push(
-          <li key={items.length}>{renderInline(item[2], onOpenFile)}</li>,
+          <li key={items.length}>
+            {renderInline(item[2], onOpenFile, substitution)}
+          </li>,
         );
         index += 1;
       }
@@ -164,7 +189,7 @@ function renderProse(
                     key={cellIndex}
                     className="border-b border-border-1 px-3 py-2 font-semibold"
                   >
-                    {renderInline(cell, onOpenFile)}
+                    {renderInline(cell, onOpenFile, substitution)}
                   </th>
                 ))}
               </tr>
@@ -177,7 +202,11 @@ function renderProse(
                 >
                   {headers.map((_, cellIndex) => (
                     <td key={cellIndex} className="px-3 py-2 align-top">
-                      {renderInline(row[cellIndex] ?? '', onOpenFile)}
+                      {renderInline(
+                        row[cellIndex] ?? '',
+                        onOpenFile,
+                        substitution,
+                      )}
                     </td>
                   ))}
                 </tr>
@@ -207,7 +236,7 @@ function renderProse(
         key={`${baseKey}-p-${key}`}
         className="my-3 whitespace-pre-wrap text-md leading-relaxed text-fg-1"
       >
-        {renderInline(paragraph.join('\n'), onOpenFile)}
+        {renderInline(paragraph.join('\n'), onOpenFile, substitution)}
       </p>,
     );
     key += 1;
@@ -237,6 +266,7 @@ function isTableDivider(line: string): boolean {
 function renderInline(
   text: string,
   onOpenFile?: (path: string) => void,
+  substitution?: InlineSubstitutionContext,
 ): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
   // Order matters: inline code first (its contents are literal), then link, bold, italic.
@@ -247,10 +277,11 @@ function renderInline(
   while ((match = re.exec(text)) !== null) {
     if (match.index > lastIndex) {
       nodes.push(
-        ...renderFileReferences(
+        ...renderPlainText(
           text.slice(lastIndex, match.index),
           key,
           onOpenFile,
+          substitution,
         ),
       );
     }
@@ -311,9 +342,40 @@ function renderInline(
     lastIndex = re.lastIndex;
   }
   if (lastIndex < text.length) {
-    nodes.push(...renderFileReferences(text.slice(lastIndex), key, onOpenFile));
+    nodes.push(
+      ...renderPlainText(text.slice(lastIndex), key, onOpenFile, substitution),
+    );
   }
   return nodes;
+}
+
+function renderPlainText(
+  text: string,
+  baseKey: number,
+  onOpenFile?: (path: string) => void,
+  substitution?: InlineSubstitutionContext,
+): React.ReactNode[] {
+  if (!substitution?.pending) {
+    return renderFileReferences(text, baseKey, onOpenFile);
+  }
+
+  // This seam is deliberately consumed by the first plain-text node only. It cannot
+  // replace a later occurrence or alter Markdown block/inline parsing for other callers.
+  substitution.pending = false;
+  const leadingWhitespace = /^\s*/.exec(text)?.[0] ?? '';
+  const invocationStart = leadingWhitespace.length;
+  if (!text.startsWith(substitution.text, invocationStart)) {
+    return renderFileReferences(text, baseKey, onOpenFile);
+  }
+
+  const remainder = text.slice(invocationStart + substitution.text.length);
+  return [
+    leadingWhitespace,
+    <React.Fragment key={`inline-prefix-${baseKey}`}>
+      {substitution.replacement}
+    </React.Fragment>,
+    ...renderFileReferences(remainder, baseKey + 1, onOpenFile),
+  ];
 }
 
 function renderInlineCode(

@@ -80,6 +80,9 @@ interface ChatContext {
   turnIds: string[];
   /** `null` means this window must begin a fresh agent session. */
   initialSessionId?: string | null;
+  forkSession?: boolean;
+  initialHarness?: ChatContextRecord['initialHarness'];
+  initialModel?: string | null;
 }
 
 /** A tab id: a persisted chat-context id, a `task:<id>` tab, or a `file:<path>` tab. */
@@ -92,6 +95,9 @@ function toChatContext(record: ChatContextRecord): ChatContext {
     label: record.label,
     turnIds: [],
     initialSessionId: record.initialSessionId,
+    forkSession: record.forkSession,
+    initialHarness: record.initialHarness,
+    initialModel: record.initialModel,
   };
 }
 
@@ -409,6 +415,7 @@ export function ChatPanel({
   const [fileTabs, setFileTabs] = useState<FileTab[]>([]);
   const [chatContexts, setChatContexts] = useState<ChatContext[]>([]);
   const [activeTab, setActiveTab] = useState<ActiveTab | null>(null);
+  const [defaultModeRevision, setDefaultModeRevision] = useState(0);
   const [editingContextId, setEditingContextId] = useState<string | null>(null);
   const [contextNameDraft, setContextNameDraft] = useState('');
   const streamingTurnIds = new Set(
@@ -819,6 +826,16 @@ export function ChatPanel({
     );
   };
 
+  const forkTurn = async (turnId: string): Promise<void> => {
+    if (!workspaceId) throw new Error('workspace unavailable');
+    const created = toChatContext(
+      await invoke('chat:contexts:fork', { workspaceId, turnId }),
+    );
+    setChatContexts((contexts) => [...contexts, created]);
+    lastActiveChatTabByWorkspace.current.set(workspaceId, created.id);
+    setActiveTab(created.id);
+  };
+
   const closeChatContext = async (id: string): Promise<void> => {
     const closingContext = chatContexts.find((context) => context.id === id);
     if (!closingContext) return;
@@ -928,6 +945,8 @@ export function ChatPanel({
     contextTurns.length === 0
       ? activeContext?.initialSessionId
       : contextTurns.at(-1)?.sessionId;
+  const isPendingFork =
+    contextTurns.length === 0 && activeContext?.forkSession === true;
   const promptForActiveContext = (prompt: string) =>
     prepareSessionRecoveryPrompt(prompt, contextTurns, contextSessionId);
   // The `contextId` a new turn should be filed under. A `task:` tab is synthetic — it has
@@ -1264,6 +1283,7 @@ export function ChatPanel({
               })()
             }
             onApprovePlan={() => {
+              setDefaultModeRevision((revision) => revision + 1);
               const approval =
                 'The plan is approved. Start implementing it now.';
               const prepared = promptForActiveContext(approval);
@@ -1280,6 +1300,7 @@ export function ChatPanel({
               );
             }}
             onHandoffPlan={(plan) => void handoffPlan(plan)}
+            onForkTurn={(turnId) => forkTurn(turnId)}
           />
           <WorkspaceCreationTerminal workspaceId={workspaceId} />
           <WorkspaceArchiveTerminal workspaceId={workspaceId} />
@@ -1288,7 +1309,19 @@ export function ChatPanel({
             disabled={activeContext === undefined}
             workspaceId={workspaceId}
             contextId={activeContext?.id}
+            defaultModeRevision={defaultModeRevision}
             turns={contextTurns}
+            initialHarness={
+              isPendingFork
+                ? (activeContext?.initialHarness ?? undefined)
+                : undefined
+            }
+            initialModel={
+              isPendingFork
+                ? (activeContext?.initialModel ?? undefined)
+                : undefined
+            }
+            modelSelectionLocked={isPendingFork}
             onSend={(
               prompt,
               attachments,
@@ -1300,16 +1333,40 @@ export function ChatPanel({
             ) => {
               nameContextFromFirstMessage(displayPrompt ?? prompt);
               const prepared = promptForActiveContext(prompt);
+              if (isPendingFork && activeContextId !== undefined) {
+                // Main consumes the durable seed atomically when this request is
+                // accepted. Mirror that one-shot transition immediately so local
+                // clear/retry flows cannot offer the source branch again while the
+                // refreshed context list is still in flight.
+                setChatContexts((contexts) =>
+                  contexts.map((context) =>
+                    context.id === activeContextId
+                      ? {
+                          ...context,
+                          initialSessionId: null,
+                          forkSession: false,
+                          initialHarness: null,
+                          initialModel: null,
+                        }
+                      : context,
+                  ),
+                );
+              }
               return sendTurn(
                 prepared.prompt,
                 attachments,
                 mode,
-                harness,
+                isPendingFork
+                  ? (activeContext?.initialHarness ?? undefined)
+                  : harness,
                 contextSessionId,
-                model,
+                isPendingFork
+                  ? (activeContext?.initialModel ?? undefined)
+                  : model,
                 effort,
                 activeContextId,
                 prepared.recovered ? (displayPrompt ?? prompt) : displayPrompt,
+                isPendingFork,
               );
             }}
             onInterrupt={() => interrupt(activeContext?.id)}

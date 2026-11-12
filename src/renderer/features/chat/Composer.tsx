@@ -63,12 +63,22 @@ import {
   CODEX_EFFORT_OPTIONS,
   type EffortOption,
 } from './effortCatalog';
+import {
+  commandDescription,
+  commandOrigin,
+  commandPrefix,
+  SlashCommandDetails,
+} from './SlashCommandDetails';
 
 export interface ComposerProps {
   isBusy: boolean;
   workspaceId?: string | null;
   contextId?: string;
+  defaultModeRevision?: number;
   turns?: RenderedTurn[];
+  initialHarness?: HarnessId;
+  initialModel?: string;
+  modelSelectionLocked?: boolean;
   disabled?: boolean;
   onSend: (
     prompt: string,
@@ -118,7 +128,7 @@ function defaultModelIdForHarness(
 }
 
 function slashQuery(input: string): string | null {
-  const match = /^\/([A-Za-z0-9_-]*)$/.exec(input);
+  const match = /^\/([A-Za-z0-9_:-]*)$/.exec(input);
   return match?.[1] ?? null;
 }
 
@@ -166,51 +176,21 @@ function encodeMentionPath(path: string): string {
   return path.replace(/([\\\s@])/g, '\\$1');
 }
 
-function commandDescription(command: SlashCommand): string {
-  if (command.description !== undefined && command.description.trim() !== '') {
-    return command.description;
-  }
-  return command.template.split('\n').find((line) => line.trim() !== '') ?? '';
-}
-
-function commandOrigin(command: SlashCommand): string {
-  const provider =
-    command.provider === 'codex'
-      ? 'Codex'
-      : command.provider === 'claude_code'
-        ? 'Claude'
-        : undefined;
-  const source =
-    command.source === 'native_skill'
-      ? 'skill'
-      : command.source === 'native_command'
-        ? 'command'
-        : command.source === 'configured_prompt'
-          ? 'configured prompt'
-          : command.source === 'builtin'
-            ? 'Harness built-in'
-            : undefined;
-  const scope =
-    command.provenance === 'workspace'
-      ? 'workspace'
-      : command.provenance === 'repository'
-        ? 'repository'
-        : command.provenance === 'user'
-          ? 'user'
-          : command.provenance === 'admin'
-            ? 'admin'
-            : undefined;
-  return [provider, source, scope].filter(Boolean).join(' · ');
-}
-
-function commandPrefix(command: SlashCommand): '/' | '$' {
-  return command.invocation === 'dollar' ? '$' : '/';
-}
-
 function commandMatchesText(command: SlashCommand, input: string): boolean {
   const invocation = `${commandPrefix(command)}${command.name}`;
   const trimmed = input.trim();
   return trimmed === invocation || trimmed.startsWith(`${invocation} `);
+}
+
+function skillArgumentHint(
+  command: SlashCommand | null,
+  input: string,
+): string | null {
+  if (command === null) return null;
+  const hint = command.argumentHint?.trim();
+  if (hint === undefined || hint === '') return null;
+  const emptyInvocation = `${commandPrefix(command)}${command.name} `;
+  return input === emptyInvocation ? hint : null;
 }
 
 function compactNumber(value: number): string {
@@ -664,7 +644,11 @@ export function Composer({
   isBusy,
   workspaceId,
   contextId,
+  defaultModeRevision = 0,
   turns,
+  initialHarness,
+  initialModel,
+  modelSelectionLocked = false,
   disabled,
   onSend,
   onInterrupt,
@@ -730,6 +714,8 @@ export function Composer({
   const plusPickerRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
   const mentionListboxId = useId();
+  const slashListboxId = useId();
+  const slashOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const dragDepthRef = useRef(0);
   const sentTextHistoryRef = useRef<string[]>([]);
   const sentTextHistoryIndexRef = useRef(-1);
@@ -810,6 +796,14 @@ export function Composer({
         : (modesByContextRef.current[context] ?? 'default'),
     );
   }, [contextId, selectedWorkspaceId]);
+
+  useEffect(() => {
+    // Approval originates in Transcript, outside this component. Reset the cache too so
+    // returning to the approved context cannot restore its now-stale plan choice.
+    const context = activeModeContextRef.current;
+    if (context !== null) modesByContextRef.current[context] = 'default';
+    setMode('default');
+  }, [defaultModeRevision]);
 
   // Composer state belongs to one workspace+chat context. The component itself survives
   // tab navigation, so swap in the destination context's cached draft and close transient UI. A
@@ -915,6 +909,24 @@ export function Composer({
     const timeout = window.setTimeout(() => setModelSwitchNotice(false), 5_000);
     return () => window.clearTimeout(timeout);
   }, [modelSwitchNotice]);
+
+  useEffect(() => {
+    if (initialHarness === undefined) return;
+    const initialOption = PROVIDER_MODEL_GROUPS.flatMap(
+      (group) => group.options,
+    ).find(
+      (option) =>
+        option.harness === initialHarness &&
+        (option.id === initialModel || option.model === initialModel),
+    );
+    setSelectedHarness(initialHarness);
+    setSelectedProviderModel(
+      initialOption?.id ??
+        initialModel ??
+        defaultModelIdForHarness(initialHarness),
+    );
+    modelSelectionInitializedRef.current = true;
+  }, [contextId, initialHarness, initialModel]);
 
   useEffect(() => {
     const preferences = readModelPreferences();
@@ -1065,6 +1077,11 @@ export function Composer({
     [activeSlashQuery, slashCommands],
   );
   const slashOpen = activeSlashQuery !== null;
+  const selectedSlashCommand = selectedSlashCommandRef.current;
+  const selectedSlashCommandActive =
+    selectedSlashCommand !== null &&
+    commandMatchesText(selectedSlashCommand, text);
+  const argumentHint = skillArgumentHint(selectedSlashCommand, text);
   const mention = activeFileMention(text, caret);
   const mentionOpen =
     !mentionDismissed &&
@@ -1251,7 +1268,25 @@ export function Composer({
 
   function chooseSlash(command: SlashCommand): void {
     selectedSlashCommandRef.current = command;
-    setText(`${commandPrefix(command)}${command.name} `);
+    const nextText = `${commandPrefix(command)}${command.name} `;
+    setText(nextText);
+    setCaret(nextText.length);
+    focusComposerInput();
+  }
+
+  function focusSlashOption(index: number): void {
+    const option = slashOptionRefs.current[index];
+    if (option === undefined || option === null) return;
+    setSlashActive(index);
+    option.focus();
+  }
+
+  function focusComposerInput(): void {
+    const input = composerRef.current?.querySelector('textarea');
+    input?.focus();
+    window.requestAnimationFrame(() => {
+      input?.setSelectionRange(input.value.length, input.value.length);
+    });
   }
 
   function chooseMention(entry: WorkspaceDirectoryEntry): void {
@@ -1527,6 +1562,9 @@ export function Composer({
           <div
             className="absolute bottom-[calc(100%+8px)] left-0 right-0 z-20 max-h-[360px] overflow-y-auto rounded-4 border border-border-1 bg-surface-panel shadow-4"
             data-testid="slash-menu"
+            role="listbox"
+            id={slashListboxId}
+            aria-label="Commands and skills"
           >
             {slashLoading ? (
               <div className="px-4 py-3 text-sm text-fg-3">
@@ -1538,31 +1576,70 @@ export function Composer({
               </div>
             ) : (
               slashMatches.map((command, index) => (
-                <button
+                <Tooltip
                   key={`${command.name}:${command.source ?? 'unknown'}:${command.provider ?? 'none'}:${command.provenance ?? 'unknown'}:${index}`}
-                  type="button"
-                  className={`flex w-full items-baseline px-4 py-3 text-left transition-colors duration-fast ease-out ${
-                    index === slashActive ? 'bg-bg-3' : 'hover:bg-bg-3'
-                  }`}
-                  data-testid={`slash-command-${command.name}`}
-                  data-command-source={command.source}
-                  data-command-provider={command.provider}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => chooseSlash(command)}
+                  content={<SlashCommandDetails command={command} />}
+                  side="top"
+                  asChild
                 >
-                  <span className="min-w-[120px] text-xs font-semibold text-fg-1">
-                    <span className="font-mono font-normal text-fg-3">
-                      {commandPrefix(command)}
+                  <button
+                    ref={(element) => {
+                      slashOptionRefs.current[index] = element;
+                    }}
+                    type="button"
+                    className={`flex w-full items-baseline px-4 py-3 text-left transition-colors duration-fast ease-out ${
+                      index === slashActive ? 'bg-bg-3' : 'hover:bg-bg-3'
+                    }`}
+                    role="option"
+                    id={`${slashListboxId}-option-${index}`}
+                    aria-selected={index === slashActive}
+                    tabIndex={index === slashActive ? 0 : -1}
+                    data-testid={`slash-command-${command.name}`}
+                    data-command-source={command.source}
+                    data-command-provider={command.provider}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => chooseSlash(command)}
+                    onMouseEnter={() => setSlashActive(index)}
+                    onFocus={() => setSlashActive(index)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'ArrowDown') {
+                        event.preventDefault();
+                        focusSlashOption((index + 1) % slashMatches.length);
+                        return;
+                      }
+                      if (event.key === 'ArrowUp') {
+                        event.preventDefault();
+                        focusSlashOption(
+                          (index - 1 + slashMatches.length) %
+                            slashMatches.length,
+                        );
+                        return;
+                      }
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        chooseSlash(command);
+                        return;
+                      }
+                      if (event.key === 'Escape') {
+                        event.preventDefault();
+                        focusComposerInput();
+                      }
+                    }}
+                  >
+                    <span className="min-w-[120px] text-xs font-semibold text-fg-1">
+                      <span className="font-mono font-normal text-fg-3">
+                        {commandPrefix(command)}
+                      </span>
+                      {command.name}
                     </span>
-                    {command.name}
-                  </span>
-                  <span className="ml-4 truncate text-[11px] text-fg-3">
-                    {commandDescription(command)}
-                    {commandOrigin(command)
-                      ? ` · ${commandOrigin(command)}`
-                      : ''}
-                  </span>
-                </button>
+                    <span className="ml-4 truncate text-[11px] text-fg-3">
+                      {commandDescription(command)}
+                      {commandOrigin(command)
+                        ? ` · ${commandOrigin(command)}`
+                        : ''}
+                    </span>
+                  </button>
+                </Tooltip>
               ))
             )}
           </div>
@@ -1588,162 +1665,200 @@ export function Composer({
               setAttachments((prev) => prev.filter((_, idx) => idx !== i))
             }
           />
-          <Textarea
-            className="min-h-[118px] w-full resize-none border-0 bg-transparent px-5 py-4 text-[19px] leading-7 shadow-none focus:border-transparent focus:shadow-none"
-            style={{ resize: 'none' }}
-            rows={4}
-            placeholder="Ask to make changes, @mention files, run /commands"
-            value={text}
-            disabled={disabled}
-            data-testid="composer-input"
-            role="combobox"
-            aria-autocomplete="list"
-            aria-controls={mentionListboxId}
-            aria-expanded={mentionOpen}
-            aria-activedescendant={
-              mentionOpen && mentionMatches[mentionActive] !== undefined
-                ? `${mentionListboxId}-option-${mentionActive}`
-                : undefined
-            }
-            onChange={(e) => {
-              if (
-                selectedSlashCommandRef.current !== null &&
-                !commandMatchesText(
-                  selectedSlashCommandRef.current,
-                  e.target.value,
-                )
-              ) {
-                selectedSlashCommandRef.current = null;
+          <div className="relative">
+            {argumentHint !== null ? (
+              <div
+                className="pointer-events-none absolute inset-x-0 top-0 min-h-[118px] whitespace-pre-wrap break-words px-5 py-4 font-ui"
+                style={{ fontSize: '16px', lineHeight: '24px' }}
+                data-testid="composer-skill-argument-hint"
+                aria-hidden="true"
+              >
+                <span className="text-fg-1">{text}</span>
+                <span className="text-fg-3">{argumentHint}</span>
+              </div>
+            ) : null}
+            <Textarea
+              className={`relative min-h-[118px] w-full resize-none border-0 bg-transparent px-5 py-4 shadow-none focus:border-transparent focus:shadow-none ${
+                argumentHint === null ? '' : '!text-transparent caret-fg-1'
+              }`}
+              style={{ resize: 'none', fontSize: '16px', lineHeight: '24px' }}
+              rows={4}
+              placeholder="Ask to make changes, @mention files, run /commands"
+              value={text}
+              spellCheck={!selectedSlashCommandActive}
+              disabled={disabled}
+              data-testid="composer-input"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-controls={
+                mentionOpen
+                  ? mentionListboxId
+                  : slashOpen
+                    ? slashListboxId
+                    : undefined
               }
-              setText(e.target.value);
-              setCaret(e.target.selectionStart ?? e.target.value.length);
-              setMentionDismissed(false);
-            }}
-            onSelect={(e) => {
-              setCaret(e.currentTarget.selectionStart ?? text.length);
-              setMentionDismissed(false);
-            }}
-            onKeyDown={(e) => {
-              if (mentionOpen) {
-                if (e.key === 'ArrowDown') {
-                  e.preventDefault();
-                  setMentionActive((previous) =>
-                    mentionMatches.length === 0
-                      ? 0
-                      : (previous + 1) % mentionMatches.length,
-                  );
-                  return;
+              aria-expanded={mentionOpen || slashOpen}
+              aria-activedescendant={
+                mentionOpen && mentionMatches[mentionActive] !== undefined
+                  ? `${mentionListboxId}-option-${mentionActive}`
+                  : slashOpen && slashMatches[slashActive] !== undefined
+                    ? `${slashListboxId}-option-${slashActive}`
+                    : undefined
+              }
+              onChange={(e) => {
+                if (
+                  selectedSlashCommandRef.current !== null &&
+                  !commandMatchesText(
+                    selectedSlashCommandRef.current,
+                    e.target.value,
+                  )
+                ) {
+                  selectedSlashCommandRef.current = null;
                 }
-                if (e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  setMentionActive((previous) =>
-                    mentionMatches.length === 0
-                      ? 0
-                      : (previous - 1 + mentionMatches.length) %
-                        mentionMatches.length,
-                  );
-                  return;
+                setText(e.target.value);
+                setCaret(e.target.selectionStart ?? e.target.value.length);
+                setMentionDismissed(false);
+              }}
+              onSelect={(e) => {
+                setCaret(e.currentTarget.selectionStart ?? text.length);
+                setMentionDismissed(false);
+              }}
+              onFocus={(e) => {
+                // Synthetic focus events should agree with the native active element so
+                // Shift+Tab can keep the browser's normal backwards-navigation behavior.
+                if (document.activeElement !== e.currentTarget) {
+                  e.currentTarget.focus();
                 }
-                if (e.key === 'Enter' || e.key === 'Tab') {
-                  if (mentionMatches[mentionActive] !== undefined) {
+              }}
+              onKeyDown={(e) => {
+                if (mentionOpen) {
+                  if (e.key === 'ArrowDown') {
                     e.preventDefault();
-                    chooseMention(mentionMatches[mentionActive]);
+                    setMentionActive((previous) =>
+                      mentionMatches.length === 0
+                        ? 0
+                        : (previous + 1) % mentionMatches.length,
+                    );
                     return;
                   }
-                  if (mentionLoading || !mentionResultsReady) {
+                  if (e.key === 'ArrowUp') {
                     e.preventDefault();
+                    setMentionActive((previous) =>
+                      mentionMatches.length === 0
+                        ? 0
+                        : (previous - 1 + mentionMatches.length) %
+                          mentionMatches.length,
+                    );
+                    return;
+                  }
+                  if (e.key === 'Enter' || e.key === 'Tab') {
+                    if (mentionMatches[mentionActive] !== undefined) {
+                      e.preventDefault();
+                      chooseMention(mentionMatches[mentionActive]);
+                      return;
+                    }
+                    if (mentionLoading || !mentionResultsReady) {
+                      e.preventDefault();
+                      return;
+                    }
+                  }
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setMentionDismissed(true);
                     return;
                   }
                 }
-                if (e.key === 'Escape') {
-                  e.preventDefault();
-                  setMentionDismissed(true);
-                  return;
-                }
-              }
-              if (slashOpen) {
-                if (e.key === 'ArrowDown') {
-                  e.preventDefault();
-                  setSlashActive((prev) =>
-                    slashMatches.length === 0
-                      ? 0
-                      : (prev + 1) % slashMatches.length,
-                  );
-                  return;
-                }
-                if (e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  setSlashActive((prev) =>
-                    slashMatches.length === 0
-                      ? 0
-                      : (prev - 1 + slashMatches.length) % slashMatches.length,
-                  );
-                  return;
-                }
-                if (e.key === 'Enter' || e.key === 'Tab') {
-                  e.preventDefault();
-                  if (
-                    e.key === 'Enter' &&
-                    parseSlash(e.currentTarget.value.trim())?.name === 'clear'
-                  ) {
-                    send();
-                  } else if (slashMatches[slashActive] !== undefined) {
-                    chooseSlash(slashMatches[slashActive]);
+                if (slashOpen) {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setSlashActive((prev) =>
+                      slashMatches.length === 0
+                        ? 0
+                        : (prev + 1) % slashMatches.length,
+                    );
+                    return;
                   }
-                  return;
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setSlashActive((prev) =>
+                      slashMatches.length === 0
+                        ? 0
+                        : (prev - 1 + slashMatches.length) %
+                          slashMatches.length,
+                    );
+                    return;
+                  }
+                  if (e.key === 'Tab' && !e.shiftKey) {
+                    if (slashMatches[slashActive] !== undefined) {
+                      e.preventDefault();
+                      focusSlashOption(slashActive);
+                    }
+                    return;
+                  }
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (
+                      parseSlash(e.currentTarget.value.trim())?.name === 'clear'
+                    ) {
+                      send();
+                    } else if (slashMatches[slashActive] !== undefined) {
+                      chooseSlash(slashMatches[slashActive]);
+                    }
+                    return;
+                  }
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setText('');
+                    return;
+                  }
                 }
-                if (e.key === 'Escape') {
+                if (
+                  e.key === 'ArrowUp' &&
+                  (e.currentTarget.value.length === 0 ||
+                    sentTextHistoryIndexRef.current >= 0) &&
+                  sentTextHistoryRef.current.length > 0
+                ) {
                   e.preventDefault();
-                  setText('');
+                  if (sentTextHistoryIndexRef.current === -1) {
+                    preHistoryDraftRef.current = e.currentTarget.value;
+                  }
+                  sentTextHistoryIndexRef.current = Math.min(
+                    sentTextHistoryIndexRef.current + 1,
+                    sentTextHistoryRef.current.length - 1,
+                  );
+                  setText(
+                    sentTextHistoryRef.current[
+                      sentTextHistoryRef.current.length -
+                        1 -
+                        sentTextHistoryIndexRef.current
+                    ],
+                  );
                   return;
                 }
-              }
-              if (
-                e.key === 'ArrowUp' &&
-                (e.currentTarget.value.length === 0 ||
-                  sentTextHistoryIndexRef.current >= 0) &&
-                sentTextHistoryRef.current.length > 0
-              ) {
-                e.preventDefault();
-                if (sentTextHistoryIndexRef.current === -1) {
-                  preHistoryDraftRef.current = e.currentTarget.value;
+                if (
+                  e.key === 'ArrowDown' &&
+                  sentTextHistoryIndexRef.current >= 0
+                ) {
+                  e.preventDefault();
+                  sentTextHistoryIndexRef.current -= 1;
+                  setText(
+                    sentTextHistoryIndexRef.current === -1
+                      ? preHistoryDraftRef.current
+                      : sentTextHistoryRef.current[
+                          sentTextHistoryRef.current.length -
+                            1 -
+                            sentTextHistoryIndexRef.current
+                        ],
+                  );
+                  return;
                 }
-                sentTextHistoryIndexRef.current = Math.min(
-                  sentTextHistoryIndexRef.current + 1,
-                  sentTextHistoryRef.current.length - 1,
-                );
-                setText(
-                  sentTextHistoryRef.current[
-                    sentTextHistoryRef.current.length -
-                      1 -
-                      sentTextHistoryIndexRef.current
-                  ],
-                );
-                return;
-              }
-              if (
-                e.key === 'ArrowDown' &&
-                sentTextHistoryIndexRef.current >= 0
-              ) {
-                e.preventDefault();
-                sentTextHistoryIndexRef.current -= 1;
-                setText(
-                  sentTextHistoryIndexRef.current === -1
-                    ? preHistoryDraftRef.current
-                    : sentTextHistoryRef.current[
-                        sentTextHistoryRef.current.length -
-                          1 -
-                          sentTextHistoryIndexRef.current
-                      ],
-                );
-                return;
-              }
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                send();
-              }
-            }}
-          />
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  send();
+                }
+              }}
+            />
+          </div>
           <div
             className="flex min-w-0 items-center gap-3 px-4 pb-4"
             data-testid="composer-controls"
@@ -1764,6 +1879,7 @@ export function Composer({
                     aria-label="Select model"
                     aria-expanded={modelOpen}
                     title="Select model"
+                    disabled={modelSelectionLocked}
                     onClick={() => setModelOpen((open) => !open)}
                   >
                     <Zap className="h-5 w-5 text-fg-3" aria-hidden />

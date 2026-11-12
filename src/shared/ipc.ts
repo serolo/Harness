@@ -895,6 +895,13 @@ export interface Commands {
     };
     res: ProjectSettingsSnapshot;
   };
+  /** Create a durable chat context from authoritative persisted turn metadata. APPEND-ONLY. */
+  'chat:contexts:fork': {
+    req: { workspaceId: string; turnId: string };
+    res: ChatContextRecord;
+  };
+  /** Dispatch a fixed macOS first-responder speech action. APPEND-ONLY. */
+  'speech:control': { req: { action: 'start' | 'stop' }; res: void };
 }
 
 export type CommandChannel = keyof Commands;
@@ -1085,6 +1092,8 @@ export interface TurnStartArg {
   contextId?: string;
   /** User-facing text when `prompt` contains an expanded slash command. APPEND-ONLY. */
   displayPrompt?: string;
+  /** One-shot provider-native fork; validated against the durable chat context seed. APPEND-ONLY. */
+  forkSession?: boolean;
 }
 
 /**

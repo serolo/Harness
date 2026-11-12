@@ -126,6 +126,8 @@ interface LiveTurn {
   completeStop?: () => void;
   /** Private worker broker capability owned by this live turn. */
   workerDelegationTrace?: StartTurnOpts['workerDelegationTrace'];
+  /** Fork branch point; never persist this id as the child turn's resumable session. */
+  forkSourceSessionId?: string;
 }
 
 export interface TurnWatchdogTimeouts {
@@ -331,7 +333,9 @@ export class HarnessSupervisor {
     let turnId: string;
     try {
       turnId = await this.deps.recorder.beginTurn(workspaceId, {
-        sessionId: opts.sessionId,
+        // A provider-native fork consumes the source id as process input only. The
+        // child turn remains sessionless until the provider returns its new branch id.
+        sessionId: opts.forkSession === true ? undefined : opts.sessionId,
         mode: opts.mode,
         harness: harnessId,
         model: opts.model,
@@ -363,6 +367,8 @@ export class HarnessSupervisor {
       forceInterruptRequested,
       forceInterruptDelivered: false,
       workerDelegationTrace: opts.workerDelegationTrace,
+      forkSourceSessionId:
+        opts.forkSession === true ? opts.sessionId : undefined,
     };
     live.handleReady = new Promise<void>((resolve) => {
       live.resolveHandleReady = resolve;
@@ -591,7 +597,7 @@ export class HarnessSupervisor {
       live.forceInterruptDelivered = true;
       await (handle.forceInterrupt?.() ?? handle.interrupt());
     }
-    if (handle.sessionId) {
+    if (handle.sessionId && handle.sessionId !== live.forkSourceSessionId) {
       try {
         await this.deps.recorder.setSessionId(turnId, handle.sessionId);
       } catch (err) {
@@ -802,7 +808,10 @@ export class HarnessSupervisor {
       // A provider may publish its session metadata after startTurn() resolves (for
       // example after a slow network handshake). Adapters keep the handle current;
       // persisting again at the terminal boundary prevents that late id from being lost.
-      if (live.handle?.sessionId) {
+      if (
+        live.handle?.sessionId &&
+        live.handle.sessionId !== live.forkSourceSessionId
+      ) {
         await this.deps.recorder.setSessionId(
           live.turnId,
           live.handle.sessionId,

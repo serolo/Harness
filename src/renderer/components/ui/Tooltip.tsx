@@ -5,6 +5,8 @@ export interface TooltipProps {
   content: ReactNode;
   children: ReactNode;
   side?: 'top' | 'right' | 'bottom' | 'left';
+  /** Let an interactive child be the Radix trigger so focus semantics stay on that element. */
+  asChild?: boolean;
 }
 
 /** Shared hover/focus tooltip for compact icon and toolbar controls. */
@@ -12,12 +14,17 @@ export function Tooltip({
   content,
   children,
   side = 'top',
+  asChild = false,
 }: TooltipProps): React.JSX.Element {
   return (
     <TooltipPrimitive.Provider delayDuration={350} skipDelayDuration={100}>
       <TooltipPrimitive.Root>
         <TooltipPrimitive.Trigger asChild>
-          <span className="inline-flex min-w-0 max-w-full">{children}</span>
+          {asChild ? (
+            children
+          ) : (
+            <span className="inline-flex min-w-0 max-w-full">{children}</span>
+          )}
         </TooltipPrimitive.Trigger>
         <TooltipPrimitive.Portal>
           <TooltipPrimitive.Content

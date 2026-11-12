@@ -22,6 +22,8 @@ export interface SlashCommand {
   provenance?: 'workspace' | 'repository' | 'user' | 'admin' | 'app';
   /** Provider-native explicit invocation prefix. APPEND-ONLY. */
   invocation?: 'slash' | 'dollar';
+  /** Optional provider-authored usage suffix shown as non-input composer guidance. APPEND-ONLY. */
+  argumentHint?: string;
 }
 
 /** A parsed slash input: the command `name` and any trailing free-text `args`. */

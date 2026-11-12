@@ -278,6 +278,12 @@ export interface ChatContextsTable {
   initial_session_id: string | null; // TEXT — NULL = fresh session (no resume)
   position: number; // INTEGER NOT NULL — 0-based tab order
   created_at: number; // INTEGER NOT NULL — epoch millis
+  /** One-shot provider-native fork on this context's first turn (migration 0022). */
+  fork_session: 0 | 1;
+  /** Provider that owns `initial_session_id`; null for ordinary fresh contexts. */
+  initial_harness: HarnessId | null;
+  /** Model inherited by the first forked turn; null when the provider did not report one. */
+  initial_model: string | null;
 }
 
 /** Content-free worker evidence (migration 0021). */

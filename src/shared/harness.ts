@@ -77,6 +77,8 @@ export interface StartTurnOpts {
   workerDelegationFallbackEvents?: WorkerDelegationEvidence[];
   /** Main-prepared permission to pass Claude Code's native `--chrome` flag. APPEND-ONLY. */
   chromeEnabled?: boolean;
+  /** Fork `sessionId` into a new provider session instead of resuming it in place. APPEND-ONLY. */
+  forkSession?: boolean;
 }
 
 export interface TurnHandle {

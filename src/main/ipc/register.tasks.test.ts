@@ -51,6 +51,7 @@ import { ProjectsRepo } from '../db/repos/projects';
 import { WorkspacesRepo } from '../db/repos/workspaces';
 import { ScheduledTasksRepo } from '../db/repos/tasks';
 import { ChatContextsRepo } from '../db/repos/chatContexts';
+import { TurnsRepo } from '../db/repos/turns';
 import { registerIpc } from './register';
 import { decodeAppErrorMessage } from '@shared/errors';
 import type { AppContext } from '../context';
@@ -84,6 +85,12 @@ async function invokeCode<C extends CommandChannel>(
     const decoded = decodeAppErrorMessage(e instanceof Error ? e.message : '');
     return decoded?.code ?? 'UNKNOWN';
   }
+}
+
+async function invokeRaw(channel: string, req: unknown): Promise<unknown> {
+  const fn = capturedHandlers.get(channel) as Handler | undefined;
+  if (!fn) throw new Error(`no handler for ${channel}`);
+  return fn(FAKE_EVENT, req);
 }
 
 beforeEach(async () => {
@@ -373,7 +380,220 @@ describe('chat:contexts:close — active turn cancellation', () => {
   });
 });
 
+describe('chat:contexts:fork — authoritative source turn', () => {
+  it('creates a durable one-shot fork seed from persisted turn metadata', async () => {
+    const source = await new TurnsRepo(db).create({
+      workspaceId,
+      idx: 0,
+      status: 'completed',
+      sessionId: 'source-session',
+      harness: 'claude_code',
+      model: 'claude-fable-5',
+      mode: 'default',
+    });
+
+    const forked = (await invokeRaw('chat:contexts:fork', {
+      workspaceId,
+      turnId: source.id,
+      // Renderer-supplied provider metadata must be ignored.
+      sessionId: 'attacker-session',
+      harness: 'cursor',
+      model: 'attacker-model',
+    })) as Record<string, unknown>;
+
+    expect(forked).toMatchObject({
+      workspaceId,
+      label: 'Forked chat',
+      initialSessionId: 'source-session',
+      forkSession: true,
+      initialHarness: 'claude_code',
+      initialModel: 'claude-fable-5',
+    });
+  });
+
+  it('rejects a non-completed or non-resumable source turn', async () => {
+    const source = await new TurnsRepo(db).create({
+      workspaceId,
+      idx: 0,
+      status: 'streaming',
+      sessionId: null,
+      harness: 'cursor',
+      mode: 'default',
+    });
+
+    await expect(
+      invokeRaw('chat:contexts:fork', { workspaceId, turnId: source.id }),
+    ).rejects.toThrow();
+  });
+});
+
 describe('turn:start — instant terminal framing', () => {
+  it('claims a durable fork seed before provider start and refuses a retry', async () => {
+    const contexts = new ChatContextsRepo(db);
+    const context = await contexts.create({
+      workspaceId,
+      label: 'Forked chat',
+      initialSessionId: 'source-session',
+      forkSession: true,
+      initialHarness: 'claude_code',
+      initialModel: 'claude-fable-5',
+    });
+    let contextObservedAtProviderStart: Awaited<
+      ReturnType<ChatContextsRepo['get']>
+    > = null;
+    const startContextTurn = vi.fn(
+      async (
+        _workspaceId: string,
+        _contextId: string,
+        _opts: unknown,
+        sink: { push: (event: unknown) => void; end: () => void },
+      ) => {
+        contextObservedAtProviderStart = await contexts.get(context.id);
+        sink.push({ kind: 'turn_end' });
+        sink.end();
+        return { sessionId: 'forked-session', interrupt: vi.fn() };
+      },
+    );
+    appContext.harness = {
+      startContextTurn,
+      getContextActiveTurnId: vi.fn(() => 'forked-turn'),
+    } as unknown as AppContext['harness'];
+    const start = capturedHandlers.get('stream:start') as Handler;
+    const invokeStart = async (id: string) => {
+      const sender = {
+        send: vi.fn(),
+        isDestroyed: () => false,
+        once: vi.fn(),
+        removeListener: vi.fn(),
+      };
+      await start({ sender } as unknown as IpcMainInvokeEvent, {
+        channel: 'turn:start',
+        id,
+        arg: {
+          workspaceId,
+          contextId: context.id,
+          prompt: 'continue the fork',
+          displayPrompt: 'continue the fork',
+          attachments: [],
+          forkSession: true,
+        },
+      });
+      await vi.waitFor(() => expect(sender.send).toHaveBeenCalled());
+      return sender;
+    };
+
+    await invokeStart('44444444-4444-4444-8444-444444444444');
+
+    expect(contextObservedAtProviderStart).toMatchObject({
+      initialSessionId: null,
+      forkSession: false,
+    });
+    expect(startContextTurn).toHaveBeenCalledWith(
+      workspaceId,
+      context.id,
+      expect.objectContaining({
+        sessionId: 'source-session',
+        forkSession: true,
+        model: 'claude-fable-5',
+      }),
+      expect.anything(),
+      'claude_code',
+    );
+
+    const retry = await invokeStart('55555555-5555-4555-8555-555555555555');
+    expect(startContextTurn).toHaveBeenCalledTimes(1);
+    expect(
+      retry.send.mock.calls.some(
+        ([, frame]) => frame?.t === 'error' && frame.error?.code === 'conflict',
+      ),
+    ).toBe(true);
+  });
+
+  it('never publishes the source id when a fork handle returns it without a child id', async () => {
+    const contexts = new ChatContextsRepo(db);
+    const context = await contexts.create({
+      workspaceId,
+      label: 'Forked chat',
+      initialSessionId: 'source-session',
+      forkSession: true,
+      initialHarness: 'claude_code',
+      initialModel: 'claude-fable-5',
+    });
+    let turnSequence = 0;
+    const startContextTurn = vi.fn(
+      async (
+        _workspaceId: string,
+        _contextId: string,
+        _opts: unknown,
+        sink: { push: (event: unknown) => void; end: () => void },
+      ) => {
+        turnSequence += 1;
+        sink.push({ kind: 'turn_end' });
+        sink.end();
+        return {
+          // This is the dangerous provider outcome: no child id was emitted and the
+          // adapter accidentally echoes the branch point in its handle.
+          sessionId: turnSequence === 1 ? 'source-session' : 'fresh-session',
+          interrupt: vi.fn(),
+        };
+      },
+    );
+    appContext.harness = {
+      startContextTurn,
+      getContextActiveTurnId: vi.fn(() => `turn-${turnSequence}`),
+    } as unknown as AppContext['harness'];
+    const start = capturedHandlers.get('stream:start') as Handler;
+    const invokeStart = async (id: string, forkSession?: boolean) => {
+      const sender = {
+        send: vi.fn(),
+        isDestroyed: () => false,
+        once: vi.fn(),
+        removeListener: vi.fn(),
+      };
+      await start({ sender } as unknown as IpcMainInvokeEvent, {
+        channel: 'turn:start',
+        id,
+        arg: {
+          workspaceId,
+          contextId: context.id,
+          prompt: 'continue safely',
+          displayPrompt: 'continue safely',
+          attachments: [],
+          ...(forkSession === undefined ? {} : { forkSession }),
+        },
+      });
+      await vi.waitFor(() =>
+        expect(
+          sender.send.mock.calls.some(([, frame]) => frame?.t === 'chunk'),
+        ).toBe(true),
+      );
+      return sender.send.mock.calls.map(([, frame]) => frame);
+    };
+
+    const firstFrames = await invokeStart(
+      '66666666-6666-4666-8666-666666666666',
+      true,
+    );
+    const firstStarted = firstFrames.find(
+      (frame) => frame?.t === 'chunk' && frame.chunk?.kind === 'started',
+    )?.chunk;
+    expect(firstStarted).toMatchObject({ sessionId: '' });
+    expect(JSON.stringify(firstFrames)).not.toContain('source-session');
+
+    await invokeStart('77777777-7777-4777-8777-777777777777');
+    expect(startContextTurn).toHaveBeenNthCalledWith(
+      2,
+      workspaceId,
+      context.id,
+      expect.objectContaining({
+        sessionId: undefined,
+        forkSession: false,
+      }),
+      expect.anything(),
+      undefined,
+    );
+  });
+
   it('does not start a model when its context closes during turn preparation', async () => {
     const contexts = new ChatContextsRepo(db);
     const context = await contexts.create({

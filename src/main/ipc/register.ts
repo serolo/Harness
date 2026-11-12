@@ -24,6 +24,7 @@ import {
   dialog,
   BrowserWindow,
   ipcMain,
+  Menu,
   nativeImage,
   shell,
 } from 'electron';
@@ -77,6 +78,7 @@ import { WorkspacesRepo } from '../db/repos/workspaces';
 import { allocate as allocateWorkspaceName } from '../workspace/naming';
 import { TodosRepo } from '../db/repos/todos';
 import { ChatContextsRepo } from '../db/repos/chatContexts';
+import { TurnsRepo } from '../db/repos/turns';
 import { UsageRepo } from '../db/repos/usage';
 import { WorkerInvocationsRepo } from '../db/repos/workerInvocations';
 import { GithubClient, parseOwnerName } from '../integrations/github/client';
@@ -1341,7 +1343,7 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
         }
         await ctx.metaHarness.assertWorkspaceAvailable(arg.workspaceId);
 
-        const harnessOverride =
+        let harnessOverride =
           typeof arg.harness === 'string'
             ? (arg.harness as HarnessId)
             : undefined;
@@ -1354,12 +1356,19 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
           });
         }
 
-        const selectedHarness = harnessOverride ?? workspace.harness;
+        if (
+          arg.forkSession !== undefined &&
+          typeof arg.forkSession !== 'boolean'
+        ) {
+          throw new AppError('invalid_input', 'forkSession must be a boolean');
+        }
+        let selectedHarness = harnessOverride ?? workspace.harness;
+        let selectedModel = arg.model;
         const hasExplicitSession = Object.prototype.hasOwnProperty.call(
           arg,
           'sessionId',
         );
-        const sessionId = hasExplicitSession
+        let sessionId = hasExplicitSession
           ? typeof arg.sessionId === 'string' && arg.sessionId !== ''
             ? arg.sessionId
             : undefined
@@ -1372,6 +1381,8 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
         // turn can't be filed into another workspace's transcript. Omitted (or empty)
         // leaves the turn unowned — the task/scheduler path, which never sets it.
         let contextId: string | undefined;
+        let forkSession = false;
+        let forkSourceSessionId: string | undefined;
         if (typeof arg.contextId === 'string' && arg.contextId !== '') {
           const context = await new ChatContextsRepo(ctx.db).get(arg.contextId);
           if (!context || context.workspaceId !== arg.workspaceId) {
@@ -1381,6 +1392,27 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
             });
           }
           contextId = context.id;
+          if (context.forkSession === true) {
+            if (
+              !context.initialSessionId ||
+              (context.initialHarness !== 'claude_code' &&
+                context.initialHarness !== 'codex')
+            ) {
+              throw new AppError('conflict', 'fork seed is incomplete');
+            }
+            // The durable seed is authoritative. Never let a renderer swap the
+            // provider/session/model that main captured from the source turn.
+            sessionId = context.initialSessionId;
+            harnessOverride = context.initialHarness;
+            selectedHarness = context.initialHarness;
+            selectedModel = context.initialModel ?? undefined;
+            forkSession = true;
+          } else if (arg.forkSession === true) {
+            throw new AppError('conflict', 'chat context is not forkable');
+          }
+        }
+        if (arg.forkSession === true && contextId === undefined) {
+          throw new AppError('conflict', 'forking requires a chat context');
         }
         const opts = await ctx.turnPreparation.prepareTurn(
           workspace,
@@ -1391,9 +1423,10 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
             attachments,
             sessionId,
             mode: arg.mode,
-            model: arg.model,
+            model: selectedModel,
             effort: arg.effort,
             contextId,
+            forkSession,
           },
           'manual',
           selectedHarness,
@@ -1443,18 +1476,45 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
         // Revalidate immediately before the supervisor's synchronous reservation. A tab
         // may be confirmed closed while `prepareTurn` awaits project context; without
         // this second read that stale request could spawn a model behind the closed tab.
+        // Fork contexts additionally use a conditional update as a durable one-shot
+        // claim. Consumption happens before provider start, so a failed or retried
+        // request can never branch from the source session a second time.
         if (contextId !== undefined) {
-          const currentContext = await new ChatContextsRepo(ctx.db).get(
-            contextId,
-          );
-          if (
-            !currentContext ||
-            currentContext.workspaceId !== arg.workspaceId
-          ) {
-            throw new AppError('not_found', 'chat context not found', {
+          const contexts = new ChatContextsRepo(ctx.db);
+          if (forkSession) {
+            const seed = await contexts.claimForkSeed(
               contextId,
-              workspaceId: arg.workspaceId,
-            });
+              arg.workspaceId,
+            );
+            if (!seed) {
+              throw new AppError('conflict', 'fork seed was already consumed');
+            }
+            if (
+              !seed.initialSessionId ||
+              (seed.initialHarness !== 'claude_code' &&
+                seed.initialHarness !== 'codex')
+            ) {
+              throw new AppError('conflict', 'fork seed is incomplete');
+            }
+            // The claimed record, rather than either renderer input or the earlier
+            // planning read, is authoritative at the process-launch boundary.
+            opts.sessionId = seed.initialSessionId;
+            opts.model = seed.initialModel ?? undefined;
+            opts.forkSession = true;
+            forkSourceSessionId = seed.initialSessionId;
+            harnessOverride = seed.initialHarness;
+            selectedHarness = seed.initialHarness;
+          } else {
+            const currentContext = await contexts.get(contextId);
+            if (
+              !currentContext ||
+              currentContext.workspaceId !== arg.workspaceId
+            ) {
+              throw new AppError('not_found', 'chat context not found', {
+                contextId,
+                workspaceId: arg.workspaceId,
+              });
+            }
           }
         }
 
@@ -1489,7 +1549,10 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
         sink.push({
           kind: 'started',
           turnId,
-          sessionId: handle.sessionId,
+          // Adapters must replace a fork source with the child id, but keep the IPC
+          // boundary fail-closed if an adapter ever echoes the branch point.
+          sessionId:
+            handle.sessionId === forkSourceSessionId ? '' : handle.sessionId,
           mode: opts.mode ?? 'default',
         });
         started = true;
@@ -1945,6 +2008,23 @@ export function registerIpc(ctx: AppContext): void {
 
   handle('app:isDevelopment', async () => !app.isPackaged);
 
+  // Fixed native selectors only: response text stays in the focused renderer and
+  // never crosses the IPC boundary. AppKit speech actions are macOS-only.
+  handle('speech:control', async (req) => {
+    if (process.platform !== 'darwin') {
+      throw new AppError('invalid_input', 'native speech is unavailable');
+    }
+    if (req.action !== 'start' && req.action !== 'stop') {
+      throw new AppError(
+        'invalid_input',
+        'speech action must be start or stop',
+      );
+    }
+    Menu.sendActionToFirstResponder(
+      req.action === 'start' ? 'startSpeaking:' : 'stopSpeaking:',
+    );
+  });
+
   handle('app:resetDevelopmentData', async () => {
     if (app.isPackaged) {
       throw new AppError(
@@ -2300,6 +2380,34 @@ export function registerIpc(ctx: AppContext): void {
       workspaceId: req.workspaceId,
       label: req.label,
       initialSessionId: req.initialSessionId,
+    });
+  });
+
+  // Fork seeds come exclusively from persisted terminal-turn metadata. The renderer
+  // supplies only identities, so it cannot substitute another provider session/model.
+  handle('chat:contexts:fork', async (req) => {
+    assertWorkspaceId(req.workspaceId);
+    if (typeof req.turnId !== 'string' || req.turnId === '') {
+      throw new AppError('invalid_input', 'turnId is required');
+    }
+    const source = await new TurnsRepo(ctx.db).getById(req.turnId);
+    if (!source || source.workspaceId !== req.workspaceId) {
+      throw new AppError('not_found', 'source turn not found');
+    }
+    if (
+      source.status !== 'completed' ||
+      !source.sessionId ||
+      (source.harness !== 'claude_code' && source.harness !== 'codex')
+    ) {
+      throw new AppError('conflict', 'source turn cannot be forked');
+    }
+    return new ChatContextsRepo(ctx.db).create({
+      workspaceId: source.workspaceId,
+      label: 'Forked chat',
+      initialSessionId: source.sessionId,
+      forkSession: true,
+      initialHarness: source.harness,
+      initialModel: source.model ?? null,
     });
   });
 

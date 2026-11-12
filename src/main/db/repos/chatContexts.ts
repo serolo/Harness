@@ -22,6 +22,12 @@ export interface CreateChatContextInput {
   label?: string;
   /** Provider session the tab resumes from; null/omitted starts fresh. */
   initialSessionId?: string | null;
+  /** One-shot provider-native fork on the first turn. */
+  forkSession?: boolean;
+  /** Provider that owns the initial session seed. */
+  initialHarness?: ChatContextRecord['initialHarness'];
+  /** Model inherited by the first forked turn. */
+  initialModel?: string | null;
 }
 
 /** The label a bootstrapped or unlabelled tab gets — matches the migration's backfill. */
@@ -36,6 +42,9 @@ function rowToChatContext(row: ChatContextsTable): ChatContextRecord {
     initialSessionId: row.initial_session_id,
     position: row.position,
     createdAt: row.created_at,
+    forkSession: row.fork_session === 1,
+    initialHarness: row.initial_harness,
+    initialModel: row.initial_model,
   };
 }
 
@@ -75,6 +84,9 @@ export class ChatContextsRepo {
       initial_session_id: input.initialSessionId ?? null,
       position: await this.nextPosition(input.workspaceId),
       created_at: Date.now(),
+      fork_session: input.forkSession === true ? 1 : 0,
+      initial_harness: input.initialHarness ?? null,
+      initial_model: input.initialModel ?? null,
     };
 
     await this.db.insertInto('chat_contexts').values(row).execute();
@@ -130,6 +142,42 @@ export class ChatContextsRepo {
       .where('id', '=', id)
       .executeTakeFirst();
     return row ? rowToChatContext(row) : null;
+  }
+
+  /**
+   * Atomically consume a durable provider-fork seed. The read supplies the original
+   * provider metadata, while the conditional update is the compare-and-swap: only one
+   * contender can change `fork_session = 1`, so only that caller receives the seed.
+   * Scoping both statements to the workspace prevents a renderer-controlled context id
+   * from consuming another workspace's branch point.
+   */
+  async claimForkSeed(
+    contextId: string,
+    workspaceId: string,
+  ): Promise<ChatContextRecord | null> {
+    const row = await this.db
+      .selectFrom('chat_contexts')
+      .selectAll()
+      .where('id', '=', contextId)
+      .where('workspace_id', '=', workspaceId)
+      .where('fork_session', '=', 1)
+      .executeTakeFirst();
+    if (!row) return null;
+
+    const result = await this.db
+      .updateTable('chat_contexts')
+      .set({
+        fork_session: 0,
+        initial_session_id: null,
+        initial_harness: null,
+        initial_model: null,
+      })
+      .where('id', '=', contextId)
+      .where('workspace_id', '=', workspaceId)
+      .where('fork_session', '=', 1)
+      .executeTakeFirst();
+
+    return result.numUpdatedRows === 1n ? rowToChatContext(row) : null;
   }
 
   /** All rows for a workspace in tab order; `created_at` breaks a `position` tie stably. */

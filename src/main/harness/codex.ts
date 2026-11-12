@@ -204,7 +204,10 @@ export class CodexHarness implements Harness {
       logger.warn(`[harness:codex] ${msg}`),
     );
 
-    let sessionId = opts.sessionId ?? '';
+    const forkSourceSessionId =
+      opts.forkSession === true ? opts.sessionId : undefined;
+    let sessionId =
+      forkSourceSessionId === undefined ? (opts.sessionId ?? '') : '';
     let terminalEmitted = false;
     let textEmitted = false;
     let settled = false;
@@ -245,6 +248,7 @@ export class CodexHarness implements Harness {
           }
           for (const result of normalizeCodex(obj)) {
             if (result.type === 'session') {
+              if (result.sessionId === forkSourceSessionId) continue;
               sessionId = result.sessionId;
               resolveHandle(); // session known → the handle is now authoritative
             } else {
@@ -358,7 +362,10 @@ export class CodexHarness implements Harness {
       logger.warn(`[harness:codex] ${msg}`),
     );
 
-    let sessionId = opts.sessionId ?? '';
+    const forkSourceSessionId =
+      opts.forkSession === true ? opts.sessionId : undefined;
+    let sessionId =
+      forkSourceSessionId === undefined ? (opts.sessionId ?? '') : '';
     let terminalEmitted = false;
     let textEmitted = false;
     let settled = false;
@@ -407,6 +414,7 @@ export class CodexHarness implements Harness {
           }
           for (const result of normalizeCodex(obj)) {
             if (result.type === 'session') {
+              if (result.sessionId === forkSourceSessionId) continue;
               sessionId = result.sessionId;
               resolveHandle();
             } else {
@@ -902,7 +910,7 @@ export function buildArgs(
   // Current Codex resumes through the `exec resume <session>` subcommand. Keep
   // `--json` after the subcommand because both `exec` and `exec resume` accept it.
   const args = opts.sessionId
-    ? ['exec', 'resume', '--json']
+    ? ['exec', opts.forkSession === true ? 'fork' : 'resume', '--json']
     : ['exec', '--json'];
 
   if (opts.readOnlyMode) {

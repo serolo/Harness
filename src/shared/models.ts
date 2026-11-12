@@ -152,4 +152,10 @@ export interface ChatContextRecord {
   initialSessionId: string | null; // initial_session_id — null = fresh session (no resume)
   position: number; // 0-based tab order
   createdAt: number; // created_at — epoch millis
+  /** Run the first turn as a provider-native fork of `initialSessionId`. APPEND-ONLY. */
+  forkSession?: boolean;
+  /** Provider that owns the fork seed. APPEND-ONLY. */
+  initialHarness?: HarnessId | null;
+  /** Model inherited by the forked context's first turn. APPEND-ONLY. */
+  initialModel?: string | null;
 }

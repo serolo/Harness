@@ -464,6 +464,57 @@ describe('Claude Code adapter — PTY JSON stream fallback', () => {
     fake.exit(0);
   });
 
+  it('forks a resumed provider session without reusing its branch id', async () => {
+    const fake = fakeSpawner();
+    const harness = new ClaudeCodeHarness(fake.spawner);
+    const rec = recordingSink();
+    const forkSeed = {
+      forkSession: true,
+    } as unknown as Partial<StartTurnOpts>;
+
+    const handlePromise = harness.startTurn(
+      opts([], { sessionId: 'source-session', ...forkSeed }),
+      rec.sink,
+    );
+    await vi.waitFor(() => expect(fake.spawnOptions()).toBeDefined());
+    const configPath = fake.spawnOptions()?.env?.['HARNESS_PTY_COMMAND_CONFIG'];
+    expect(configPath).toBeDefined();
+    const launchConfig = JSON.parse(readFileSync(configPath!, 'utf8')) as {
+      args: string[];
+    };
+
+    expect(launchConfig.args).toEqual(
+      expect.arrayContaining(['--resume', 'source-session', '--fork-session']),
+    );
+    expect(launchConfig.args).not.toContain('--session-id');
+
+    appendCapturedStdout(
+      fake,
+      '{"type":"system","subtype":"init","session_id":"forked-session"}\r\n',
+    );
+    const handle = await handlePromise;
+    expect(handle.sessionId).toBe('forked-session');
+    fake.exit(0);
+  });
+
+  it('does not expose the source session when a fork exits before a child id', async () => {
+    const fake = fakeSpawner();
+    const harness = new ClaudeCodeHarness(fake.spawner);
+    const rec = recordingSink();
+    const handlePromise = harness.startTurn(
+      opts([], {
+        sessionId: 'source-session',
+        forkSession: true,
+      } as Partial<StartTurnOpts>),
+      rec.sink,
+    );
+
+    await vi.waitFor(() => expect(fake.spawnOptions()).toBeDefined());
+    fake.exit(1);
+
+    await expect(handlePromise).resolves.toMatchObject({ sessionId: '' });
+  });
+
   it('keeps a fresh turn resumable when provider startup exceeds 15 seconds', async () => {
     vi.useFakeTimers();
     try {

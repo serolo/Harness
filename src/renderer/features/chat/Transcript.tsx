@@ -2,7 +2,13 @@
 // Auto-scrolls to the bottom as new content streams in, but PAUSES auto-scroll when the
 // user has scrolled up (so reading history isn't yanked back down).
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   FolderGit2,
   GitBranch,
@@ -12,9 +18,15 @@ import {
   Ticket,
 } from 'lucide-react';
 import type { PrSummary } from '@shared/github';
-import type { AgentEvent, AgentQuestion, Usage } from '@shared/harness';
+import type {
+  AgentEvent,
+  AgentQuestion,
+  HarnessId,
+  Usage,
+} from '@shared/harness';
 import type { Project, Workspace } from '@shared/models';
 import type { JiraStatusColorRule } from '@shared/settings';
+import type { SlashCommand } from '@shared/slash';
 import type { RenderedTurn } from '@renderer/stores/chat';
 import { TextMessage } from './TextMessage';
 import { ToolCard } from './ToolCard';
@@ -38,6 +50,7 @@ import { KnowledgeProposalCard } from './KnowledgeProposalCard';
 import { KnowledgeContextCard } from './KnowledgeContextCard';
 import { KnowledgeStatusCard } from './KnowledgeStatusCard';
 import { WorkerDelegationCard } from './WorkerDelegationCard';
+import { TurnActions } from './TurnActions';
 import {
   pullRequestPresentation,
   pullRequestStatus,
@@ -127,6 +140,7 @@ export interface TranscriptProps {
   onOpenFile?: (path: string) => void;
   onApprovePlan?: () => void;
   onHandoffPlan?: (plan: string) => void;
+  onForkTurn?: (turnId: string) => void | Promise<void>;
   onAnswerQuestion?: (answer: string) => void;
   isBusy?: boolean;
   workspace?: Workspace;
@@ -396,10 +410,20 @@ function renderEvent(
   questionDisabled?: boolean,
   knowledgeSearchPosition?: { index: number; total: number },
   historicalKnowledgeSearchQuery?: string,
+  slashCommands?: readonly SlashCommand[],
+  harness?: HarnessId,
+  responseTargetId?: string,
 ): React.JSX.Element | null {
   switch (event.kind) {
     case 'user_message':
-      return <UserMessage key={key} text={visibleUserText(event.text)} />;
+      return (
+        <UserMessage
+          key={key}
+          text={visibleUserText(event.text)}
+          slashCommands={slashCommands}
+          harness={harness}
+        />
+      );
     case 'user_attachments':
       return (
         <UserAttachments
@@ -435,9 +459,8 @@ function renderEvent(
         const directQuestion = directQuestionFallback(visibleText);
         if (directQuestion) {
           const recoveredQuestions = proseQuestionFallback(directQuestion);
-          return (
+          const question = (
             <QuestionCard
-              key={key}
               questions={
                 recoveredQuestions ?? [
                   { question: cleanQuestionText(directQuestion) },
@@ -447,12 +470,19 @@ function renderEvent(
               onSubmit={onAnswerQuestion}
             />
           );
+          return responseTargetId ? (
+            <div key={key} id={responseTargetId}>
+              {question}
+            </div>
+          ) : (
+            <div key={key}>{question}</div>
+          );
         }
         const proseQuestions = proseQuestionFallback(visibleText);
         if (proseQuestions) {
           const leadIn = textBeforeTrailingChoicePrompt(visibleText);
           return (
-            <div key={key} className="space-y-3">
+            <div key={key} id={responseTargetId} className="space-y-3">
               {leadIn ? (
                 <TextMessage delta={leadIn} onOpenFile={onOpenFile} />
               ) : null}
@@ -466,11 +496,12 @@ function renderEvent(
         }
       }
       return (
-        <TextMessage
-          key={key}
-          delta={visibleModelText(event.delta)}
-          onOpenFile={onOpenFile}
-        />
+        <div key={key} id={responseTargetId}>
+          <TextMessage
+            delta={visibleModelText(event.delta)}
+            onOpenFile={onOpenFile}
+          />
+        </div>
       );
     case 'activity':
       return (
@@ -1102,6 +1133,9 @@ function renderEvents(
   onOpenFile?: (path: string) => void,
   onAnswerQuestion?: (answer: string) => void,
   questionDisabled?: boolean,
+  slashCommands?: readonly SlashCommand[],
+  harness?: HarnessId,
+  responseTargetId?: string,
 ): React.JSX.Element[] {
   const rendered: React.JSX.Element[] = [];
   const toolResults = pairToolResults(events);
@@ -1129,6 +1163,14 @@ function renderEvents(
     }),
   );
   let segmentStart = 0;
+  let finalTextIndex = -1;
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index];
+    if (event?.kind === 'text' && visibleModelText(event.delta).trim() !== '') {
+      finalTextIndex = index;
+      break;
+    }
+  }
 
   function renderActivitySegment(start: number, end: number): void {
     if (start >= end) return;
@@ -1151,6 +1193,9 @@ function renderEvents(
           questionDisabled,
           knowledgeSearchPositions.get(absoluteIndex),
           historicalKnowledgeSearchQueryByIndex.get(absoluteIndex),
+          slashCommands,
+          harness,
+          absoluteIndex === finalTextIndex ? responseTargetId : undefined,
         );
         if (item) rendered.push(item);
       });
@@ -1186,6 +1231,9 @@ function renderEvents(
         questionDisabled,
         knowledgeSearchPositions.get(absoluteIndex),
         historicalKnowledgeSearchQueryByIndex.get(absoluteIndex),
+        slashCommands,
+        harness,
+        absoluteIndex === finalTextIndex ? responseTargetId : undefined,
       );
       return item ? [item] : [];
     });
@@ -1214,6 +1262,9 @@ function renderEvents(
       questionDisabled,
       knowledgeSearchPositions.get(absoluteIndex),
       historicalKnowledgeSearchQueryByIndex.get(absoluteIndex),
+      slashCommands,
+      harness,
+      absoluteIndex === finalTextIndex ? responseTargetId : undefined,
     );
     if (item) rendered.push(item);
   }
@@ -1232,6 +1283,9 @@ function renderEvents(
       questionDisabled,
       knowledgeSearchPositions.get(index),
       historicalKnowledgeSearchQueryByIndex.get(index),
+      slashCommands,
+      harness,
+      index === finalTextIndex ? responseTargetId : undefined,
     );
     if (item) rendered.push(item);
     segmentStart = index + 1;
@@ -1247,6 +1301,7 @@ export function Transcript({
   onOpenFile,
   onApprovePlan,
   onHandoffPlan,
+  onForkTurn,
   onAnswerQuestion,
   isBusy = false,
   workspace,
@@ -1256,7 +1311,57 @@ export function Transcript({
 }: TranscriptProps): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement>(null);
   const pinnedToBottom = useRef(true);
+  const readingTurnIdRef = useRef<string | null>(null);
+  const [readingTurnId, setReadingTurnId] = useState<string | null>(null);
+  const [slashCatalog, setSlashCatalog] = useState<{
+    workspaceId: string;
+    commands: SlashCommand[];
+  } | null>(null);
   const scrollKey = transcriptScrollKey(turns);
+  const slashCommands =
+    workspaceId !== null &&
+    workspaceId !== undefined &&
+    slashCatalog?.workspaceId === workspaceId
+      ? slashCatalog.commands
+      : [];
+
+  const updateReadingTurn = useCallback((turnId: string | null): void => {
+    readingTurnIdRef.current = turnId;
+    setReadingTurnId(turnId);
+  }, []);
+
+  useEffect(() => {
+    if (readingTurnIdRef.current !== null) updateReadingTurn(null);
+    return () => {
+      if (readingTurnIdRef.current !== null) {
+        // AppKit does not emit a completion event. Stop speech when its transcript
+        // leaves the view so another workspace never inherits stale playback state.
+        void invoke('speech:control', { action: 'stop' });
+      }
+    };
+  }, [workspaceId, updateReadingTurn]);
+
+  useEffect(() => {
+    setSlashCatalog(null);
+    if (workspaceId === null || workspaceId === undefined) return;
+    let active = true;
+
+    void invoke('slash:list', { workspaceId })
+      .then((commands) => {
+        if (!active) return;
+        setSlashCatalog({
+          workspaceId,
+          commands: Array.isArray(commands) ? commands : [],
+        });
+      })
+      .catch(() => {
+        if (active) setSlashCatalog({ workspaceId, commands: [] });
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [workspaceId]);
 
   // Track whether the user is near the bottom; only auto-scroll when pinned.
   function handleScroll(): void {
@@ -1301,6 +1406,14 @@ export function Transcript({
             ? (path: string) =>
                 onOpenFile(resolveTurnFilePath(path, turn.events))
             : undefined;
+          const responseMarkdown = finalPlanText(turn.events);
+          const responseTargetId = `turn-response-${turn.turnId}`;
+          const canFork =
+            index === turns.length - 1 &&
+            turn.status === 'completed' &&
+            Boolean(turn.sessionId) &&
+            (turn.harness === 'claude_code' || turn.harness === 'codex') &&
+            onForkTurn !== undefined;
           return (
             <div
               key={turn.turnId}
@@ -1318,6 +1431,9 @@ export function Transcript({
                     ? onAnswerQuestion
                     : undefined,
                   isBusy || turn.status === 'streaming',
+                  slashCommands,
+                  turn.harness,
+                  responseTargetId,
                 )}
               </div>
               {index === turns.length - 1 &&
@@ -1333,6 +1449,31 @@ export function Transcript({
                   onApprove={onApprovePlan}
                   onHandoff={onHandoffPlan}
                   onOpenFile={openTurnFile}
+                />
+              ) : null}
+              {turn.status !== 'streaming' && responseMarkdown !== '' ? (
+                <TurnActions
+                  responseMarkdown={responseMarkdown}
+                  responseElementId={responseTargetId}
+                  canFork={canFork}
+                  onFork={canFork ? () => onForkTurn?.(turn.turnId) : undefined}
+                  isReading={readingTurnId === turn.turnId}
+                  onBeforeRead={async () => {
+                    if (
+                      readingTurnIdRef.current !== null &&
+                      readingTurnIdRef.current !== turn.turnId
+                    ) {
+                      await invoke('speech:control', { action: 'stop' });
+                      updateReadingTurn(null);
+                    }
+                  }}
+                  onReadingChange={(reading) => {
+                    if (reading) {
+                      updateReadingTurn(turn.turnId);
+                    } else if (readingTurnIdRef.current === turn.turnId) {
+                      updateReadingTurn(null);
+                    }
+                  }}
                 />
               ) : null}
               {turn.status === 'streaming' ? (

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,7 +33,7 @@ describe('discoverNativeSlashCommands', () => {
     );
     await markdown(
       join(home, '.claude', 'skills', 'frontend', 'SKILL.md'),
-      '---\nname: frontend\ndescription: Build polished interfaces\n---\n# Frontend',
+      '---\nname: frontend\ndescription: Build polished interfaces\nargument-hint: "<design-url>"\n---\n# Frontend',
     );
 
     const commands = await discoverNativeSlashCommands({
@@ -58,10 +58,449 @@ describe('discoverNativeSlashCommands', () => {
           template: '/frontend $ARGS',
           source: 'native_skill',
           invocation: 'slash',
+          argumentHint: '<design-url>',
         }),
       ]),
     );
   });
+
+  it('uses the active installed Claude plugin while preserving a workspace override', async () => {
+    const home = await tempHome();
+    const workspace = join(home, 'workspace');
+    const oldInstall = join(home, '.claude', 'plugins', 'cache', 'qa', '1.0.1');
+    const activeInstall = join(
+      home,
+      '.claude',
+      'plugins',
+      'cache',
+      'qa',
+      '1.0.2',
+    );
+    const marketplace = join(
+      home,
+      '.claude',
+      'plugins',
+      'marketplaces',
+      'w2-skills',
+      'plugins',
+      'qa',
+    );
+    const skill = (description: string, argumentHint: string) =>
+      `---\nname: ticket-verification\ndescription: ${description}\nargument-hint: "${argumentHint}"\n---\nVerify the ticket.`;
+    const command = (description: string, template: string) =>
+      `---\ndescription: ${description}\n---\n${template}`;
+
+    await markdown(
+      join(oldInstall, 'skills', 'ticket-verification', 'SKILL.md'),
+      skill('Old cached skill', '<OLD-TICKET>'),
+    );
+    await markdown(
+      join(oldInstall, 'commands', 'verify-ticket.md'),
+      command('Old cached command', 'Run OLD cached command.\n\n$ARGS'),
+    );
+    await markdown(
+      join(activeInstall, 'skills', 'ticket-verification', 'SKILL.md'),
+      skill('Active installed skill', '<ACTIVE-TICKET> on <ACTIVE-ENV>'),
+    );
+    await markdown(
+      join(activeInstall, 'commands', 'verify-ticket.md'),
+      command(
+        'Active installed command',
+        'Run ACTIVE plugin command.\n\n$ARGS',
+      ),
+    );
+    await markdown(
+      join(activeInstall, '.claude-plugin', 'plugin.json'),
+      JSON.stringify({ name: 'qa' }),
+    );
+    await markdown(
+      join(marketplace, 'skills', 'ticket-verification', 'SKILL.md'),
+      skill('Marketplace skill', '<MARKETPLACE-TICKET>'),
+    );
+    await markdown(
+      join(marketplace, 'commands', 'verify-ticket.md'),
+      command('Marketplace command', 'Run MARKETPLACE command.\n\n$ARGS'),
+    );
+    await markdown(
+      join(home, '.claude', 'plugins', 'installed_plugins.json'),
+      JSON.stringify({
+        version: 2,
+        plugins: {
+          'qa@w2-skills': [
+            {
+              scope: 'user',
+              installPath: activeInstall,
+              version: '1.0.2',
+            },
+          ],
+        },
+      }),
+    );
+    await markdown(
+      join(home, '.claude', 'settings.json'),
+      JSON.stringify({ enabledPlugins: { 'qa@w2-skills': true } }),
+    );
+    await markdown(
+      join(home, '.claude', 'skills', 'ticket-verification', 'SKILL.md'),
+      skill('User direct skill', '<USER-TICKET>'),
+    );
+    await markdown(
+      join(workspace, '.claude', 'skills', 'ticket-verification', 'SKILL.md'),
+      skill('Workspace override', '<WORKSPACE-TICKET>'),
+    );
+
+    const commands = await discoverNativeSlashCommands({
+      harness: 'claude_code',
+      homeDir: home,
+      workspaceDir: workspace,
+      adminDir: null,
+    });
+    const matches = commands.filter(
+      (command) => command.name === 'ticket-verification',
+    );
+
+    expect(matches).toHaveLength(2);
+    expect(matches.map((command) => command.provenance)).toEqual([
+      'workspace',
+      'user',
+    ]);
+    expect(matches).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          provenance: 'workspace',
+          description: 'Workspace override',
+          argumentHint: '<WORKSPACE-TICKET>',
+        }),
+        expect.objectContaining({
+          provenance: 'user',
+          description: 'User direct skill',
+          argumentHint: '<USER-TICKET>',
+        }),
+      ]),
+    );
+    expect(commands).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: 'qa:ticket-verification',
+          provenance: 'user',
+          source: 'native_skill',
+          description: 'Active installed skill',
+          template: '/qa:ticket-verification $ARGS',
+          argumentHint: '<ACTIVE-TICKET> on <ACTIVE-ENV>',
+        }),
+        expect.objectContaining({
+          name: 'qa:verify-ticket',
+          provenance: 'user',
+          source: 'native_command',
+          description: 'Active installed command',
+          template: 'Run ACTIVE plugin command.\n\n$ARGS',
+        }),
+      ]),
+    );
+    const serialized = JSON.stringify(commands);
+    expect(serialized).not.toContain('Old cached');
+    expect(serialized).not.toContain('Marketplace');
+  });
+
+  it('keeps same-leaf Claude plugin skills selectable through their plugin namespaces', async () => {
+    const home = await tempHome();
+    const qaInstall = join(
+      home,
+      '.claude',
+      'plugins',
+      'cache',
+      'w2-skills',
+      'qa',
+      '1.0.0',
+    );
+    const securityInstall = join(
+      home,
+      '.claude',
+      'plugins',
+      'cache',
+      'w2-skills',
+      'security',
+      '1.0.0',
+    );
+    await markdown(
+      join(qaInstall, 'skills', 'ticket-verification', 'SKILL.md'),
+      '---\nname: ticket-verification\ndescription: QA verification\n---\nQA.',
+    );
+    await markdown(
+      join(qaInstall, '.claude-plugin', 'plugin.json'),
+      JSON.stringify({ name: 'qa' }),
+    );
+    await markdown(
+      join(securityInstall, 'skills', 'ticket-verification', 'SKILL.md'),
+      '---\nname: ticket-verification\ndescription: Security verification\n---\nSecurity.',
+    );
+    await markdown(
+      join(securityInstall, '.claude-plugin', 'plugin.json'),
+      JSON.stringify({ name: 'security' }),
+    );
+    await markdown(
+      join(home, '.claude', 'plugins', 'installed_plugins.json'),
+      JSON.stringify({
+        version: 2,
+        plugins: {
+          'qa@w2-skills': [
+            { scope: 'user', installPath: qaInstall, version: '1.0.0' },
+          ],
+          'security@w2-skills': [
+            {
+              scope: 'user',
+              installPath: securityInstall,
+              version: '1.0.0',
+            },
+          ],
+        },
+      }),
+    );
+    await markdown(
+      join(home, '.claude', 'settings.json'),
+      JSON.stringify({
+        enabledPlugins: {
+          'qa@w2-skills': true,
+          'security@w2-skills': true,
+        },
+      }),
+    );
+
+    const commands = await discoverNativeSlashCommands({
+      harness: 'claude_code',
+      homeDir: home,
+      adminDir: null,
+    });
+
+    expect(commands).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: 'qa:ticket-verification',
+          template: '/qa:ticket-verification $ARGS',
+          description: 'QA verification',
+        }),
+        expect.objectContaining({
+          name: 'security:ticket-verification',
+          template: '/security:ticket-verification $ARGS',
+          description: 'Security verification',
+        }),
+      ]),
+    );
+  });
+
+  it('excludes an installed Claude plugin disabled by user settings', async () => {
+    const home = await tempHome();
+    const installPath = join(
+      home,
+      '.claude',
+      'plugins',
+      'cache',
+      'w2-skills',
+      'qa',
+      '1.0.0',
+    );
+    await markdown(
+      join(installPath, 'skills', 'disabled-skill', 'SKILL.md'),
+      '---\nname: disabled-skill\ndescription: Must stay hidden\n---\nHidden.',
+    );
+    await markdown(
+      join(home, '.claude', 'plugins', 'installed_plugins.json'),
+      JSON.stringify({
+        version: 2,
+        plugins: {
+          'qa@w2-skills': [{ scope: 'user', installPath, version: '1.0.0' }],
+        },
+      }),
+    );
+    await markdown(
+      join(home, '.claude', 'settings.json'),
+      JSON.stringify({ enabledPlugins: { 'qa@w2-skills': false } }),
+    );
+
+    const commands = await discoverNativeSlashCommands({
+      harness: 'claude_code',
+      homeDir: home,
+      adminDir: null,
+    });
+
+    expect(commands).not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ description: 'Must stay hidden' }),
+      ]),
+    );
+  });
+
+  it.each([
+    ['project', 'settings.json'],
+    ['local', 'settings.local.json'],
+  ] as const)(
+    'discovers a %s Claude plugin enabled from the main checkout while running in a linked worktree',
+    async (scope, settingsFile) => {
+      const home = await tempHome();
+      const mainCheckout = join(home, 'repos', 'main');
+      const linkedWorktree = join(home, 'worktrees', 'feature');
+      const linkedGitDir = join(mainCheckout, '.git', 'worktrees', 'feature');
+      const installPath = join(
+        home,
+        '.claude',
+        'plugins',
+        'cache',
+        'w2-skills',
+        'qa',
+        '1.0.0',
+      );
+
+      // Model Git's linked-worktree metadata: the worktree points at its
+      // administrative gitdir, whose commondir resolves to the main checkout.
+      await markdown(join(linkedWorktree, '.git'), `gitdir: ${linkedGitDir}\n`);
+      await markdown(join(linkedGitDir, 'commondir'), '../..\n');
+      await markdown(
+        join(mainCheckout, '.claude', settingsFile),
+        JSON.stringify({ enabledPlugins: { 'qa@w2-skills': true } }),
+      );
+      await markdown(
+        join(installPath, '.claude-plugin', 'plugin.json'),
+        JSON.stringify({ name: 'qa' }),
+      );
+      await markdown(
+        join(installPath, 'skills', 'ticket-verification', 'SKILL.md'),
+        '---\nname: ticket-verification\ndescription: Linked worktree verification\nargument-hint: "<TICKET-KEY>"\n---\nVerify.',
+      );
+      await markdown(
+        join(home, '.claude', 'plugins', 'installed_plugins.json'),
+        JSON.stringify({
+          version: 2,
+          plugins: {
+            'qa@w2-skills': [
+              {
+                scope,
+                projectPath: mainCheckout,
+                installPath,
+                version: '1.0.0',
+              },
+            ],
+          },
+        }),
+      );
+
+      const commands = await discoverNativeSlashCommands({
+        harness: 'claude_code',
+        homeDir: home,
+        workspaceDir: linkedWorktree,
+        adminDir: null,
+      });
+
+      expect(commands).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: 'qa:ticket-verification',
+            template: '/qa:ticket-verification $ARGS',
+            description: 'Linked worktree verification',
+            argumentHint: '<TICKET-KEY>',
+            source: 'native_skill',
+            provider: 'claude_code',
+            provenance: 'workspace',
+          }),
+        ]),
+      );
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'confines untrusted plugin installs and symlinks to Claude plugin storage',
+    async () => {
+      const home = await tempHome();
+      const trustedInstall = join(
+        home,
+        '.claude',
+        'plugins',
+        'cache',
+        'trusted',
+        '1.0.0',
+      );
+      const outsideInstall = join(home, 'outside-plugin');
+      const escapeTarget = join(home, 'escape-target');
+      const escapeLink = join(
+        home,
+        '.claude',
+        'plugins',
+        'cache',
+        'escape',
+        '1.0.0',
+      );
+      await markdown(
+        join(trustedInstall, 'skills', 'trusted-skill', 'SKILL.md'),
+        '---\nname: trusted-skill\ndescription: Trusted plugin skill\n---\nTrusted.',
+      );
+      await markdown(
+        join(outsideInstall, 'skills', 'outside-skill', 'SKILL.md'),
+        '---\nname: outside-skill\ndescription: Outside plugin skill\n---\nOutside.',
+      );
+      await markdown(
+        join(escapeTarget, 'skills', 'escaped-skill', 'SKILL.md'),
+        '---\nname: escaped-skill\ndescription: Escaped plugin skill\n---\nEscaped.',
+      );
+      await mkdir(dirname(escapeLink), { recursive: true });
+      await symlink(escapeTarget, escapeLink, 'dir');
+      await markdown(
+        join(home, '.claude', 'plugins', 'installed_plugins.json'),
+        JSON.stringify({
+          version: 2,
+          plugins: {
+            'trusted@market': [
+              {
+                scope: 'user',
+                installPath: trustedInstall,
+                version: '1.0.0',
+              },
+            ],
+            'outside@market': [
+              {
+                scope: 'user',
+                installPath: outsideInstall,
+                version: '1.0.0',
+              },
+            ],
+            'escape@market': [
+              {
+                scope: 'user',
+                installPath: escapeLink,
+                version: '1.0.0',
+              },
+            ],
+          },
+        }),
+      );
+      await markdown(
+        join(home, '.claude', 'settings.json'),
+        JSON.stringify({
+          enabledPlugins: {
+            'trusted@market': true,
+            'outside@market': true,
+            'escape@market': true,
+          },
+        }),
+      );
+
+      const commands = await discoverNativeSlashCommands({
+        harness: 'claude_code',
+        homeDir: home,
+        adminDir: null,
+      });
+      const serialized = JSON.stringify(commands);
+
+      expect(commands).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: 'trusted:trusted-skill',
+            description: 'Trusted plugin skill',
+          }),
+        ]),
+      );
+      expect(serialized).not.toContain('Outside plugin skill');
+      expect(serialized).not.toContain('Escaped plugin skill');
+    },
+  );
 
   it('uses Codex .agents roots, $ invocation, and preserves duplicate provenance', async () => {
     const home = await tempHome();

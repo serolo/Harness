@@ -1206,6 +1206,79 @@ describe('HarnessSupervisor turn lifecycle', () => {
     expect(seen[1]).toBe('mock-session-1');
   });
 
+  it('never persists a fork source session when provider startup fails', async () => {
+    db = openDb(join(tmpDir, 'test.db'));
+    const adapter: Harness = {
+      id: 'claude_code',
+      capabilities: () => ({
+        supportsResume: true,
+        supportsMcp: true,
+        supportsPlanMode: true,
+        rawTerminalFallback: false,
+      }),
+      detect: async () => ({ installed: true, authenticated: true }),
+      startTurn: async () => {
+        throw new Error('provider fork failed');
+      },
+    };
+    const h = await makeHarness(db, adapter);
+
+    await expect(
+      h.supervisor.startTurn(
+        h.workspace.id,
+        {
+          ...baseOpts,
+          sessionId: 'source-session-must-not-be-resumed',
+          forkSession: true,
+        },
+        collectSink().sink,
+      ),
+    ).rejects.toThrow('provider fork failed');
+
+    const [failed] = await h.recorder.history(h.workspace.id);
+    expect(failed.status).toBe('error');
+    expect(failed.sessionId).toBeNull();
+    expect(await h.recorder.latestSessionId(h.workspace.id)).toBeUndefined();
+  });
+
+  it('never persists a fork source session when the provider emits no new session id', async () => {
+    db = openDb(join(tmpDir, 'test.db'));
+    const adapter: Harness = {
+      id: 'claude_code',
+      capabilities: () => ({
+        supportsResume: true,
+        supportsMcp: true,
+        supportsPlanMode: true,
+        rawTerminalFallback: false,
+      }),
+      detect: async () => ({ installed: true, authenticated: true }),
+      startTurn: async (_opts, sink) => {
+        sink.push({ kind: 'error', message: 'fork ended before session id' });
+        sink.end();
+        return { sessionId: '', interrupt: vi.fn() };
+      },
+    };
+    const h = await makeHarness(db, adapter);
+    const collected = collectSink();
+
+    await h.supervisor.startTurn(
+      h.workspace.id,
+      {
+        ...baseOpts,
+        sessionId: 'source-session-must-not-be-resumed',
+        forkSession: true,
+      },
+      collected.sink,
+    );
+    await collected.done;
+    await waitForFinalized(h.recorder, h.workspace.id);
+
+    const [failed] = await h.recorder.history(h.workspace.id);
+    expect(failed.status).toBe('error');
+    expect(failed.sessionId).toBeNull();
+    expect(await h.recorder.latestSessionId(h.workspace.id)).toBeUndefined();
+  });
+
   it('persists a session id that becomes available after the handle resolves', async () => {
     db = openDb(join(tmpDir, 'test.db'));
     let providerSink: StreamSink<AgentEvent> | undefined;

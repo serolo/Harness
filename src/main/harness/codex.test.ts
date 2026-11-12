@@ -11,7 +11,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parse as parseToml } from 'smol-toml';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 
 import type {
   AgentEvent,
@@ -21,12 +21,18 @@ import type {
 import { createJsonLineSplitter } from './parser';
 import {
   buildArgs,
+  CodexHarness,
   normalizeCodex,
   prepareCodexMcpConfig,
   parseCodexCliMetadata,
   parseCodexAuthMethod,
   resolveCodexAuthMethod,
 } from './codex';
+import type {
+  RawPtyHandle,
+  RawPtySpawner,
+  RawPtySpawnOptions,
+} from './raw-terminal';
 
 describe('Codex adapter — authentication status', () => {
   it('distinguishes ChatGPT and API-key login', () => {
@@ -414,6 +420,33 @@ function opts(overrides: Partial<StartTurnOpts> = {}): StartTurnOpts {
   };
 }
 
+function fakeRawPtySpawner(): {
+  spawner: RawPtySpawner;
+  exit: (code: number) => void;
+  spawnOptions: () => RawPtySpawnOptions | undefined;
+} {
+  let exitCallback: ((event: { exitCode: number }) => void) | undefined;
+  let seen: RawPtySpawnOptions | undefined;
+  const handle: RawPtyHandle = {
+    ptyId: 'codex-test-pty',
+    onData: () => undefined,
+    onExit: (callback) => {
+      exitCallback = callback;
+    },
+    kill: () => exitCallback?.({ exitCode: 0 }),
+  };
+  return {
+    spawner: {
+      spawn: async (options) => {
+        seen = options;
+        return handle;
+      },
+    },
+    exit: (code) => exitCallback?.({ exitCode: code }),
+    spawnOptions: () => seen,
+  };
+}
+
 /** Collect the values supplied through Codex's native `-c key=value` overrides. */
 function configOverrides(args: string[]): string[] {
   return args.flatMap((arg, index) =>
@@ -446,6 +479,23 @@ describe('Codex adapter — buildArgs', () => {
     const args = buildArgs(opts({ sessionId: 'codex-sess-1' }));
     expect(args.slice(0, 3)).toEqual(['exec', 'resume', '--json']);
     expect(args.slice(-3)).toEqual(['--', 'codex-sess-1', 'do the thing']);
+  });
+
+  it('uses the provider-native fork subcommand for a fork seed', () => {
+    const forkSeed = {
+      forkSession: true,
+    } as unknown as Partial<StartTurnOpts>;
+    const args = buildArgs(
+      opts({ sessionId: 'codex-source-session', ...forkSeed }),
+    );
+
+    expect(args.slice(0, 3)).toEqual(['exec', 'fork', '--json']);
+    expect(args.slice(-3)).toEqual([
+      '--',
+      'codex-source-session',
+      'do the thing',
+    ]);
+    expect(args).not.toContain('resume');
   });
 
   it('does not pretend app plan mode is a Codex CLI capability', () => {
@@ -591,6 +641,51 @@ describe('Codex adapter — buildArgs', () => {
     expect(
       configOverrides(args).some((value) => value.startsWith('mcp_servers=')),
     ).toBe(false);
+  });
+});
+
+describe('Codex adapter — fork session capture', () => {
+  it('does not expose the source session when a fork exits before a child id', async () => {
+    const fake = fakeRawPtySpawner();
+    const harness = new CodexHarness(fake.spawner);
+    const sink = {
+      push: vi.fn(),
+      end: vi.fn(),
+      error: vi.fn(),
+    };
+    const handlePromise = harness.startTurn(
+      opts({ sessionId: 'source-session', forkSession: true }),
+      sink,
+    );
+
+    await vi.waitFor(() => expect(fake.spawnOptions()).toBeDefined());
+    fake.exit(1);
+
+    await expect(handlePromise).resolves.toMatchObject({ sessionId: '' });
+  });
+
+  it('does not expose the source session when a fork child-id wait times out', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeRawPtySpawner();
+      const harness = new CodexHarness(fake.spawner);
+      const sink = {
+        push: vi.fn(),
+        end: vi.fn(),
+        error: vi.fn(),
+      };
+      const handlePromise = harness.startTurn(
+        opts({ sessionId: 'source-session', forkSession: true }),
+        sink,
+      );
+
+      await vi.waitFor(() => expect(fake.spawnOptions()).toBeDefined());
+      await vi.advanceTimersByTimeAsync(15_001);
+      await expect(handlePromise).resolves.toMatchObject({ sessionId: '' });
+      fake.exit(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

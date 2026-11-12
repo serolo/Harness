@@ -74,6 +74,7 @@ function installApi(opts: {
   history?: ChatHistory | ((req: { workspaceId: string }) => ChatHistory);
   stream?: ApiStub['stream'];
   slashCommands?: SlashCommand[] | (() => SlashCommand[]);
+  slashError?: Error;
   files?: Record<string, string>;
   plans?: Record<string, string>;
   fileDiffs?: Record<string, FileDiff>;
@@ -83,6 +84,8 @@ function installApi(opts: {
   pickedFile?: string;
   directories?: Record<string, WorkspaceDirectoryEntry[]>;
   upstream?: string | null;
+  /** Simulate main's durable one-shot claim when a forked turn starts. */
+  persistForkConsumption?: boolean;
 }): ApiStub {
   // Fake `chat_contexts` persistence, keyed by workspace — mirrors main's
   // `ChatContextsRepo`: `list` bootstraps a single 'Untitled' tab the first time a
@@ -123,7 +126,7 @@ function installApi(opts: {
           createdAt: 0,
         });
       }
-      return Promise.resolve([...list]);
+      return Promise.resolve(list.map((context) => ({ ...context })));
     }
     if (channel === 'chat:contexts:create') {
       const { workspaceId, label, initialSessionId } = req as {
@@ -141,7 +144,35 @@ function installApi(opts: {
         createdAt: 0,
       };
       list.push(created);
-      return Promise.resolve(created);
+      return Promise.resolve({ ...created });
+    }
+    if (channel === 'chat:contexts:fork') {
+      const { workspaceId, turnId } = req as {
+        workspaceId: string;
+        turnId: string;
+      };
+      const history =
+        typeof opts.history === 'function'
+          ? opts.history({ workspaceId })
+          : (opts.history ?? { turns: [] });
+      const source = history.turns.find((turn) => turn.id === turnId);
+      if (!source?.sessionId || !source.harness) {
+        return Promise.reject(new Error('turn cannot be forked'));
+      }
+      const list = contextsFor(workspaceId);
+      const created = {
+        id: `ctx-${workspaceId}-${nextContextSeq++}`,
+        workspaceId,
+        label: 'Forked chat',
+        initialSessionId: source.sessionId,
+        forkSession: true,
+        initialHarness: source.harness,
+        initialModel: source.model ?? null,
+        position: list.length,
+        createdAt: 0,
+      } as unknown as ChatContextRecord;
+      list.push(created);
+      return Promise.resolve({ ...created });
     }
     if (channel === 'chat:contexts:rename') {
       const { contextId, label } = req as {
@@ -225,7 +256,8 @@ function installApi(opts: {
         ? Promise.resolve({ dataUrl })
         : Promise.reject(new Error('preview unavailable'));
     }
-    if (channel === 'slash:list')
+    if (channel === 'slash:list') {
+      if (opts.slashError) return Promise.reject(opts.slashError);
       return Promise.resolve(
         (typeof opts.slashCommands === 'function'
           ? opts.slashCommands()
@@ -242,12 +274,40 @@ function installApi(opts: {
           },
         ],
       );
+    }
     return Promise.resolve(undefined);
   });
+  const downstreamStream = opts.stream ?? vi.fn(() => Promise.resolve());
+  const stream = vi.fn(
+    (
+      channel: string,
+      arg: unknown,
+      onChunk: (chunk: TurnStreamChunk) => void,
+      options?: unknown,
+    ) => {
+      if (opts.persistForkConsumption && channel === 'turn:start') {
+        const { workspaceId, contextId, forkSession } = arg as {
+          workspaceId?: string;
+          contextId?: string;
+          forkSession?: boolean;
+        };
+        if (workspaceId && contextId && forkSession === true) {
+          const context = contextsFor(workspaceId).find(
+            (candidate) => candidate.id === contextId,
+          );
+          if (context) {
+            context.forkSession = false;
+            context.initialSessionId = null;
+          }
+        }
+      }
+      return downstreamStream(channel, arg, onChunk, options);
+    },
+  );
   const api: ApiStub = {
     invoke,
     on: vi.fn(() => () => {}),
-    stream: opts.stream ?? vi.fn(() => Promise.resolve()),
+    stream,
   };
   (window as unknown as { api: ApiStub }).api = api;
   return api;
@@ -1145,6 +1205,326 @@ describe('ChatPanel reconstruction', () => {
     );
   });
 
+  it('reveals qualified skill details from chat history by hover and keyboard focus while preserving Markdown', async () => {
+    const fullDescription =
+      'Verify whether any Jira ticket is actually satisfied on a live environment by driving the application and comparing the result with every acceptance criterion. '.repeat(
+        8,
+      );
+    const api = installApi({
+      history: {
+        turns: [
+          {
+            id: 'history-skill-turn',
+            workspaceId: 'ws1',
+            idx: 0,
+            status: 'completed',
+            sessionId: 'history-skill-session',
+            mode: 'default',
+            harness: 'claude_code',
+            startedAt: 1,
+            endedAt: 2,
+            inputTokens: null,
+            outputTokens: null,
+            contextId: 'ctx-ws1-1',
+            events: [
+              {
+                id: 'history-skill-user',
+                turnId: 'history-skill-turn',
+                kind: 'user_message',
+                ts: 1,
+                event: {
+                  kind: 'user_message',
+                  text: '/qa:ticket-verification W2BT-22250 on [ctdemo](https://ctdemo.example)',
+                },
+              },
+            ],
+          },
+        ],
+      },
+      slashCommands: [
+        {
+          name: 'qa:ticket-verification',
+          template: '/qa:ticket-verification $ARGS',
+          description: fullDescription,
+          source: 'native_skill',
+          provider: 'claude_code',
+          provenance: 'workspace',
+          invocation: 'slash',
+          argumentHint: '<TICKET-KEY> on <env-url>',
+        },
+      ],
+    });
+
+    render(<ChatPanel workspaceId="ws1" />);
+
+    const userMessage = await screen.findByTestId('chat-user-message');
+    const invocation = within(userMessage).getByRole('button', {
+      name: /qa:ticket-verification/i,
+    });
+    expect(invocation).toHaveTextContent('/qa:ticket-verification');
+    expect(invocation).not.toHaveTextContent('W2BT-22250');
+    expect(userMessage).toHaveTextContent(
+      '/qa:ticket-verification W2BT-22250 on ctdemo',
+    );
+    expect(
+      within(userMessage).getByRole('link', { name: 'ctdemo' }),
+    ).toHaveAttribute('href', 'https://ctdemo.example');
+
+    await waitFor(() =>
+      expect(
+        api.invoke.mock.calls.filter(([channel]) => channel === 'slash:list')
+          .length,
+      ).toBeGreaterThan(0),
+    );
+    const requestsBeforeExploration = api.invoke.mock.calls.filter(
+      ([channel]) => channel === 'slash:list',
+    ).length;
+
+    fireEvent.pointerMove(invocation, { pointerType: 'mouse' });
+    let details = await screen.findByRole('tooltip');
+    expect(details).toHaveTextContent('/qa:ticket-verification');
+    expect(details).toHaveTextContent(fullDescription);
+    expect(details).toHaveTextContent('Claude · skill · workspace');
+    expect(details).toHaveTextContent(
+      'Usage: /qa:ticket-verification <TICKET-KEY> on <env-url>',
+    );
+    expect(details.firstElementChild).toHaveClass(
+      'max-h-[min(70vh,560px)]',
+      'overflow-y-auto',
+    );
+    expect(invocation).toHaveAttribute('aria-describedby', details.id);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() =>
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument(),
+    );
+    fireEvent.focus(invocation);
+    details = await screen.findByRole('tooltip');
+    expect(details).toHaveTextContent(fullDescription);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() =>
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument(),
+    );
+
+    expect(
+      api.invoke.mock.calls.filter(([channel]) => channel === 'slash:list'),
+    ).toHaveLength(requestsBeforeExploration);
+  });
+
+  it('keeps Markdown-significant arguments inline after skill details from chat history', async () => {
+    installApi({
+      history: {
+        turns: [
+          {
+            id: 'history-skill-markdown-argument',
+            workspaceId: 'ws1',
+            idx: 0,
+            status: 'completed',
+            sessionId: 'history-skill-markdown-argument-session',
+            mode: 'default',
+            harness: 'claude_code',
+            startedAt: 1,
+            endedAt: 2,
+            inputTokens: null,
+            outputTokens: null,
+            contextId: 'ctx-ws1-1',
+            events: [
+              {
+                id: 'history-skill-markdown-argument-user',
+                turnId: 'history-skill-markdown-argument',
+                kind: 'user_message',
+                ts: 1,
+                event: {
+                  kind: 'user_message',
+                  text: '/qa:ticket-verification # release',
+                },
+              },
+            ],
+          },
+        ],
+      },
+      slashCommands: [
+        {
+          name: 'qa:ticket-verification',
+          template: '/qa:ticket-verification $ARGS',
+          description: 'Verify a release ticket',
+          source: 'native_skill',
+          provider: 'claude_code',
+          provenance: 'workspace',
+          invocation: 'slash',
+        },
+      ],
+    });
+
+    render(<ChatPanel workspaceId="ws1" />);
+
+    const userMessage = await screen.findByTestId('chat-user-message');
+    expect(
+      within(userMessage).getByRole('button', {
+        name: /qa:ticket-verification/i,
+      }),
+    ).toHaveTextContent('/qa:ticket-verification');
+    expect(userMessage).toHaveTextContent('/qa:ticket-verification # release');
+    expect(
+      within(userMessage).queryByRole('heading', { name: 'release' }),
+    ).not.toBeInTheDocument();
+    expect(userMessage.querySelector('p')).toHaveTextContent('# release');
+  });
+
+  it('resolves Codex skill details from chat history but leaves non-skills and ambiguous history plain', async () => {
+    const historyText = [
+      '$deploy staging',
+      '/review this change',
+      '/duplicate investigate',
+      'Please run /qa:ticket-verification W2BT-22250',
+      '/missing arguments',
+    ];
+    const history: ChatHistory = {
+      turns: historyText.map((text, index) => ({
+        id: `history-skill-fallback-${index}`,
+        workspaceId: 'ws1',
+        idx: index,
+        status: 'completed',
+        sessionId: 'history-skill-fallback-session',
+        mode: 'default',
+        harness: index === 0 ? 'codex' : 'claude_code',
+        startedAt: index * 2 + 1,
+        endedAt: index * 2 + 2,
+        inputTokens: null,
+        outputTokens: null,
+        contextId: 'ctx-ws1-1',
+        events: [
+          {
+            id: `history-skill-fallback-user-${index}`,
+            turnId: `history-skill-fallback-${index}`,
+            kind: 'user_message',
+            ts: index * 2 + 1,
+            event: { kind: 'user_message', text },
+          },
+        ],
+      })),
+    };
+    const api = installApi({
+      history,
+      slashCommands: [
+        {
+          name: 'deploy',
+          template: '$deploy $ARGS',
+          description: 'Deploy through the Codex workflow',
+          source: 'native_skill',
+          provider: 'codex',
+          provenance: 'user',
+          invocation: 'dollar',
+        },
+        {
+          name: 'review',
+          template: '/review $ARGS',
+          description: 'Review command, not a skill',
+          source: 'native_command',
+          provider: 'claude_code',
+          provenance: 'user',
+          invocation: 'slash',
+        },
+        {
+          name: 'duplicate',
+          template: '/duplicate $ARGS',
+          description: 'Workspace duplicate',
+          source: 'native_skill',
+          provider: 'claude_code',
+          provenance: 'workspace',
+          invocation: 'slash',
+        },
+        {
+          name: 'duplicate',
+          template: '/duplicate $ARGS',
+          description: 'User duplicate',
+          source: 'native_skill',
+          provider: 'claude_code',
+          provenance: 'user',
+          invocation: 'slash',
+        },
+        {
+          name: 'qa:ticket-verification',
+          template: '/qa:ticket-verification $ARGS',
+          description: 'Non-leading references must remain prose',
+          source: 'native_skill',
+          provider: 'claude_code',
+          provenance: 'workspace',
+          invocation: 'slash',
+        },
+      ],
+    });
+
+    render(<ChatPanel workspaceId="ws1" />);
+
+    const messages = await screen.findAllByTestId('chat-user-message');
+    const codexInvocation = within(messages[0]).getByRole('button', {
+      name: /\$deploy/i,
+    });
+    expect(codexInvocation).toHaveTextContent('$deploy');
+    expect(within(messages[1]).queryByRole('button')).not.toBeInTheDocument();
+    expect(within(messages[2]).queryByRole('button')).not.toBeInTheDocument();
+    expect(within(messages[3]).queryByRole('button')).not.toBeInTheDocument();
+    expect(within(messages[4]).queryByRole('button')).not.toBeInTheDocument();
+
+    fireEvent.focus(codexInvocation);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(
+      'Deploy through the Codex workflow',
+    );
+    expect(screen.getByRole('tooltip')).toHaveTextContent(
+      'Codex · skill · user',
+    );
+
+    await waitFor(() =>
+      expect(
+        api.invoke.mock.calls.filter(([channel]) => channel === 'slash:list')
+          .length,
+      ).toBeLessThanOrEqual(3),
+    );
+  });
+
+  it('keeps skill details from chat history readable when the current catalog lookup fails', async () => {
+    installApi({
+      history: {
+        turns: [
+          {
+            id: 'history-skill-error',
+            workspaceId: 'ws1',
+            idx: 0,
+            status: 'completed',
+            sessionId: 'history-skill-error-session',
+            mode: 'default',
+            harness: 'claude_code',
+            startedAt: 1,
+            endedAt: 2,
+            inputTokens: null,
+            outputTokens: null,
+            contextId: 'ctx-ws1-1',
+            events: [
+              {
+                id: 'history-skill-error-user',
+                turnId: 'history-skill-error',
+                kind: 'user_message',
+                ts: 1,
+                event: {
+                  kind: 'user_message',
+                  text: '/qa:ticket-verification W2BT-22250',
+                },
+              },
+            ],
+          },
+        ],
+      },
+      slashError: new Error('catalog unavailable'),
+    });
+
+    render(<ChatPanel workspaceId="ws1" />);
+
+    const userMessage = await screen.findByTestId('chat-user-message');
+    expect(userMessage).toHaveTextContent('/qa:ticket-verification W2BT-22250');
+    expect(within(userMessage).queryByRole('button')).not.toBeInTheDocument();
+  });
+
   it('uses the latest provider usage snapshot instead of summing resumed contexts', async () => {
     const turn = (
       id: string,
@@ -1543,15 +1923,17 @@ describe('ChatPanel reconstruction', () => {
         },
       ],
     };
+    let streamedTurns = 0;
     const stream = vi.fn(
       (
         _channel: string,
         _arg: unknown,
         onChunk: (c: TurnStreamChunk) => void,
       ) => {
+        streamedTurns += 1;
         onChunk({
           kind: 'started',
-          turnId: 'implementation-turn',
+          turnId: `implementation-turn-${streamedTurns}`,
           sessionId: 'plan-session',
           mode: 'default',
         });
@@ -1564,6 +1946,10 @@ describe('ChatPanel reconstruction', () => {
     render(<ChatPanel workspaceId="ws1" />);
 
     expect(await screen.findByText('Implementation plan')).toBeInTheDocument();
+    const planButton = await screen.findByTestId('composer-plan');
+    fireEvent.click(planButton);
+    expect(planButton).toHaveAttribute('aria-pressed', 'true');
+
     fireEvent.click(await screen.findByTestId('plan-approve'));
 
     await waitFor(() =>
@@ -1578,6 +1964,58 @@ describe('ChatPanel reconstruction', () => {
         expect.any(Function),
         expect.anything(),
       ),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId('composer-plan')).toHaveAttribute(
+        'aria-pressed',
+        'false',
+      ),
+    );
+
+    fireEvent.click(screen.getByTestId('chat-new'));
+    const secondContext = await screen.findByTestId('chat-context-tab');
+    fireEvent.click(screen.getByTestId('composer-plan'));
+    expect(screen.getByTestId('composer-plan')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
+    fireEvent.click(
+      within(screen.getByTestId('chat-tab')).getByRole('button', {
+        name: 'Untitled',
+      }),
+    );
+    expect(screen.getByTestId('composer-plan')).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+
+    fireEvent.click(
+      within(secondContext).getByRole('button', { name: 'Untitled' }),
+    );
+    expect(screen.getByTestId('composer-plan')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
+    fireEvent.click(
+      within(screen.getByTestId('chat-tab')).getByRole('button', {
+        name: 'Untitled',
+      }),
+    );
+    fireEvent.change(screen.getByTestId('composer-input'), {
+      target: { value: 'Continue with the approved implementation' },
+    });
+    fireEvent.click(screen.getByTestId('composer-send'));
+
+    await waitFor(() => expect(stream).toHaveBeenCalledTimes(2));
+    expect(stream.mock.calls[1]?.[1]).toEqual(
+      expect.objectContaining({
+        prompt: 'Continue with the approved implementation',
+        mode: 'default',
+        sessionId: 'plan-session',
+      }),
     );
   });
 
@@ -3317,6 +3755,321 @@ describe('ChatPanel reconstruction', () => {
   });
 });
 
+describe('turn footer actions', () => {
+  function twoTurnHistory(): ChatHistory {
+    return {
+      turns: [
+        {
+          id: 'turn-old',
+          workspaceId: 'ws1',
+          idx: 0,
+          status: 'completed',
+          sessionId: 'session-old',
+          mode: 'default',
+          startedAt: 1,
+          endedAt: 2,
+          inputTokens: null,
+          outputTokens: null,
+          harness: 'claude_code',
+          model: 'claude-fable-5',
+          contextId: 'ctx-ws1-1',
+          events: [
+            {
+              id: 'old-user',
+              turnId: 'turn-old',
+              kind: 'user_message',
+              ts: 1,
+              event: { kind: 'user_message', text: 'private user prompt' },
+            },
+            {
+              id: 'old-text',
+              turnId: 'turn-old',
+              kind: 'text',
+              ts: 2,
+              event: {
+                kind: 'text',
+                delta:
+                  '**Older answer**\n\nVisible only.<harness_knowledge_proposal>secret</harness_knowledge_proposal>',
+              },
+            },
+          ],
+        },
+        {
+          id: 'turn-latest',
+          workspaceId: 'ws1',
+          idx: 1,
+          status: 'completed',
+          sessionId: 'session-latest',
+          mode: 'default',
+          startedAt: 3,
+          endedAt: 4,
+          inputTokens: null,
+          outputTokens: null,
+          harness: 'claude_code',
+          model: 'claude-fable-5',
+          contextId: 'ctx-ws1-1',
+          events: [
+            {
+              id: 'latest-text',
+              turnId: 'turn-latest',
+              kind: 'text',
+              ts: 4,
+              event: { kind: 'text', delta: 'Latest answer.' },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  it('keeps copy and read aloud on history but offers fork only on the latest resumable turn', async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    installApi({ history: twoTurnHistory() });
+
+    render(<ChatPanel workspaceId="ws1" />);
+
+    expect(
+      await screen.findAllByRole('button', { name: 'Copy response' }),
+    ).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: 'Read aloud' })).toHaveLength(
+      2,
+    );
+    expect(
+      screen.getAllByRole('button', { name: 'Fork from here' }),
+    ).toHaveLength(1);
+
+    fireEvent.click(
+      screen.getAllByRole('button', { name: 'Copy response' })[0],
+    );
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith(
+        '**Older answer**\n\nVisible only.',
+      ),
+    );
+    expect(await screen.findByText('Copied')).toBeInTheDocument();
+  });
+
+  it('selects only the rendered assistant response from its dedicated action', async () => {
+    installApi({ history: twoTurnHistory() });
+    render(<ChatPanel workspaceId="ws1" />);
+
+    const selectButtons = await screen.findAllByRole('button', {
+      name: 'Select response text',
+    });
+    fireEvent.click(selectButtons[0]);
+
+    expect(window.getSelection()?.toString()).toContain('Older answer');
+    expect(window.getSelection()?.toString()).toContain('Visible only.');
+    expect(window.getSelection()?.toString()).not.toContain(
+      'private user prompt',
+    );
+    expect(window.getSelection()?.toString()).not.toContain('secret');
+    expect(
+      await screen.findByText('Response text selected'),
+    ).toBeInTheDocument();
+  });
+
+  it('creates and selects a durable fork without starting a model turn', async () => {
+    const api = installApi({ history: twoTurnHistory() });
+    render(<ChatPanel workspaceId="ws1" />);
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Fork from here' }),
+    );
+
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('chat:contexts:fork', {
+        workspaceId: 'ws1',
+        turnId: 'turn-latest',
+      }),
+    );
+    expect(
+      await screen.findByRole('tab', { name: /Forked chat/i }),
+    ).toHaveAttribute('aria-selected', 'true');
+    expect(api.stream).not.toHaveBeenCalled();
+  });
+
+  it('consumes the local fork flag after first send and keeps it consumed after clear and remount', async () => {
+    let turnSequence = 0;
+    const stream = vi.fn(
+      (
+        _channel: string,
+        _arg: unknown,
+        onChunk: (chunk: TurnStreamChunk) => void,
+      ) => {
+        const turnId = `fork-turn-${++turnSequence}`;
+        onChunk({
+          kind: 'started',
+          turnId,
+          sessionId: `fork-session-${turnSequence}`,
+          mode: 'default',
+        });
+        onChunk({ kind: 'event', event: { kind: 'turn_end' } });
+        return Promise.resolve();
+      },
+    );
+    const api = installApi({
+      history: twoTurnHistory(),
+      stream,
+      persistForkConsumption: true,
+      slashCommands: [
+        {
+          name: 'clear',
+          template: 'Clear the current chat transcript and context.',
+          description: 'Clear chat history and context',
+        },
+      ],
+    });
+    const { rerender } = render(<ChatPanel workspaceId="ws1" />);
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Fork from here' }),
+    );
+    const send = async (prompt: string, expectedCalls: number) => {
+      fireEvent.change(await screen.findByTestId('composer-input'), {
+        target: { value: prompt },
+      });
+      fireEvent.click(screen.getByTestId('composer-send'));
+      await waitFor(() =>
+        expect(api.stream).toHaveBeenCalledTimes(expectedCalls),
+      );
+    };
+
+    await send('First fork attempt', 1);
+    expect(api.stream.mock.calls[0]?.[1]).toEqual(
+      expect.objectContaining({
+        sessionId: 'session-latest',
+        forkSession: true,
+      }),
+    );
+
+    const input = screen.getByTestId('composer-input');
+    fireEvent.change(input, { target: { value: '/clear' } });
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', shiftKey: false });
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('chat:clearContext', {
+        workspaceId: 'ws1',
+        contextId: 'ctx-ws1-2',
+      }),
+    );
+
+    await send('Retry after clear', 2);
+    expect(api.stream.mock.calls[1]?.[1]).toEqual(
+      expect.objectContaining({ forkSession: false }),
+    );
+    expect(api.stream.mock.calls[1]?.[1]).not.toEqual(
+      expect.objectContaining({ sessionId: 'session-latest' }),
+    );
+
+    rerender(<ChatPanel workspaceId="ws2" />);
+    await screen.findByTestId('chat-tab');
+    rerender(<ChatPanel workspaceId="ws1" />);
+    await send('After remount', 3);
+    expect(api.stream.mock.calls[2]?.[1]).toEqual(
+      expect.objectContaining({ forkSession: false }),
+    );
+    expect(api.stream.mock.calls[2]?.[1]).not.toEqual(
+      expect.objectContaining({ sessionId: 'session-latest' }),
+    );
+  });
+
+  it('does not store or resume the source when a fork starts without a child session id', async () => {
+    const history = twoTurnHistory();
+    history.turns[1]!.sessionId = 'source-session';
+    let turnSequence = 0;
+    const stream = vi.fn(
+      (
+        _channel: string,
+        _arg: unknown,
+        onChunk: (chunk: TurnStreamChunk) => void,
+      ) => {
+        turnSequence += 1;
+        onChunk({
+          kind: 'started',
+          turnId: `fork-no-child-${turnSequence}`,
+          // IPC must sanitize a provider handle that merely echoed source-session.
+          sessionId: turnSequence === 1 ? '' : 'new-normal-session',
+          mode: 'default',
+        });
+        onChunk({ kind: 'event', event: { kind: 'turn_end' } });
+        return Promise.resolve();
+      },
+    );
+    const api = installApi({
+      history,
+      stream,
+      persistForkConsumption: true,
+    });
+    render(<ChatPanel workspaceId="ws1" />);
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Fork from here' }),
+    );
+    fireEvent.change(await screen.findByTestId('composer-input'), {
+      target: { value: 'Attempt child fork' },
+    });
+    fireEvent.click(screen.getByTestId('composer-send'));
+    await waitFor(() => expect(api.stream).toHaveBeenCalledTimes(1));
+
+    const forkTurn = useChatStore
+      .getState()
+      .byWorkspace.ws1?.find((turn) => turn.turnId === 'fork-no-child-1');
+    expect(forkTurn?.sessionId).not.toBe('source-session');
+
+    fireEvent.change(screen.getByTestId('composer-input'), {
+      target: { value: 'Continue without resuming the branch point' },
+    });
+    fireEvent.click(screen.getByTestId('composer-send'));
+    await waitFor(() => expect(api.stream).toHaveBeenCalledTimes(2));
+
+    expect(api.stream.mock.calls[1]?.[1]).toEqual(
+      expect.objectContaining({ forkSession: false }),
+    );
+    expect(api.stream.mock.calls[1]?.[1]).not.toEqual(
+      expect.objectContaining({ sessionId: 'source-session' }),
+    );
+  });
+
+  it('keeps the Plan Ready approval card and adds the compact footer below it', async () => {
+    const history = twoTurnHistory();
+    history.turns = [
+      {
+        ...history.turns[1],
+        id: 'turn-plan',
+        mode: 'plan',
+        events: [
+          {
+            id: 'plan-text',
+            turnId: 'turn-plan',
+            kind: 'text',
+            ts: 4,
+            event: {
+              kind: 'text',
+              delta: '# Implementation plan\n\n1. Add the footer.',
+            },
+          },
+        ],
+      },
+    ];
+    installApi({ history });
+
+    render(<ChatPanel workspaceId="ws1" />);
+
+    const approval = await screen.findByTestId('plan-approval');
+    const actions = await screen.findByTestId('turn-actions');
+    expect(approval.compareDocumentPosition(actions)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(
+      within(actions).getByRole('button', { name: 'Copy response' }),
+    ).toBeInTheDocument();
+  });
+});
+
 /**
  * A tiny fake backend for the two regression tests below: `stream` (the `turn:start`
  * mock) persists each sent turn — tagged with whatever `contextId` the call carried —
@@ -4136,6 +4889,229 @@ describe('ChatPanel streaming', () => {
     fireEvent.click(await screen.findByTestId('slash-command-review'));
 
     expect(input).toHaveValue('/review ');
+  });
+
+  it('reveals the full native skill description when its autocomplete row receives focus', async () => {
+    const fullDescription =
+      'Verify every acceptance criterion against the live environment and return a complete evidence-backed verdict.';
+    installApi({
+      slashCommands: [
+        {
+          name: 'ticket-verification',
+          template: '/ticket-verification $ARGS',
+          description: fullDescription,
+          source: 'native_skill',
+          provider: 'claude_code',
+          provenance: 'user',
+          invocation: 'slash',
+        },
+      ],
+    });
+
+    render(<ChatPanel workspaceId="ws1" />);
+    const input = await screen.findByTestId('composer-input');
+    fireEvent.change(input, { target: { value: '/ticket' } });
+    const skill = await screen.findByTestId(
+      'slash-command-ticket-verification',
+    );
+
+    fireEvent.focus(skill);
+
+    const details = await screen.findByRole('tooltip');
+    expect(details).toHaveTextContent('/ticket-verification');
+    expect(details).toHaveTextContent(fullDescription);
+    expect(details).toHaveTextContent('Claude · skill · user');
+  });
+
+  it('moves keyboard focus through skill details and restores the unchanged composer draft', async () => {
+    const alphaDescription = 'Alpha skill full details';
+    const betaDescription = 'Beta skill full details';
+    installApi({
+      slashCommands: [
+        {
+          name: 'alpha-skill',
+          template: '/alpha-skill $ARGS',
+          description: alphaDescription,
+          source: 'native_skill',
+          provider: 'claude_code',
+          provenance: 'workspace',
+          invocation: 'slash',
+        },
+        {
+          name: 'beta-skill',
+          template: '/beta-skill $ARGS',
+          description: betaDescription,
+          source: 'native_skill',
+          provider: 'claude_code',
+          provenance: 'user',
+          invocation: 'slash',
+        },
+      ],
+    });
+
+    render(<ChatPanel workspaceId="ws1" />);
+    const input = await screen.findByTestId('composer-input');
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '/' } });
+    const alpha = await screen.findByTestId('slash-command-alpha-skill');
+    const beta = await screen.findByTestId('slash-command-beta-skill');
+
+    expect(input).toHaveAttribute('aria-activedescendant', alpha.id);
+    fireEvent.keyDown(input, { key: 'Tab', shiftKey: true });
+    expect(input).toHaveFocus();
+    expect(alpha).not.toHaveFocus();
+
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(input).toHaveAttribute('aria-activedescendant', beta.id);
+    expect(beta).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.keyDown(input, { key: 'Tab' });
+    expect(beta).toHaveFocus();
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(
+      betaDescription,
+    );
+
+    fireEvent.keyDown(beta, { key: 'ArrowUp' });
+    expect(alpha).toHaveFocus();
+    await waitFor(() =>
+      expect(screen.getByRole('tooltip')).toHaveTextContent(alphaDescription),
+    );
+    fireEvent.keyDown(alpha, { key: 'ArrowDown' });
+    expect(beta).toHaveFocus();
+
+    fireEvent.keyDown(beta, { key: 'Escape' });
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue('/');
+
+    fireEvent.keyDown(input, { key: 'Tab' });
+    expect(beta).toHaveFocus();
+    fireEvent.keyDown(beta, { key: 'Enter' });
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue('/beta-skill ');
+
+    fireEvent.change(input, { target: { value: '/' } });
+    const reopenedAlpha = await screen.findByTestId(
+      'slash-command-alpha-skill',
+    );
+    await waitFor(() =>
+      expect(input).toHaveAttribute('aria-activedescendant', reopenedAlpha.id),
+    );
+    fireEvent.keyDown(input, { key: 'Tab' });
+    expect(reopenedAlpha).toHaveFocus();
+    fireEvent.keyDown(reopenedAlpha, { key: ' ' });
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue('/alpha-skill ');
+  });
+
+  it('shows a selected skill argument hint without adding or submitting it as input', async () => {
+    const stream = vi.fn(
+      (
+        _channel: string,
+        _arg: unknown,
+        _onChunk: (c: TurnStreamChunk) => void,
+      ) => Promise.resolve(),
+    );
+    installApi({
+      stream,
+      slashCommands: [
+        {
+          name: 'ticket-verification',
+          template: '/ticket-verification $ARGS',
+          description: 'Verify a Jira ticket on a live environment',
+          source: 'native_skill',
+          provider: 'claude_code',
+          provenance: 'user',
+          invocation: 'slash',
+          argumentHint: '<TICKET-KEY> on <env-url>',
+        },
+      ],
+    });
+
+    render(<ChatPanel workspaceId="ws1" />);
+    const input = await screen.findByTestId('composer-input');
+    fireEvent.change(input, { target: { value: '/ticket' } });
+    fireEvent.click(
+      await screen.findByTestId('slash-command-ticket-verification'),
+    );
+
+    expect(input).toHaveValue('/ticket-verification ');
+    const hint = screen.getByTestId('composer-skill-argument-hint');
+    expect(hint).toHaveTextContent(
+      '/ticket-verification <TICKET-KEY> on <env-url>',
+    );
+    expect(hint).toHaveAttribute('aria-hidden', 'true');
+    expect(hint.querySelector('.invisible')).toBeNull();
+    expect(hint).toHaveStyle({ fontSize: '16px', lineHeight: '24px' });
+    expect(input).toHaveClass('!text-transparent');
+    expect(input).toHaveStyle({ fontSize: '16px', lineHeight: '24px' });
+    expect(input).toHaveAttribute('spellcheck', 'false');
+
+    fireEvent.change(input, {
+      target: { value: '/ticket-verification W2BT-21798 on ctdemo' },
+    });
+    expect(
+      screen.queryByTestId('composer-skill-argument-hint'),
+    ).not.toBeInTheDocument();
+    expect(input).not.toHaveClass('!text-transparent');
+    expect(input).toHaveStyle({ fontSize: '16px', lineHeight: '24px' });
+    expect(input).toHaveAttribute('spellcheck', 'false');
+    fireEvent.click(screen.getByTestId('composer-send'));
+
+    await waitFor(() => expect(stream).toHaveBeenCalled());
+    expect(stream.mock.calls[0]?.[1]).toEqual(
+      expect.objectContaining({
+        prompt: '/ticket-verification W2BT-21798 on ctdemo',
+        displayPrompt: '/ticket-verification W2BT-21798 on ctdemo',
+      }),
+    );
+    expect(JSON.stringify(stream.mock.calls[0]?.[1])).not.toContain(
+      '<TICKET-KEY>',
+    );
+  });
+
+  it('filters, selects, and submits a qualified Claude plugin skill invocation', async () => {
+    const stream = vi.fn(
+      (
+        _channel: string,
+        _arg: unknown,
+        _onChunk: (c: TurnStreamChunk) => void,
+      ) => Promise.resolve(),
+    );
+    installApi({
+      stream,
+      slashCommands: [
+        {
+          name: 'qa:ticket-verification',
+          template: '/qa:ticket-verification $ARGS',
+          description: 'Verify a ticket with QA evidence',
+          source: 'native_skill',
+          provider: 'claude_code',
+          provenance: 'user',
+          invocation: 'slash',
+        },
+      ],
+    });
+
+    render(<ChatPanel workspaceId="ws1" />);
+    const input = await screen.findByTestId('composer-input');
+    fireEvent.change(input, { target: { value: '/qa:' } });
+    fireEvent.click(
+      await screen.findByTestId('slash-command-qa:ticket-verification'),
+    );
+    expect(input).toHaveValue('/qa:ticket-verification ');
+
+    fireEvent.change(input, {
+      target: { value: '/qa:ticket-verification W2BT-21798' },
+    });
+    fireEvent.click(screen.getByTestId('composer-send'));
+
+    await waitFor(() => expect(stream).toHaveBeenCalled());
+    expect(stream.mock.calls[0]?.[1]).toEqual(
+      expect.objectContaining({
+        prompt: '/qa:ticket-verification W2BT-21798',
+        displayPrompt: '/qa:ticket-verification W2BT-21798',
+      }),
+    );
   });
 
   it('opens workspace files for @ and filters the active mention query', async () => {

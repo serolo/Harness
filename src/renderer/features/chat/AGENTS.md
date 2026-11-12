@@ -33,3 +33,16 @@
 - Render every `worker_delegation` event as content-free evidence: provider/model, relative paths,
   bytes, actual worker usage when reported, latency, target, and fallback reason. Counterfactual
   coordinator-token avoidance must always say “estimate”; never turn it into a dollar claim.
+- Enrich a leading skill invocation in user history only from the current workspace catalogue when
+  its provider-compatible identity is uniquely resolvable. Missing, stale, non-skill, or ambiguous
+  entries stay ordinary Markdown; hover/focus details must never trigger another catalogue lookup.
+- Turn-footer actions belong to the persisted response boundary, not the whole transcript. Copy and
+  macOS read-aloud are available on every completed response with final assistant text; fork is
+  available only on the latest completed, resumable Claude or Codex turn. Keep `PlanReadyCard` inside
+  that same turn boundary and place the footer after it. Read-aloud is a direct Play/Stop action and
+  only one visible response may present as playing. The separate text-selection action selects only
+  the response DOM node and leaves external readers such as Speechify to the user's shortcut.
+- A fork creates an empty context seeded from the source turn. Until its first message is sent, seed
+  the composer with the source provider/model and lock model selection. The first send carries the
+  one-shot fork marker and immediately consumes the renderer's local seed mirror, even if provider
+  startup fails. Subsequent sends may resume only a newly captured child session, never the source.

@@ -187,7 +187,9 @@ export class ClaudeCodeHarness implements Harness {
       logger.warn(`[harness:claude_code] ${msg}`),
     );
 
-    let sessionId = launchSessionId;
+    const forkSourceSessionId =
+      opts.forkSession === true ? opts.sessionId : undefined;
+    let sessionId = forkSourceSessionId === undefined ? launchSessionId : '';
     let pendingTerminal: AgentEvent | undefined;
     let terminalEmitted = false;
     let textEmitted = false;
@@ -213,6 +215,7 @@ export class ClaudeCodeHarness implements Harness {
       }
 
       function captureSessionId(nextSessionId: string): void {
+        if (nextSessionId === forkSourceSessionId) return;
         sessionId = nextSessionId;
         turnHandle.sessionId = nextSessionId;
         resolveHandle();
@@ -308,8 +311,10 @@ export class ClaudeCodeHarness implements Harness {
         endStream();
       });
 
-      // The preallocated/resumed id is authoritative before any network response.
-      resolveHandle();
+      // A normal resume keeps its existing provider id and can return immediately.
+      // A fork must wait for Claude's init event because the source id is only the
+      // branch point; exposing it as the new turn's id would resume the wrong branch.
+      if (opts.forkSession !== true) resolveHandle();
     });
   }
 
@@ -360,7 +365,9 @@ export class ClaudeCodeHarness implements Harness {
       logger.warn(`[harness:claude_code] ${msg}`),
     );
 
-    let sessionId = launchSessionId;
+    const forkSourceSessionId =
+      opts.forkSession === true ? opts.sessionId : undefined;
+    let sessionId = forkSourceSessionId === undefined ? launchSessionId : '';
     let pendingTerminal: AgentEvent | undefined;
     let terminalEmitted = false;
     let textEmitted = false;
@@ -395,6 +402,7 @@ export class ClaudeCodeHarness implements Harness {
       }
 
       function captureSessionId(nextSessionId: string): void {
+        if (nextSessionId === forkSourceSessionId) return;
         sessionId = nextSessionId;
         turnHandle.sessionId = nextSessionId;
         resolveHandle();
@@ -478,8 +486,10 @@ export class ClaudeCodeHarness implements Harness {
         endStream();
       });
 
-      // The preallocated/resumed id is authoritative before any network response.
-      resolveHandle();
+      // A normal resume keeps its existing provider id and can return immediately.
+      // A fork must wait for Claude's init event because the source id is only the
+      // branch point; exposing it as the new turn's id would resume the wrong branch.
+      if (opts.forkSession !== true) resolveHandle();
     });
   }
 }
@@ -724,6 +734,7 @@ export function buildArgs(
 
   if (opts.sessionId) {
     args.push('--resume', opts.sessionId);
+    if (opts.forkSession === true) args.push('--fork-session');
   } else if (freshSessionId) {
     args.push('--session-id', freshSessionId);
   }

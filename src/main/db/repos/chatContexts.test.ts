@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { AppError } from '@shared/errors';
+import type { ChatContextRecord } from '@shared/models';
 import { openDb, type AppDatabase } from '../index';
 import { ProjectsRepo } from './projects';
 import { WorkspacesRepo } from './workspaces';
@@ -169,6 +170,81 @@ describe('ChatContextsRepo.create', () => {
       initialSessionId: 'session-abc',
     });
     expect(resumed.initialSessionId).toBe('session-abc');
+  });
+
+  it('round-trips a durable one-shot provider fork seed', async () => {
+    db = openDb(dbFile);
+    const wsId = await seedWorkspace(db);
+    const contexts = new ChatContextsRepo(db);
+    type ForkSeed = {
+      forkSession: boolean;
+      initialHarness: 'claude_code';
+      initialModel: string;
+    };
+
+    const created = await contexts.create({
+      workspaceId: wsId,
+      label: 'Forked chat',
+      initialSessionId: 'source-session',
+      forkSession: true,
+      initialHarness: 'claude_code',
+      initialModel: 'claude-fable-5',
+    } as Parameters<ChatContextsRepo['create']>[0] & ForkSeed);
+    const fetched = await contexts.get(created.id);
+
+    expect(fetched).toMatchObject({
+      initialSessionId: 'source-session',
+      forkSession: true,
+      initialHarness: 'claude_code',
+      initialModel: 'claude-fable-5',
+    });
+  });
+
+  it('atomically claims a fork seed once and persists the consumed state', async () => {
+    db = openDb(dbFile);
+    const wsId = await seedWorkspace(db);
+    const contexts = new ChatContextsRepo(db);
+    const created = await contexts.create({
+      workspaceId: wsId,
+      label: 'Forked chat',
+      initialSessionId: 'source-session',
+      forkSession: true,
+      initialHarness: 'claude_code',
+      initialModel: 'claude-fable-5',
+    });
+    const claimForkSeed = (
+      contexts as ChatContextsRepo & {
+        claimForkSeed: (
+          contextId: string,
+          workspaceId: string,
+        ) => Promise<ChatContextRecord | null>;
+      }
+    ).claimForkSeed.bind(contexts);
+
+    expect(await claimForkSeed(created.id, 'another-workspace')).toBeNull();
+    expect(await contexts.get(created.id)).toMatchObject({
+      initialSessionId: 'source-session',
+      forkSession: true,
+    });
+
+    const claims = await Promise.all([
+      claimForkSeed(created.id, wsId),
+      claimForkSeed(created.id, wsId),
+    ]);
+
+    expect(claims.filter((claim) => claim !== null)).toHaveLength(1);
+    expect(claims.find((claim) => claim !== null)).toMatchObject({
+      id: created.id,
+      workspaceId: wsId,
+      initialSessionId: 'source-session',
+      forkSession: true,
+      initialHarness: 'claude_code',
+      initialModel: 'claude-fable-5',
+    });
+    expect(await contexts.get(created.id)).toMatchObject({
+      initialSessionId: null,
+      forkSession: false,
+    });
   });
 
   it('assigns a fresh generated id even when called repeatedly', async () => {

@@ -553,12 +553,18 @@ export function SettingsPanel({
                       }
                     }}
                   >
-                    <SettingRows
-                      fields={rowsBySection.agents}
-                      effective={effective}
-                      provenance={provenance}
-                      onSet={updateSetting}
-                    />
+                    {(selected) => (
+                      <SettingRows
+                        fields={rowsBySection.agents.filter(
+                          (field) =>
+                            field.harnesses === undefined ||
+                            field.harnesses.includes(selected),
+                        )}
+                        effective={effective}
+                        provenance={provenance}
+                        onSet={updateSetting}
+                      />
+                    )}
                   </AgentsSettings>
                 </>
               ) : null}
@@ -1791,7 +1797,7 @@ function AgentsSettings({
     id: HarnessId,
     method: Exclude<AgentAuthMethod, 'none'>,
   ) => void;
-  children: React.ReactNode;
+  children: (selected: HarnessId) => React.ReactNode;
 }): React.JSX.Element {
   const [selected, setSelected] = useState<HarnessId>('claude_code');
   const [selectedAuthMethod, setSelectedAuthMethod] =
@@ -2023,7 +2029,7 @@ function AgentsSettings({
 
       <div className="mt-8">
         <h2 className="mb-2 text-sm font-semibold text-fg-2">Agent defaults</h2>
-        <div className="divide-y divide-border-1">{children}</div>
+        <div className="divide-y divide-border-1">{children(selected)}</div>
       </div>
     </section>
   );
@@ -2511,8 +2517,19 @@ function SettingRows({
         <SettingRow
           key={field.keyPath}
           field={field}
-          value={getAtPath(effective, field.keyPath)}
-          layer={provenance[field.keyPath] as SettingLayer | undefined}
+          value={
+            getAtPath(effective, field.keyPath) ??
+            (field.fallbackKeyPath === undefined
+              ? undefined
+              : getAtPath(effective, field.fallbackKeyPath))
+          }
+          layer={
+            (provenance[field.keyPath] ??
+              (field.fallbackKeyPath === undefined
+                ? undefined
+                : provenance[field.fallbackKeyPath])) as
+              SettingLayer | undefined
+          }
           onSet={onSet}
         />
       ))}

@@ -59,6 +59,9 @@ describe('SettingsService — defaults (0 file layers)', () => {
     expect(s.agent.permissionPolicy).toEqual({});
     expect(s.agent.prompts).toEqual({});
     expect(s.agent.claudeChromeEnabled).toBe(false);
+    expect(s.agent.idleWatchdogMinutes).toBe(30);
+    expect(s.agent.claudeCodeIdleWatchdogMinutes).toBeUndefined();
+    expect(s.agent.codexIdleWatchdogMinutes).toBeUndefined();
     expect(s.git.branchPrefix).toBe('agent');
     expect(s.git.mergeStrategy).toBe('squash');
     expect(s.git.deleteWorktreeOnArchive).toBe(true);
@@ -115,6 +118,34 @@ describe('SettingsService — defaults (0 file layers)', () => {
     writeFileSync(
       userFile(),
       ['[appearance]', 'theme = "sepia"'].join('\n'),
+      'utf8',
+    );
+    expect(() => svc.load({ userPath: userFile() })).toThrow();
+  });
+
+  it('accepts independent bounded idle watchdog overrides for Claude Code and Codex', () => {
+    writeFileSync(
+      userFile(),
+      [
+        '[agent]',
+        'idleWatchdogMinutes = 20',
+        'claudeCodeIdleWatchdogMinutes = 45',
+        'codexIdleWatchdogMinutes = 60',
+      ].join('\n'),
+      'utf8',
+    );
+    const svc = new SettingsService();
+    svc.load({ userPath: userFile() });
+
+    expect(svc.get().agent).toMatchObject({
+      idleWatchdogMinutes: 20,
+      claudeCodeIdleWatchdogMinutes: 45,
+      codexIdleWatchdogMinutes: 60,
+    });
+
+    writeFileSync(
+      userFile(),
+      ['[agent]', 'claudeCodeIdleWatchdogMinutes = 0'].join('\n'),
       'utf8',
     );
     expect(() => svc.load({ userPath: userFile() })).toThrow();

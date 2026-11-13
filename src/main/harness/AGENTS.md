@@ -28,7 +28,8 @@
   root-only `kill()` directly; force-stop uses the separate immediate tree-wide SIGKILL path.
 - Supervisor watchdogs are event-progress based: every non-terminal provider event resets the idle
   limit, while the total limit applies only to plan mode. Snapshot settings at turn start and clear
-  both timers on every terminal or startup-failure path.
+  both timers on every terminal or startup-failure path. Claude Code and Codex may override the
+  shared idle limit independently; an absent provider override must retain the shared fallback.
 - Curated model choices must reach the provider as exact runtime IDs. Codex model selections use the
   native `--model` argv pair on both fresh and resumed `exec` turns. Keep the narrow legacy mapping
   for UI-only model IDs already persisted by older scheduled tasks.

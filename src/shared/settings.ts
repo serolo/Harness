@@ -75,6 +75,10 @@ export interface AgentSettings {
   planTurnWatchdogMinutes: number;
   /** Allow manual Claude Code turns to connect to the user's browser. APPEND-ONLY. */
   claudeChromeEnabled: boolean;
+  /** Claude Code idle override; absent falls back to `idleWatchdogMinutes`. APPEND-ONLY. */
+  claudeCodeIdleWatchdogMinutes?: number;
+  /** Codex idle override; absent falls back to `idleWatchdogMinutes`. APPEND-ONLY. */
+  codexIdleWatchdogMinutes?: number;
 }
 
 /** `[notifications]` — native turn notifications (spec §5.8, Phase 2). */

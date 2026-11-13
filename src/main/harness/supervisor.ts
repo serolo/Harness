@@ -157,7 +157,10 @@ export interface HarnessSupervisorDeps {
    *  recompute the diff off the finalize path (best-effort — must not throw). */
   onTurnEnd?: (workspaceId: string, turnId: string) => void;
   /** Snapshot configurable execution limits when each turn starts. */
-  getWatchdogTimeouts?: (mode: StartTurnOpts['mode']) => TurnWatchdogTimeouts;
+  getWatchdogTimeouts?: (
+    mode: StartTurnOpts['mode'],
+    harnessId: HarnessId,
+  ) => TurnWatchdogTimeouts;
   /** Test seam for the stop hard deadline; production defaults to 10.5 seconds. */
   stopHardDeadlineMs?: number;
 }
@@ -550,7 +553,7 @@ export class HarnessSupervisor {
             : { retrieval: opts.knowledgeRetrieval }),
         });
       }
-      this.armWatchdogs(live, opts.mode);
+      this.armWatchdogs(live, opts.mode, harnessId);
       handle = await adapter.startTurn({ ...opts, workspaceId }, wrapped);
     } catch (err) {
       this.clearWatchdogs(live);
@@ -743,8 +746,12 @@ export class HarnessSupervisor {
     await live.handle.interrupt();
   }
 
-  private armWatchdogs(live: LiveTurn, mode: StartTurnOpts['mode']): void {
-    const limits = this.deps.getWatchdogTimeouts?.(mode);
+  private armWatchdogs(
+    live: LiveTurn,
+    mode: StartTurnOpts['mode'],
+    harnessId: HarnessId,
+  ): void {
+    const limits = this.deps.getWatchdogTimeouts?.(mode, harnessId);
     if (!limits) return;
     live.idleWatchdogMs = limits.idleMs;
     this.resetIdleWatchdog(live, limits.idleMs);

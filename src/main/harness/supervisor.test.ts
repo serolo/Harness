@@ -18,6 +18,7 @@ import { spawn } from 'node:child_process';
 import type {
   AgentEvent,
   Harness,
+  HarnessId,
   StartTurnOpts,
   TurnHandle,
 } from '@shared/harness';
@@ -83,7 +84,10 @@ interface Harness2 {
 async function makeHarness(
   handle: AppDatabase,
   mock: Harness,
-  getWatchdogTimeouts?: (mode: StartTurnOpts['mode']) => TurnWatchdogTimeouts,
+  getWatchdogTimeouts?: (
+    mode: StartTurnOpts['mode'],
+    harnessId: HarnessId,
+  ) => TurnWatchdogTimeouts,
   stopHardDeadlineMs?: number,
   getWorkspaceOverride?: (workspace: Workspace) => Promise<Workspace | null>,
 ): Promise<Harness2> {
@@ -979,7 +983,10 @@ describe('HarnessSupervisor turn lifecycle', () => {
         return { sessionId: 'silent', interrupt };
       },
     };
-    const h = await makeHarness(db, adapter, () => ({ idleMs: 25 }));
+    const getWatchdogTimeouts = vi.fn(
+      (_mode: StartTurnOpts['mode'], _harnessId: HarnessId) => ({ idleMs: 25 }),
+    );
+    const h = await makeHarness(db, adapter, getWatchdogTimeouts);
     const collected = collectSink();
     await h.supervisor.startTurn(h.workspace.id, baseOpts, collected.sink);
 
@@ -987,6 +994,7 @@ describe('HarnessSupervisor turn lifecycle', () => {
     await waitForFinalized(h.recorder, h.workspace.id);
 
     expect(interrupt).toHaveBeenCalledOnce();
+    expect(getWatchdogTimeouts).toHaveBeenCalledWith(undefined, 'claude_code');
     expect(h.supervisor.isActive(h.workspace.id)).toBe(false);
     expect(collected.events).toContainEqual({
       kind: 'error',

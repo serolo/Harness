@@ -504,10 +504,16 @@ async function createAppContext(): Promise<AppContext> {
     setStatus: (id, status) => workspaces.setStatus(id, status),
     emit,
     notifications,
-    getWatchdogTimeouts: (mode) => {
+    getWatchdogTimeouts: (mode, harnessId) => {
       const agent = settings.get().agent;
+      const idleMinutes =
+        harnessId === 'claude_code'
+          ? (agent.claudeCodeIdleWatchdogMinutes ?? agent.idleWatchdogMinutes)
+          : harnessId === 'codex'
+            ? (agent.codexIdleWatchdogMinutes ?? agent.idleWatchdogMinutes)
+            : agent.idleWatchdogMinutes;
       return {
-        idleMs: agent.idleWatchdogMinutes * 60_000,
+        idleMs: idleMinutes * 60_000,
         ...(mode === 'plan'
           ? { totalMs: agent.planTurnWatchdogMinutes * 60_000 }
           : {}),

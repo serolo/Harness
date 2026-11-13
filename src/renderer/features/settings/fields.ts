@@ -7,6 +7,7 @@
 // data so it is trivially unit-testable and shared by the panel + its tests.
 
 import { APPEARANCE_THEMES, COMPLETION_SOUNDS } from '@shared/settings';
+import type { HarnessId } from '@shared/harness';
 
 /** The control a settings row renders. */
 export type FieldKind = 'text' | 'number' | 'select' | 'boolean';
@@ -26,6 +27,10 @@ export interface FieldDef {
   hint?: string;
   min?: number;
   max?: number;
+  /** Show this setting only on the listed provider tabs. */
+  harnesses?: readonly HarnessId[];
+  /** Read this setting when the provider-specific key has not been set. */
+  fallbackKeyPath?: string;
 }
 
 /** A titled group of fields. */
@@ -100,7 +105,28 @@ export const SETTINGS_SECTIONS: readonly SectionDef[] = [
         kind: 'number',
         min: 1,
         max: 1440,
-        hint: 'Stop a turn when the agent produces no progress for this long.',
+        harnesses: ['cursor'],
+        hint: 'Stop a Cursor turn when the agent produces no progress for this long.',
+      },
+      {
+        keyPath: 'agent.claudeCodeIdleWatchdogMinutes',
+        fallbackKeyPath: 'agent.idleWatchdogMinutes',
+        label: 'Idle watchdog (minutes)',
+        kind: 'number',
+        min: 1,
+        max: 1440,
+        harnesses: ['claude_code'],
+        hint: 'Stop a Claude Code turn when it produces no progress for this long.',
+      },
+      {
+        keyPath: 'agent.codexIdleWatchdogMinutes',
+        fallbackKeyPath: 'agent.idleWatchdogMinutes',
+        label: 'Idle watchdog (minutes)',
+        kind: 'number',
+        min: 1,
+        max: 1440,
+        harnesses: ['codex'],
+        hint: 'Stop a Codex turn when it produces no progress for this long.',
       },
       {
         keyPath: 'agent.planTurnWatchdogMinutes',

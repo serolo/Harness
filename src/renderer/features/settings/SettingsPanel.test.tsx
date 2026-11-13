@@ -517,6 +517,12 @@ describe('SettingsPanel rendering', () => {
     );
     expect(screen.queryByTestId('agent-tab-opencode')).toBeNull();
     expect(screen.queryByText('Harnesses')).toBeNull();
+    expect(
+      screen.getByTestId('setting-input-agent.claudeCodeIdleWatchdogMinutes'),
+    ).toHaveValue(10);
+    expect(
+      screen.queryByTestId('setting-input-agent.codexIdleWatchdogMinutes'),
+    ).toBeNull();
     const cliDetails = screen.getByTestId('agent-cli-details');
     expect(cliDetails).toHaveTextContent('anthropic');
     expect(cliDetails).toHaveTextContent('Max');
@@ -557,6 +563,13 @@ describe('SettingsPanel rendering', () => {
     fireEvent.click(await screen.findByTestId('settings-nav-agents'));
     fireEvent.click(screen.getByTestId('agent-tab-codex'));
 
+    expect(
+      screen.getByTestId('setting-input-agent.codexIdleWatchdogMinutes'),
+    ).toHaveValue(10);
+    expect(
+      screen.queryByTestId('setting-input-agent.claudeCodeIdleWatchdogMinutes'),
+    ).toBeNull();
+
     expect(screen.getByTestId('agent-connection-status')).toHaveTextContent(
       'Connected',
     );
@@ -567,6 +580,37 @@ describe('SettingsPanel rendering', () => {
     expect(details).toHaveTextContent('person@example.com');
     expect(screen.getByTestId('agent-cli-relogin')).toHaveTextContent(
       'Run codex login',
+    );
+  });
+
+  it('writes independent Claude Code and Codex idle watchdog overrides', async () => {
+    const { api } = installApi();
+    render(<SettingsPanel />);
+
+    fireEvent.click(await screen.findByTestId('settings-nav-agents'));
+    fireEvent.change(
+      screen.getByTestId('setting-input-agent.claudeCodeIdleWatchdogMinutes'),
+      { target: { value: '45' } },
+    );
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('settings:set', {
+        layer: 'user',
+        keyPath: 'agent.claudeCodeIdleWatchdogMinutes',
+        value: 45,
+      }),
+    );
+
+    fireEvent.click(screen.getByTestId('agent-tab-codex'));
+    fireEvent.change(
+      screen.getByTestId('setting-input-agent.codexIdleWatchdogMinutes'),
+      { target: { value: '60' } },
+    );
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('settings:set', {
+        layer: 'user',
+        keyPath: 'agent.codexIdleWatchdogMinutes',
+        value: 60,
+      }),
     );
   });
 

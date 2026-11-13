@@ -160,11 +160,20 @@ const agentSchema = z
      */
     harnessImpl: z.enum(['auto', 'mock']).default('auto'),
     /** Minutes without an agent event before bounded teardown starts. */
-    idleWatchdogMinutes: z.number().int().min(1).max(1_440).default(10),
+    idleWatchdogMinutes: z.number().int().min(1).max(1_440).default(30),
     /** Total wall-clock cap for plan-mode turns. */
     planTurnWatchdogMinutes: z.number().int().min(1).max(1_440).default(60),
     /** User-owned opt-in for Claude Code's browser integration. */
     claudeChromeEnabled: z.boolean().default(false),
+    /** Provider override; omitted settings retain the shared watchdog fallback. */
+    claudeCodeIdleWatchdogMinutes: z
+      .number()
+      .int()
+      .min(1)
+      .max(1_440)
+      .optional(),
+    /** Provider override; omitted settings retain the shared watchdog fallback. */
+    codexIdleWatchdogMinutes: z.number().int().min(1).max(1_440).optional(),
   })
   .default({});
 

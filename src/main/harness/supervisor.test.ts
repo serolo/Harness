@@ -37,6 +37,7 @@ import { HarnessSupervisor } from './supervisor';
 import type { TurnWatchdogTimeouts } from './supervisor';
 import type { NotificationService } from './notifications';
 import { treeKillEscalate } from '../process/kill';
+import type { TurnInstrumentation } from '../observability/turnInstrumentation';
 
 let tmpDir: string;
 let db: AppDatabase | undefined;
@@ -79,6 +80,12 @@ interface Harness2 {
   emitCalls: { event: string; payload: unknown }[];
   notify: { turnDone: ReturnType<typeof vi.fn> };
   workspace: Workspace;
+  instrumentation: {
+    startTurn: ReturnType<typeof vi.fn>;
+    observe: ReturnType<typeof vi.fn>;
+    endTurn: ReturnType<typeof vi.fn>;
+    endAll: ReturnType<typeof vi.fn>;
+  };
 }
 
 async function makeHarness(
@@ -90,6 +97,7 @@ async function makeHarness(
   ) => TurnWatchdogTimeouts,
   stopHardDeadlineMs?: number,
   getWorkspaceOverride?: (workspace: Workspace) => Promise<Workspace | null>,
+  setStatusOverride?: (status: WorkspaceStatus) => Promise<void>,
 ): Promise<Harness2> {
   const workspace = await seedWorkspace(handle);
   const recorder = new TurnRecorder({
@@ -99,6 +107,12 @@ async function makeHarness(
   const statusCalls: WorkspaceStatus[] = [];
   const emitCalls: { event: string; payload: unknown }[] = [];
   const notify = { turnDone: vi.fn() };
+  const instrumentation = {
+    startTurn: vi.fn(),
+    observe: vi.fn(),
+    endTurn: vi.fn(() => true),
+    endAll: vi.fn(),
+  };
   const supervisor = new HarnessSupervisor({
     recorder,
     getWorkspace: async (id) =>
@@ -107,6 +121,7 @@ async function makeHarness(
         : null,
     setStatus: async (_id, status) => {
       statusCalls.push(status);
+      await setStatusOverride?.(status);
     },
     emit: (event, payload) => {
       emitCalls.push({ event, payload });
@@ -114,9 +129,18 @@ async function makeHarness(
     notifications: notify as unknown as NotificationService,
     getWatchdogTimeouts,
     stopHardDeadlineMs,
+    instrumentation: instrumentation as unknown as TurnInstrumentation,
   });
   supervisor.register(mock);
-  return { supervisor, recorder, statusCalls, emitCalls, notify, workspace };
+  return {
+    supervisor,
+    recorder,
+    statusCalls,
+    emitCalls,
+    notify,
+    workspace,
+    instrumentation,
+  };
 }
 
 /** A sink that resolves `done` when the stream ends/errors. */
@@ -187,6 +211,199 @@ const baseOpts = {
 };
 
 describe('HarnessSupervisor turn lifecycle', () => {
+  it('correlates and ends completed turn instrumentation exactly once', async () => {
+    db = openDb(join(tmpDir, 'test.db'));
+    const h = await makeHarness(db, new MockHarness({ defaultDelayMs: 0 }));
+    const collected = collectSink();
+    const context = await new ChatContextsRepo(db).create({
+      workspaceId: h.workspace.id,
+    });
+
+    await h.supervisor.startContextTurn(
+      h.workspace.id,
+      context.id,
+      baseOpts,
+      collected.sink,
+    );
+    await collected.done;
+    await waitForFinalized(h.recorder, h.workspace.id);
+
+    expect(h.instrumentation.startTurn).toHaveBeenCalledOnce();
+    expect(h.instrumentation.startTurn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        harness: 'claude_code',
+        origin: 'manual',
+        turnId: expect.any(String),
+      }),
+    );
+    expect(h.instrumentation.observe).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ kind: 'turn_end' }),
+    );
+    expect(h.instrumentation.endTurn).toHaveBeenCalledOnce();
+    expect(h.instrumentation.endTurn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ outcome: 'completed' }),
+    );
+  });
+
+  it('ends instrumentation on provider start, status-write, and stream failures', async () => {
+    db = openDb(join(tmpDir, 'test.db'));
+    const startFailure: Harness = {
+      id: 'claude_code',
+      capabilities: () => ({
+        supportsResume: true,
+        supportsMcp: true,
+        supportsPlanMode: true,
+        rawTerminalFallback: false,
+      }),
+      detect: async () => ({ installed: true, authenticated: true }),
+      startTurn: async () => {
+        throw new Error('private provider startup detail');
+      },
+    };
+    const failed = await makeHarness(db, startFailure);
+    await expect(
+      failed.supervisor.startTurn(
+        failed.workspace.id,
+        baseOpts,
+        collectSink().sink,
+      ),
+    ).rejects.toBeInstanceOf(AppError);
+    expect(failed.instrumentation.endTurn).toHaveBeenCalledOnce();
+    expect(failed.instrumentation.endTurn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ outcome: 'error', errorType: 'provider' }),
+    );
+
+    await db.destroy();
+    db = openDb(join(tmpDir, 'status.db'));
+    const statusFailure = await makeHarness(
+      db,
+      new MockHarness({ defaultDelayMs: 0 }),
+      undefined,
+      undefined,
+      undefined,
+      async (status) => {
+        if (status === 'working') throw new Error('status write failed');
+      },
+    );
+    await expect(
+      statusFailure.supervisor.startTurn(
+        statusFailure.workspace.id,
+        baseOpts,
+        collectSink().sink,
+      ),
+    ).rejects.toThrow('status write failed');
+    expect(statusFailure.instrumentation.endTurn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ outcome: 'error', errorType: 'application' }),
+    );
+
+    await db.destroy();
+    db = openDb(join(tmpDir, 'stream.db'));
+    const streamFailure: Harness = {
+      ...startFailure,
+      startTurn: async (_opts, sink) => {
+        sink.error(new AppError('harness', 'private stream failure'));
+        return { sessionId: '', interrupt: vi.fn() };
+      },
+    };
+    const streamed = await makeHarness(db, streamFailure);
+    const collected = collectSink();
+    await streamed.supervisor.startTurn(
+      streamed.workspace.id,
+      baseOpts,
+      collected.sink,
+    );
+    await collected.done;
+    await waitForFinalized(streamed.recorder, streamed.workspace.id);
+    expect(streamed.instrumentation.endTurn).toHaveBeenCalledOnce();
+    expect(streamed.instrumentation.endTurn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ outcome: 'error', errorType: 'provider' }),
+    );
+  });
+
+  it('classifies interrupt and watchdog outcomes and closes active spans on quit', async () => {
+    db = openDb(join(tmpDir, 'test.db'));
+    let activeSink: StreamSink<AgentEvent> | undefined;
+    const controlled: Harness = {
+      id: 'claude_code',
+      capabilities: () => ({
+        supportsResume: true,
+        supportsMcp: true,
+        supportsPlanMode: true,
+        rawTerminalFallback: false,
+      }),
+      detect: async () => ({ installed: true, authenticated: true }),
+      startTurn: async (_opts, sink) => {
+        activeSink = sink;
+        return {
+          sessionId: '',
+          interrupt: async () => {
+            sink.push({ kind: 'turn_end' });
+            sink.end();
+          },
+        };
+      },
+    };
+    const interrupted = await makeHarness(db, controlled);
+    const collected = collectSink();
+    await interrupted.supervisor.startTurn(
+      interrupted.workspace.id,
+      baseOpts,
+      collected.sink,
+    );
+    await interrupted.supervisor.interrupt(interrupted.workspace.id);
+    await collected.done;
+    await waitForFinalized(interrupted.recorder, interrupted.workspace.id);
+    expect(interrupted.instrumentation.endTurn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        outcome: 'interrupted',
+        errorType: 'cancelled',
+      }),
+    );
+    expect(activeSink).toBeDefined();
+
+    await db.destroy();
+    db = openDb(join(tmpDir, 'watchdog.db'));
+    const silent: Harness = {
+      ...controlled,
+      startTurn: async () => ({ sessionId: '', interrupt: vi.fn() }),
+    };
+    const watchdog = await makeHarness(db, silent, () => ({ idleMs: 5 }), 10);
+    const watchdogSink = collectSink();
+    await watchdog.supervisor.startTurn(
+      watchdog.workspace.id,
+      baseOpts,
+      watchdogSink.sink,
+    );
+    await watchdogSink.done;
+    await waitForFinalized(watchdog.recorder, watchdog.workspace.id);
+    expect(watchdog.instrumentation.endTurn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ outcome: 'watchdog', errorType: 'timeout' }),
+    );
+
+    await db.destroy();
+    db = openDb(join(tmpDir, 'quit.db'));
+    const held: Harness = {
+      ...controlled,
+      startTurn: async () => ({ sessionId: '', interrupt: vi.fn() }),
+    };
+    const quitting = await makeHarness(db, held);
+    await quitting.supervisor.startTurn(
+      quitting.workspace.id,
+      baseOpts,
+      collectSink().sink,
+    );
+    await quitting.supervisor.quitAll();
+    expect(quitting.instrumentation.endAll).toHaveBeenCalledOnce();
+    expect(quitting.instrumentation.endAll).toHaveBeenCalledWith('interrupted');
+  });
+
   it('persists the exact meta-skill revisions made available to the turn', async () => {
     db = openDb(join(tmpDir, 'test.db'));
     const h = await makeHarness(db, new MockHarness({ defaultDelayMs: 0 }));

@@ -1,5 +1,9 @@
 # Telemetry privacy contract
 
+- This contract governs networked PostHog/Sentry telemetry only. On-device OTEL analytics are a
+  separate subsystem governed by `src/main/observability/AGENTS.md`; never share identity, consent,
+  queues, exporters, or transport configuration between them.
+
 - Product analytics and crash reporting are independent, explicit, app-global opt-ins. The durable
   record is `privacy.json` under Electron `userData`; never move consent into project/TOML settings.
 - No telemetry client may be initialized or make a network request while its consent is false.

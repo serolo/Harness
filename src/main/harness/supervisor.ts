@@ -43,6 +43,7 @@ import {
   activateWorkerDelegationTrace,
   revokeWorkerDelegationTrace,
 } from '../delegation/broker';
+import type { TurnInstrumentation } from '../observability/turnInstrumentation';
 
 function resolveKnowledgeStatus(
   seed: KnowledgeTurnStatusEvent | undefined,
@@ -163,6 +164,8 @@ export interface HarnessSupervisorDeps {
   ) => TurnWatchdogTimeouts;
   /** Test seam for the stop hard deadline; production defaults to 10.5 seconds. */
   stopHardDeadlineMs?: number;
+  /** Local-only, content-free OTEL lifecycle. Fail-open and optional for tests. */
+  instrumentation?: TurnInstrumentation;
 }
 
 export class HarnessSupervisor {
@@ -353,6 +356,19 @@ export class HarnessSupervisor {
       throw error;
     }
 
+    this.deps.instrumentation?.startTurn({
+      turnId,
+      harness: harnessId,
+      mode: opts.mode,
+      model: opts.model,
+      origin:
+        opts.metaRunId !== undefined
+          ? 'meta'
+          : contextId !== undefined
+            ? 'manual'
+            : 'unknown',
+    });
+
     const forceInterruptRequested =
       this.pendingForceInterrupts.delete(registryKey);
     const live: LiveTurn = {
@@ -388,6 +404,10 @@ export class HarnessSupervisor {
       this.startedTurnIds.delete(registryKey);
       discardPrivateState();
       await this.safeEndTurn(turnId, 'error');
+      this.deps.instrumentation?.endTurn(turnId, {
+        outcome: 'error',
+        errorType: 'application',
+      });
       throw error;
     }
     if (this.deps.onTurnStart) {
@@ -441,6 +461,7 @@ export class HarnessSupervisor {
                 message: sanitizeErrorMessage(effectiveEvent.message),
               }
             : effectiveEvent;
+        this.deps.instrumentation?.observe(turnId, safeEvent);
         if (safeEvent.kind === 'turn_end' || safeEvent.kind === 'error') {
           live.terminalSeen = true;
           this.clearWatchdogs(live);
@@ -569,6 +590,10 @@ export class HarnessSupervisor {
       this.registry.delete(registryKey);
       this.startedTurnIds.delete(registryKey);
       await this.safeEndTurn(turnId, 'error');
+      this.deps.instrumentation?.endTurn(turnId, {
+        outcome: 'error',
+        errorType: 'provider',
+      });
       await this.deps.setStatus(
         workspaceId,
         this.hasWorkspaceActivity(workspaceId) ? 'working' : 'needs_attention',
@@ -722,6 +747,7 @@ export class HarnessSupervisor {
     this.starting.clear();
     this.pendingForceInterrupts.clear();
     this.startedTurnIds.clear();
+    this.deps.instrumentation?.endAll('interrupted');
   }
 
   private async stopLive(
@@ -810,6 +836,13 @@ export class HarnessSupervisor {
       : terminal.kind === 'error'
         ? 'error'
         : 'completed';
+    const usage = terminal.kind === 'turn_end' ? terminal.usage : undefined;
+    const spanOutcome =
+      live.watchdogMessage !== undefined
+        ? 'watchdog'
+        : status === 'completed'
+          ? 'completed'
+          : status;
 
     try {
       // A provider may publish its session metadata after startTurn() resolves (for
@@ -828,9 +861,19 @@ export class HarnessSupervisor {
       if (terminal.kind === 'error' && !live.interrupted) {
         await this.deps.recorder.record(live.turnId, terminal);
       }
-      const usage = terminal.kind === 'turn_end' ? terminal.usage : undefined;
       await this.deps.recorder.endTurn(live.turnId, status, usage);
     } finally {
+      this.deps.instrumentation?.endTurn(live.turnId, {
+        outcome: spanOutcome,
+        usage,
+        ...(spanOutcome === 'watchdog'
+          ? { errorType: 'timeout' }
+          : spanOutcome === 'interrupted'
+            ? { errorType: 'cancelled' }
+            : spanOutcome === 'error'
+              ? { errorType: 'provider' }
+              : {}),
+      });
       this.endFinalizing(workspaceId);
     }
     const workspaceStillActive =

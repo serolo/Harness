@@ -105,6 +105,11 @@ import type {
   AgentMemoryProposalResult,
   AgentMemoryProvider,
 } from './knowledge';
+import type {
+  LocalAnalyticsQuery,
+  LocalAnalyticsSummary,
+  LocalAnalyticsTraceDetail,
+} from './observability';
 
 /**
  * Main-side push handle produced by the stream helper `createStream()`
@@ -902,6 +907,18 @@ export interface Commands {
   };
   /** Dispatch a fixed macOS first-responder speech action. APPEND-ONLY. */
   'speech:control': { req: { action: 'start' | 'stop' }; res: void };
+  /** Read bounded, content-free on-device analytics. APPEND-ONLY. */
+  'observability:summary': {
+    req: LocalAnalyticsQuery;
+    res: LocalAnalyticsSummary;
+  };
+  /** Read one bounded, content-free local trace waterfall. APPEND-ONLY. */
+  'observability:trace': {
+    req: { traceId: string };
+    res: LocalAnalyticsTraceDetail | null;
+  };
+  /** Delete derived local spans without affecting chat, billing, or worker facts. */
+  'observability:clearLocalData': { req: void; res: { deletedCount: number } };
 }
 
 export type CommandChannel = keyof Commands;

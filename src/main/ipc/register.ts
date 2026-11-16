@@ -2452,6 +2452,53 @@ export function registerIpc(ctx: AppContext): void {
     return new UsageRepo(ctx.db).monthly(req.month, req.startAt, req.endAt);
   });
 
+  handle('observability:summary', async (req) => {
+    const maximumRangeMs = 366 * 24 * 60 * 60 * 1_000;
+    if (
+      typeof req.startAt !== 'number' ||
+      !Number.isFinite(req.startAt) ||
+      !Number.isSafeInteger(req.startAt) ||
+      typeof req.endAt !== 'number' ||
+      !Number.isFinite(req.endAt) ||
+      !Number.isSafeInteger(req.endAt) ||
+      req.startAt < 0 ||
+      req.startAt >= req.endAt ||
+      req.endAt - req.startAt > maximumRangeMs ||
+      (req.projectId !== undefined &&
+        (typeof req.projectId !== 'string' ||
+          req.projectId.length === 0 ||
+          req.projectId.length > 128))
+    ) {
+      throw new AppError('invalid_input', 'invalid analytics range');
+    }
+    if (
+      req.projectId !== undefined &&
+      (await new ProjectsRepo(ctx.db).getById(req.projectId)) === null
+    ) {
+      throw new AppError('not_found', 'project not found', {
+        projectId: req.projectId,
+      });
+    }
+    return ctx.observability.repo.summary(req);
+  });
+
+  handle('observability:trace', async (req) => {
+    if (
+      typeof req.traceId !== 'string' ||
+      !/^[0-9a-f]{32}$/.test(req.traceId)
+    ) {
+      throw new AppError('invalid_input', 'invalid local trace id');
+    }
+    return ctx.observability.repo.traceDetail(req.traceId);
+  });
+
+  handle('observability:clearLocalData', async () => {
+    // Establish a clear boundary: queued completed spans must be persisted before
+    // deletion so the batch processor cannot repopulate rows immediately afterward.
+    await ctx.observability.forceFlush();
+    return { deletedCount: await ctx.observability.repo.clear() };
+  });
+
   handle('delegation:providers', async () =>
     ctx.workerDelegation.providerStatuses(),
   );

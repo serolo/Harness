@@ -112,6 +112,8 @@ import {
 import { initLogging } from './logging';
 import { sanitizeErrorMessage } from './security/sanitize-error';
 import { bootstrapCrashReporting, TelemetryService } from './telemetry';
+import { ObservabilityService } from './observability';
+import { TurnInstrumentation } from './observability/turnInstrumentation';
 
 ensureStandardFileDescriptors();
 
@@ -302,6 +304,13 @@ async function createAppContext(): Promise<AppContext> {
   logger.info('[startup] settings loaded');
 
   const telemetry = await TelemetryService.create();
+  const observability = await ObservabilityService.create({
+    db,
+    serviceVersion: app.getVersion(),
+    environment: app.isPackaged ? 'production' : 'development',
+    log: (message) => logger.warn(message),
+  });
+  const turnInstrumentation = new TurnInstrumentation(observability.tracer);
 
   const pricing = new PricingService({
     cachePath: pricingCatalogPath(),
@@ -407,6 +416,7 @@ async function createAppContext(): Promise<AppContext> {
   const workerDelegation = new WorkerDelegationBroker(
     new WorkerService(),
     new WorkerInvocationsRepo(db),
+    turnInstrumentation,
   );
   const turnPreparation = new TurnPreparationService({
     getProject: (projectId) => projectsRepo.getById(projectId),
@@ -504,6 +514,7 @@ async function createAppContext(): Promise<AppContext> {
     setStatus: (id, status) => workspaces.setStatus(id, status),
     emit,
     notifications,
+    instrumentation: turnInstrumentation,
     getWatchdogTimeouts: (mode, harnessId) => {
       const agent = settings.get().agent;
       const idleMinutes =
@@ -853,6 +864,7 @@ async function createAppContext(): Promise<AppContext> {
     telemetry,
     jira,
     workerDelegation,
+    observability,
   };
 
   return ctx;
@@ -1212,6 +1224,12 @@ if (!gotSingleInstanceLock) {
       .then(() => ctx.process.registry.killAll())
       .catch((err) =>
         logger.error(`[shutdown] process teardown failed: ${String(err)}`),
+      )
+      .then(() => ctx.observability.shutdown())
+      .catch((err) =>
+        logger.error(
+          `[shutdown] observability teardown failed: ${sanitizeErrorMessage(err)}`,
+        ),
       )
       .then(() => ctx.telemetry.shutdown())
       .catch((err) =>

@@ -79,7 +79,7 @@ const UUID_V7 =
   /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 describe('migration runner (fresh temp DB)', () => {
-  it('applies all migrations: user_version becomes 22 and additive columns exist', () => {
+  it('applies all migrations: user_version becomes 23 and additive columns exist', () => {
     db = openDb(dbFile);
     expect(existsSync(dbFile)).toBe(true);
 
@@ -88,7 +88,7 @@ describe('migration runner (fresh temp DB)', () => {
     try {
       // A fresh database applies every registered migration through 0021.
       const version = raw.pragma('user_version', { simple: true });
-      expect(version).toBe(22);
+      expect(version).toBe(23);
 
       const tables = raw
         .prepare(
@@ -100,6 +100,7 @@ describe('migration runner (fresh temp DB)', () => {
       expect(tables).toContain('workspaces');
       expect(tables).toContain('agent_runs');
       expect(tables).toContain('agent_dispatches');
+      expect(tables).toContain('observability_spans');
 
       const indexes = raw
         .prepare("SELECT name FROM sqlite_master WHERE type='index'")
@@ -107,6 +108,13 @@ describe('migration runner (fresh temp DB)', () => {
         .map((r) => (r as { name: string }).name);
       expect(indexes).toContain('idx_workspaces_project_id');
       expect(indexes).toContain('uidx_workspaces_project_id_name');
+      expect(indexes).toEqual(
+        expect.arrayContaining([
+          'idx_observability_spans_time',
+          'idx_observability_spans_trace',
+          'idx_observability_spans_entity_time',
+        ]),
+      );
       const taskColumns = (
         raw.pragma('table_info(scheduled_tasks)') as Array<{ name: string }>
       ).map((column) => column.name);
@@ -157,7 +165,7 @@ describe('migration runner (fresh temp DB)', () => {
 
     const raw = new BetterSqlite3(dbFile, { readonly: true });
     try {
-      expect(raw.pragma('user_version', { simple: true })).toBe(22);
+      expect(raw.pragma('user_version', { simple: true })).toBe(23);
       // Exactly one projects table — a double-apply would have thrown "table already exists".
       const count = raw
         .prepare(

@@ -33,6 +33,7 @@ import { migration0019MetaSkillUsage } from './0019_meta_skill_usage';
 import { migration0020WorkspaceJira } from './0020_workspace_jira';
 import { migration0021WorkerDelegation } from './0021_worker_delegation';
 import { migration0022ChatContextFork } from './0022_chat_context_fork';
+import { migration0023ObservabilitySpans } from './0023_observability_spans';
 
 /**
  * One numbered migration. `up` receives the raw better-sqlite3 handle and runs
@@ -75,6 +76,7 @@ const migrations: readonly Migration[] = [
   migration0020WorkspaceJira,
   migration0021WorkerDelegation,
   migration0022ChatContextFork,
+  migration0023ObservabilitySpans,
 ];
 
 /** Read the current schema version from `PRAGMA user_version`. */

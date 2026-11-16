@@ -31,7 +31,7 @@ describe('migration 0019 meta skill usage', () => {
       dispatchColumns.find((column) => column.name === 'skill_usage_json')
         ?.dflt_value,
     ).toContain('reported');
-    expect(db.pragma('user_version', { simple: true })).toBe(22);
+    expect(db.pragma('user_version', { simple: true })).toBe(23);
     expect(() => runMigrations(db)).not.toThrow();
   });
 });

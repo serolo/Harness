@@ -5,7 +5,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Copy,
-  ExternalLink,
   FileText,
   GitPullRequest,
   History,
@@ -44,6 +43,8 @@ export interface ChatPanelProps {
   workspacePrError?: Error | null;
   workspacePrRefreshing?: boolean;
   onRetryWorkspacePr?: () => void;
+  onOpenWorkspacePr?: () => void;
+  onOpenWorkspaceJira?: () => void;
   inspectFileRequest?: {
     id: number;
     workspaceId: string;
@@ -390,6 +391,8 @@ export function ChatPanel({
   workspacePrError = null,
   workspacePrRefreshing = false,
   onRetryWorkspacePr,
+  onOpenWorkspacePr = () => {},
+  onOpenWorkspaceJira = () => {},
   inspectFileRequest,
 }: ChatPanelProps): React.JSX.Element {
   const { turns, sendTurn, interrupt, forceInterrupt, clear } =
@@ -1025,12 +1028,10 @@ export function ChatPanel({
       {workspacePr ? (
         <button
           type="button"
-          onClick={() =>
-            void invoke('github:openPrUrl', { url: workspacePr.url })
-          }
+          onClick={onOpenWorkspacePr}
           className="flex shrink-0 items-center gap-2 border-b border-border-1 bg-surface-panel px-4 py-1.5 text-left text-xs text-fg-2 hover:bg-bg-3 hover:text-fg-1"
           data-testid="chat-pr-banner"
-          title={`Open pull request #${workspacePr.number}: ${workspacePr.title}${workspacePr.updatedAt ? ` · updated ${workspacePr.updatedAt}` : ''}`}
+          title={`Open pull request #${workspacePr.number} in workspace tools: ${workspacePr.title}${workspacePr.updatedAt ? ` · updated ${workspacePr.updatedAt}` : ''}`}
         >
           <GitPullRequest
             className={`h-3.5 w-3.5 ${prPresentation?.iconClass ?? 'text-fg-3'}`}
@@ -1055,16 +1056,15 @@ export function ChatPanel({
               {pullRequestWorkSignal(workspacePr)}
             </span>
           ) : null}
-          <ExternalLink className="h-3 w-3 shrink-0 text-fg-3" aria-hidden />
         </button>
       ) : null}
       {workspace?.jiraIssue ? (
         <button
           type="button"
-          onClick={() => void invoke('jira:openIssue', { workspaceId })}
+          onClick={onOpenWorkspaceJira}
           className="flex shrink-0 items-center gap-2 border-b border-border-1 bg-surface-panel px-4 py-1.5 text-left text-xs text-fg-2 hover:bg-bg-3 hover:text-fg-1"
           data-testid="chat-jira-banner"
-          title={workspace.jiraIssue.title}
+          title={`Open ${workspace.jiraIssue.key} in workspace tools: ${workspace.jiraIssue.title}`}
         >
           <Ticket
             className={`h-3.5 w-3.5 ${jiraPresentation?.iconClass ?? 'text-fg-3'}`}

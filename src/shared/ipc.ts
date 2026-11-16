@@ -20,8 +20,14 @@ import type {
   GithubAccount,
   IssueListItem,
   MergeMethod,
+  PrActivityPage,
   PrListItem,
+  PrMutationResult,
+  PrReviewerCandidatePage,
+  PrReviewerSelection,
+  PrReviewAction,
   PrSummary,
+  PullRequestWorkspaceSnapshot,
 } from './github';
 import type { LinearAccount, LinearIssue, LinearConnectStatus } from './linear';
 import type {
@@ -902,6 +908,79 @@ export interface Commands {
   };
   /** Dispatch a fixed macOS first-responder speech action. APPEND-ONLY. */
   'speech:control': { req: { action: 'start' | 'stop' }; res: void };
+  /** Hydrate the live GitHub pull-request workspace for an authoritative workspace id. */
+  'github:getPrWorkspace': {
+    req: { workspaceId: string };
+    res: PullRequestWorkspaceSnapshot;
+  };
+  /** Fetch the next bounded page of the current workspace PR's activity. */
+  'github:getPrActivityPage': {
+    req: { workspaceId: string; cursor: string };
+    res: PrActivityPage;
+  };
+  /** Add a top-level Markdown comment to the current workspace PR. */
+  'github:addPrComment': {
+    req: { workspaceId: string; body: string };
+    res: PrMutationResult;
+  };
+  /** Reply to an existing review thread on the current workspace PR. */
+  'github:replyPrThread': {
+    req: { workspaceId: string; threadId: string; body: string };
+    res: PrMutationResult;
+  };
+  /** Resolve or reopen an existing review thread on the current workspace PR. */
+  'github:setPrThreadResolved': {
+    req: { workspaceId: string; threadId: string; resolved: boolean };
+    res: PrMutationResult;
+  };
+  /** Submit a comment, approval, or change request review. */
+  'github:submitPrReview': {
+    req: {
+      workspaceId: string;
+      action: PrReviewAction;
+      body?: string;
+    };
+    res: PrMutationResult;
+  };
+  /** Search bounded repository users/teams that can be requested as reviewers. */
+  'github:searchPrReviewers': {
+    req: { workspaceId: string; query: string; cursor?: string };
+    res: PrReviewerCandidatePage;
+  };
+  /** Request reviews from an explicit bounded set of user logins/team slugs. */
+  'github:requestPrReviewers': {
+    req: {
+      workspaceId: string;
+      reviewers: PrReviewerSelection[];
+    };
+    res: PrMutationResult;
+  };
+  /** Remove one requested user/team reviewer. */
+  'github:removePrReviewer': {
+    req: {
+      workspaceId: string;
+      reviewer: PrReviewerSelection;
+    };
+    res: PrMutationResult;
+  };
+  /** Ask a prior user/team reviewer to review the current head again. */
+  'github:rerequestPrReview': {
+    req: {
+      workspaceId: string;
+      reviewer: PrReviewerSelection;
+    };
+    res: PrMutationResult;
+  };
+  /** Close or reopen the current workspace PR. */
+  'github:setPrState': {
+    req: { workspaceId: string; state: 'open' | 'closed' };
+    res: PrMutationResult;
+  };
+  /** Enqueue or dequeue the current workspace PR when its repository supports a queue. */
+  'github:setPrMergeQueue': {
+    req: { workspaceId: string; action: 'enqueue' | 'dequeue' };
+    res: PrMutationResult;
+  };
 }
 
 export type CommandChannel = keyof Commands;

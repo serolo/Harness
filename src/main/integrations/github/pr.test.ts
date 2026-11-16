@@ -96,6 +96,46 @@ function restPull(overrides: Partial<Record<string, unknown>> = {}) {
   };
 }
 
+function prWorkspaceGraphql(
+  prOverrides: Partial<Record<string, unknown>> = {},
+) {
+  return {
+    viewer: { login: 'viewer' },
+    repository: {
+      viewerPermission: 'WRITE',
+      mergeQueue: { id: 'MQ_1' },
+      pullRequest: {
+        id: 'PR_42',
+        number: 42,
+        url: 'https://github.com/acme/repo/pull/42',
+        title: 'A PR',
+        body: 'Body',
+        isDraft: false,
+        state: 'OPEN',
+        merged: false,
+        mergeable: 'MERGEABLE',
+        mergeStateStatus: 'CLEAN',
+        reviewDecision: 'APPROVED',
+        updatedAt: '2026-01-02T00:00:00Z',
+        createdAt: '2026-01-01T00:00:00Z',
+        baseRefName: 'main',
+        headRefName: 'agent/tokyo-feature',
+        author: { login: 'alice' },
+        mergeQueueEntry: null,
+        timelineItems: {
+          nodes: [],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+        reviewThreads: { nodes: [] },
+        reviews: { nodes: [] },
+        reviewRequests: { nodes: [] },
+        commits: { nodes: [{ commit: { statusCheckRollup: null } }] },
+        ...prOverrides,
+      },
+    },
+  };
+}
+
 /** Fake Octokit — only `request`/`graphql` are ever called by GithubClient. */
 function fakeOctokit(): {
   request: ReturnType<typeof vi.fn>;
@@ -807,6 +847,146 @@ describe('PrWorkflow.resolveThread', () => {
     const [query, vars] = octokit.graphql.mock.calls[0];
     expect(query).toMatch(/resolveReviewThread/);
     expect(vars).toMatchObject({ threadId: 'RT_9' });
+  });
+});
+
+describe('PrWorkflow.setMergeQueue', () => {
+  it('authorizes and mutates the same resolved PR identity', async () => {
+    const { workflow, octokit, workspace, getWorkspace, getProject } = setup({
+      workspace: { prNumber: 42 },
+    });
+    octokit.request.mockResolvedValueOnce(ok(restPull({ number: 42 })));
+    octokit.graphql
+      .mockResolvedValueOnce(prWorkspaceGraphql())
+      .mockResolvedValueOnce({
+        repository: {
+          pullRequest: { id: 'PR_42', mergeQueueEntry: null },
+        },
+      })
+      .mockResolvedValueOnce({ enqueuePullRequest: { mergeQueueEntry: {} } })
+      .mockResolvedValueOnce(prWorkspaceGraphql());
+
+    const result = await workflow.setMergeQueue(workspace.id, 'enqueue');
+
+    expect(result.snapshot.pullRequest.summary.number).toBe(42);
+    expect(getWorkspace).toHaveBeenCalledTimes(1);
+    expect(getProject).toHaveBeenCalledTimes(1);
+    const identityVariables = octokit.graphql.mock.calls[1]?.[1];
+    const mutationVariables = octokit.graphql.mock.calls[2]?.[1];
+    expect(identityVariables).toMatchObject({ number: 42 });
+    expect(mutationVariables).toMatchObject({ pullRequestId: 'PR_42' });
+  });
+});
+
+describe('PrWorkflow workspace mutation identity', () => {
+  it('re-requests a historical team reviewer from a later activity page on the same PR', async () => {
+    const { workflow, octokit, workspace, getWorkspace } = setup({
+      workspace: { prNumber: 42 },
+    });
+    octokit.request
+      .mockResolvedValueOnce(ok(restPull({ number: 42 })))
+      .mockResolvedValueOnce(ok({}));
+    octokit.graphql
+      .mockResolvedValueOnce(
+        prWorkspaceGraphql({
+          timelineItems: {
+            nodes: [],
+            pageInfo: { hasNextPage: true, endCursor: 'CURSOR_2' },
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        prWorkspaceGraphql({
+          timelineItems: {
+            nodes: [
+              {
+                __typename: 'ReviewRequestRemovedEvent',
+                id: 'E1',
+                createdAt: '2026-01-02T00:00:00Z',
+                requestedReviewer: {
+                  __typename: 'Team',
+                  slug: 'platform',
+                  name: 'Platform',
+                },
+              },
+            ],
+            pageInfo: { hasNextPage: false, endCursor: null },
+          },
+        }),
+      )
+      .mockResolvedValueOnce(prWorkspaceGraphql());
+
+    await workflow.rerequestReview(workspace.id, {
+      kind: 'team',
+      slug: 'platform',
+    });
+
+    expect(getWorkspace).toHaveBeenCalledTimes(1);
+    expect(octokit.request).toHaveBeenLastCalledWith(
+      'POST /repos/{owner}/{repo}/pulls/{pull_number}/requested_reviewers',
+      expect.objectContaining({
+        pull_number: 42,
+        team_reviewers: ['platform'],
+      }),
+    );
+  });
+
+  it('validates and changes state using one resolved PR context', async () => {
+    const { workflow, octokit, workspace, getWorkspace, getProject } = setup({
+      workspace: { prNumber: 42 },
+    });
+    octokit.request
+      .mockResolvedValueOnce(ok(restPull({ number: 42 })))
+      .mockResolvedValueOnce(ok({}));
+    octokit.graphql
+      .mockResolvedValueOnce(prWorkspaceGraphql())
+      .mockResolvedValueOnce(prWorkspaceGraphql({ state: 'CLOSED' }));
+
+    await workflow.setState(workspace.id, 'closed');
+
+    expect(getWorkspace).toHaveBeenCalledTimes(1);
+    expect(getProject).toHaveBeenCalledTimes(1);
+    expect(octokit.request).toHaveBeenLastCalledWith(
+      'PATCH /repos/{owner}/{repo}/pulls/{pull_number}',
+      expect.objectContaining({ pull_number: 42, state: 'closed' }),
+    );
+  });
+
+  it('validates and resolves a thread using one resolved PR context', async () => {
+    const { workflow, octokit, workspace, getWorkspace } = setup({
+      workspace: { prNumber: 42 },
+    });
+    octokit.request.mockResolvedValueOnce(ok(restPull({ number: 42 })));
+    octokit.graphql
+      .mockResolvedValueOnce(
+        prWorkspaceGraphql({
+          reviewThreads: {
+            nodes: [
+              {
+                id: 'RT_1',
+                isResolved: false,
+                path: 'src/a.ts',
+                line: 3,
+                diffSide: 'RIGHT',
+                viewerCanReply: true,
+                viewerCanResolve: true,
+                comments: { nodes: [] },
+              },
+            ],
+          },
+        }),
+      )
+      .mockResolvedValueOnce({
+        resolveReviewThread: { thread: { id: 'RT_1' } },
+      })
+      .mockResolvedValueOnce(prWorkspaceGraphql());
+
+    await workflow.setThreadResolved(workspace.id, 'RT_1', true);
+
+    expect(getWorkspace).toHaveBeenCalledTimes(1);
+    expect(octokit.graphql.mock.calls[1]?.[1]).toMatchObject({
+      threadId: 'RT_1',
+    });
   });
 });
 

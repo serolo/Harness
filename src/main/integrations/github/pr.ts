@@ -25,7 +25,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { Attachment } from '@shared/harness';
-import type { MergeMethod, PrSummary, ReviewThread } from '@shared/github';
+import type {
+  MergeMethod,
+  PrActivityPage,
+  PrMutationResult,
+  PrReviewerCandidatePage,
+  PrReviewerSelection,
+  PrReviewAction,
+  PrSummary,
+  PullRequestWorkspaceSnapshot,
+  ReviewThread,
+} from '@shared/github';
 import type { Project, Workspace } from '@shared/models';
 
 import { AppError } from '../../error';
@@ -45,6 +55,11 @@ const MERGE_POLL_MAX_ATTEMPTS = 10;
 const MERGE_POLL_INTERVAL_MS = 2_000;
 /** GitHub's terminal "ready to merge" mergeable state. */
 const MERGEABLE_CLEAN = 'clean';
+const MAX_GITHUB_BODY_CHARS = 65_536;
+const MAX_GITHUB_QUERY_CHARS = 256;
+const MAX_GITHUB_OPAQUE_ID_CHARS = 1_024;
+const MAX_REVIEWERS_PER_REQUEST = 15;
+const MAX_REVIEW_HISTORY_PAGES = 10;
 
 /**
  * Upper bound on the detail text attached per failing check. The agent only needs the
@@ -446,6 +461,310 @@ export class PrWorkflow {
     await client.resolveThread(threadId);
   }
 
+  /** Authoritative live state for the right-panel PR workspace. */
+  async getWorkspaceSnapshot(
+    workspaceId: string,
+  ): Promise<PullRequestWorkspaceSnapshot> {
+    const { workspace, project } = await this.resolve(workspaceId);
+    const client = await this.clientFor(project);
+    const pr = await this.resolvePr(client, workspace);
+    return client.getPrWorkspace(workspaceId, pr.number, workspace.baseBranch);
+  }
+
+  /** Fetch a page only after resolving the current workspace PR and viewer in main. */
+  async getActivityPage(
+    workspaceId: string,
+    cursor: string,
+  ): Promise<PrActivityPage> {
+    assertGithubOpaqueId(cursor, 'activity cursor');
+    const { workspace, project } = await this.resolve(workspaceId);
+    const client = await this.clientFor(project);
+    const pr = await this.resolvePr(client, workspace);
+    const snapshot = await client.getPrWorkspace(
+      workspaceId,
+      pr.number,
+      workspace.baseBranch,
+    );
+    return client.getPrActivityPage(pr.number, cursor, snapshot.viewer.login);
+  }
+
+  async addComment(
+    workspaceId: string,
+    body: string,
+  ): Promise<PrMutationResult> {
+    assertGithubBody(body, 'comment');
+    const context = await this.resolvePrContext(workspaceId);
+    const { snapshot } = context;
+    if (!snapshot.capabilities.canComment) {
+      throw new AppError(
+        'integration',
+        'GitHub does not allow commenting on this pull request',
+      );
+    }
+    return this.mutateContextAndRefresh(context, (client, prNumber) =>
+      client.addPrComment(prNumber, body),
+    );
+  }
+
+  async replyToThread(
+    workspaceId: string,
+    threadId: string,
+    body: string,
+  ): Promise<PrMutationResult> {
+    assertGithubOpaqueId(threadId, 'review thread id');
+    assertGithubBody(body, 'thread reply');
+    const context = await this.resolvePrContext(workspaceId);
+    const { snapshot } = context;
+    const thread = snapshot.threads.find(
+      (candidate) => candidate.id === threadId,
+    );
+    if (!thread) {
+      throw new AppError(
+        'not_found',
+        'review thread not found on this pull request',
+      );
+    }
+    if (!thread.viewerCanReply) {
+      throw new AppError(
+        'integration',
+        'GitHub does not allow replying to this thread',
+      );
+    }
+    return this.mutateContextAndRefresh(context, (client) =>
+      client.replyToThread(threadId, body),
+    );
+  }
+
+  async setThreadResolved(
+    workspaceId: string,
+    threadId: string,
+    resolved: boolean,
+  ): Promise<PrMutationResult> {
+    assertGithubOpaqueId(threadId, 'review thread id');
+    const context = await this.resolvePrContext(workspaceId);
+    const { snapshot } = context;
+    const thread = snapshot.threads.find(
+      (candidate) => candidate.id === threadId,
+    );
+    if (!thread) {
+      throw new AppError(
+        'not_found',
+        'review thread not found on this pull request',
+      );
+    }
+    if (!thread.viewerCanResolve) {
+      throw new AppError(
+        'integration',
+        'GitHub does not allow changing this thread',
+      );
+    }
+    if (thread.resolved === resolved) return { snapshot };
+    return this.mutateContextAndRefresh(context, (client) =>
+      resolved
+        ? client.resolveThread(threadId)
+        : client.unresolveThread(threadId),
+    );
+  }
+
+  async submitReview(
+    workspaceId: string,
+    action: PrReviewAction,
+    body?: string,
+  ): Promise<PrMutationResult> {
+    if (action !== 'approve') assertGithubBody(body ?? '', 'review');
+    if (body !== undefined && body.length > MAX_GITHUB_BODY_CHARS) {
+      throw new AppError('invalid_input', 'review body is too long');
+    }
+    const context = await this.resolvePrContext(workspaceId);
+    const { snapshot } = context;
+    if (!snapshot.capabilities.canReview) {
+      throw new AppError(
+        'integration',
+        'GitHub does not allow reviewing this pull request',
+      );
+    }
+    return this.mutateContextAndRefresh(context, (client, prNumber) =>
+      client.submitPrReview(prNumber, action, body),
+    );
+  }
+
+  async searchReviewers(
+    workspaceId: string,
+    query: string,
+    cursor?: string,
+  ): Promise<PrReviewerCandidatePage> {
+    if (query.length > MAX_GITHUB_QUERY_CHARS || /\0/.test(query)) {
+      throw new AppError('invalid_input', 'reviewer search query is invalid');
+    }
+    if (cursor !== undefined) {
+      assertGithubOpaqueId(cursor, 'reviewer cursor');
+      if (!/^[1-9]\d{0,5}$/.test(cursor)) {
+        throw new AppError('invalid_input', 'reviewer cursor is invalid');
+      }
+    }
+    const context = await this.resolvePrContext(workspaceId);
+    const { snapshot } = context;
+    if (!snapshot.capabilities.canRequestReviewers) {
+      throw new AppError(
+        'integration',
+        'GitHub does not allow requesting reviewers',
+      );
+    }
+    return context.client.searchReviewers(query, cursor);
+  }
+
+  async requestReviewers(
+    workspaceId: string,
+    reviewers: PrReviewerSelection[],
+  ): Promise<PrMutationResult> {
+    assertReviewerSelections(reviewers);
+    const context = await this.resolvePrContext(workspaceId);
+    const { snapshot } = context;
+    if (!snapshot.capabilities.canRequestReviewers) {
+      throw new AppError(
+        'integration',
+        'GitHub does not allow requesting reviewers',
+      );
+    }
+    return this.mutateContextAndRefresh(context, (client, prNumber) =>
+      client.requestReviewers(prNumber, reviewers),
+    );
+  }
+
+  async removeReviewer(
+    workspaceId: string,
+    reviewer: PrReviewerSelection,
+  ): Promise<PrMutationResult> {
+    assertReviewerSelections([reviewer]);
+    const context = await this.resolvePrContext(workspaceId);
+    const { snapshot } = context;
+    if (!snapshot.capabilities.canRequestReviewers) {
+      throw new AppError(
+        'integration',
+        'GitHub does not allow managing reviewers',
+      );
+    }
+    if (!requestedReviewerMatches(snapshot, reviewer)) {
+      throw new AppError(
+        'not_found',
+        'reviewer is not requested on this pull request',
+      );
+    }
+    return this.mutateContextAndRefresh(context, (client, prNumber) =>
+      client.removeReviewers(prNumber, [reviewer]),
+    );
+  }
+
+  async rerequestReview(
+    workspaceId: string,
+    reviewer: PrReviewerSelection,
+  ): Promise<PrMutationResult> {
+    assertReviewerSelections([reviewer]);
+    const context = await this.resolvePrContext(workspaceId);
+    const { snapshot } = context;
+    if (!snapshot.capabilities.canRequestReviewers) {
+      throw new AppError(
+        'integration',
+        'GitHub does not allow requesting reviewers',
+      );
+    }
+    let knownReviewer =
+      requestedReviewerMatches(snapshot, reviewer) ||
+      (reviewer.kind === 'user' &&
+        snapshot.reviews.some(
+          (review) => review.author?.login === reviewer.login,
+        )) ||
+      snapshot.activity.items.some(
+        (item) =>
+          item.kind === 'event' &&
+          (item.event === 'review_requested' ||
+            item.event === 'review_request_removed') &&
+          reviewerSelectionMatches(item.reviewer, reviewer),
+      );
+    let cursor = snapshot.activity.nextCursor;
+    for (
+      let pageCount = 0;
+      !knownReviewer && cursor && pageCount < MAX_REVIEW_HISTORY_PAGES;
+      pageCount += 1
+    ) {
+      const page = await context.client.getPrActivityPage(
+        context.pr.number,
+        cursor,
+        snapshot.viewer.login,
+      );
+      knownReviewer = page.items.some(
+        (item) =>
+          item.kind === 'event' &&
+          (item.event === 'review_requested' ||
+            item.event === 'review_request_removed') &&
+          reviewerSelectionMatches(item.reviewer, reviewer),
+      );
+      cursor = page.nextCursor;
+    }
+    if (!knownReviewer) {
+      throw new AppError(
+        'not_found',
+        'reviewer has not reviewed this pull request',
+      );
+    }
+    return this.mutateContextAndRefresh(context, (client, prNumber) =>
+      client.requestReviewers(prNumber, [reviewer]),
+    );
+  }
+
+  async setState(
+    workspaceId: string,
+    state: 'open' | 'closed',
+  ): Promise<PrMutationResult> {
+    const context = await this.resolvePrContext(workspaceId);
+    const { snapshot } = context;
+    const current = snapshot.pullRequest.summary.state?.toLowerCase();
+    if (current === state) return { snapshot };
+    const permitted =
+      state === 'closed'
+        ? snapshot.capabilities.canClose
+        : snapshot.capabilities.canReopen;
+    if (!permitted) {
+      throw new AppError(
+        'integration',
+        `GitHub does not allow setting PR state to ${state}`,
+      );
+    }
+    return this.mutateContextAndRefresh(context, (client, prNumber) =>
+      client.setPrState(prNumber, state),
+    );
+  }
+
+  async setMergeQueue(
+    workspaceId: string,
+    action: 'enqueue' | 'dequeue',
+  ): Promise<PrMutationResult> {
+    // Resolve the workspace, repository client, and PR exactly once. Queue eligibility
+    // and the ensuing mutation must refer to the same immutable PR number; resolving a
+    // second time here would let a concurrent workspace update authorize PR B using a
+    // snapshot that was fetched for PR A.
+    const context = await this.resolvePrContext(workspaceId);
+    const { snapshot } = context;
+    if (
+      !snapshot.capabilities.canManageMergeQueue ||
+      !snapshot.mergeQueue.supported
+    ) {
+      throw new AppError(
+        'integration',
+        'merge queue is unavailable for this pull request',
+      );
+    }
+    if (action === 'enqueue' && !snapshot.mergeQueue.eligible) {
+      throw new AppError(
+        'conflict',
+        'pull request is not eligible for the merge queue',
+      );
+    }
+    return this.mutateContextAndRefresh(context, (queueClient, prNumber) =>
+      queueClient.setMergeQueue(prNumber, action),
+    );
+  }
+
   // -------------------------------------------------------------------------
   // Private helpers
   // -------------------------------------------------------------------------
@@ -506,6 +825,44 @@ export class PrWorkflow {
     return pr;
   }
 
+  /** Resolve and snapshot one immutable workspace/PR authorization context. */
+  private async resolvePrContext(workspaceId: string): Promise<{
+    workspace: Workspace;
+    client: GithubClient;
+    pr: PrSummary;
+    snapshot: PullRequestWorkspaceSnapshot;
+  }> {
+    const { workspace, project } = await this.resolve(workspaceId);
+    const client = await this.clientFor(project);
+    const pr = await this.resolvePr(client, workspace);
+    const snapshot = await client.getPrWorkspace(
+      workspaceId,
+      pr.number,
+      workspace.baseBranch,
+    );
+    return { workspace, client, pr, snapshot };
+  }
+
+  /** Mutate and refresh the exact PR context that was authorized by the caller. */
+  private async mutateContextAndRefresh(
+    context: {
+      workspace: Workspace;
+      client: GithubClient;
+      pr: PrSummary;
+    },
+    mutation: (client: GithubClient, prNumber: number) => Promise<void>,
+  ): Promise<PrMutationResult> {
+    const { workspace, client, pr } = context;
+    await mutation(client, pr.number);
+    return {
+      snapshot: await client.getPrWorkspace(
+        workspace.id,
+        pr.number,
+        workspace.baseBranch,
+      ),
+    };
+  }
+
   /**
    * Derive a deterministic PR body from the settings PR-draft prompt template + a diff
    * summary. A diff read failure degrades gracefully to the template alone rather than
@@ -556,6 +913,62 @@ function isNothingToCommit(err: unknown): boolean {
     err instanceof AppError &&
     err.code === 'git' &&
     err.message.toLowerCase().includes('nothing to commit')
+  );
+}
+
+function assertGithubBody(body: string, label: string): void {
+  if (body.trim() === '') {
+    throw new AppError('invalid_input', `${label} body is required`);
+  }
+  if (body.length > MAX_GITHUB_BODY_CHARS) {
+    throw new AppError('invalid_input', `${label} body is too long`);
+  }
+}
+
+function assertGithubOpaqueId(value: string, label: string): void {
+  if (
+    value === '' ||
+    value.length > MAX_GITHUB_OPAQUE_ID_CHARS ||
+    /[\p{Cc}\p{Cf}]/u.test(value)
+  ) {
+    throw new AppError('invalid_input', `${label} is invalid`);
+  }
+}
+
+function assertReviewerSelections(reviewers: PrReviewerSelection[]): void {
+  if (reviewers.length === 0 || reviewers.length > MAX_REVIEWERS_PER_REQUEST) {
+    throw new AppError('invalid_input', 'reviewer selection is invalid');
+  }
+  const identifier = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,98}[A-Za-z0-9])?$/;
+  for (const reviewer of reviewers) {
+    const value = reviewer.kind === 'user' ? reviewer.login : reviewer.slug;
+    if (!identifier.test(value)) {
+      throw new AppError('invalid_input', 'reviewer identifier is invalid');
+    }
+  }
+}
+
+function reviewerSelectionMatches(
+  candidate: PrReviewerSelection | undefined,
+  expected: PrReviewerSelection,
+): boolean {
+  return candidate?.kind === 'user' && expected.kind === 'user'
+    ? candidate.login === expected.login
+    : candidate?.kind === 'team' && expected.kind === 'team'
+      ? candidate.slug === expected.slug
+      : false;
+}
+
+function requestedReviewerMatches(
+  snapshot: PullRequestWorkspaceSnapshot,
+  reviewer: PrReviewerSelection,
+): boolean {
+  return snapshot.requestedReviewers.some((candidate) =>
+    candidate.kind === 'user' && reviewer.kind === 'user'
+      ? candidate.login === reviewer.login
+      : candidate.kind === 'team' && reviewer.kind === 'team'
+        ? candidate.slug === reviewer.slug
+        : false,
   );
 }
 

@@ -6,11 +6,12 @@
     <!--
       Baseline document CSP. The authoritative, strict CSP is set on the BrowserWindow
       response headers in Task 9 (and differs dev vs prod). `style-src 'unsafe-inline'`
-      is required for injected/extracted stylesheets (Tailwind, Radix). No remote origins.
+      is required for injected/extracted stylesheets (Tailwind, Radix). Remote images
+      remain blocked except for GitHub's dedicated avatar CDN.
     -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://avatars.githubusercontent.com"
     />
     <title>Harness</title>
   </head>

@@ -608,12 +608,22 @@ describe('github:openPrUrl', () => {
     expect(openExternal).toHaveBeenCalledWith(
       'https://github.com/acme/repo/pull/42',
     );
+
+    await expect(
+      invoke('github:openPrUrl', {
+        url: 'https://github.com/acme/repo/pull/42/files',
+      }),
+    ).resolves.toBeUndefined();
+    expect(openExternal).toHaveBeenCalledWith(
+      'https://github.com/acme/repo/pull/42/files',
+    );
   });
 
   it.each([
     'http://github.com/acme/repo/pull/42',
     'https://evil.example/acme/repo/pull/42',
     'https://github.com/acme/repo/issues/42',
+    'https://github.com/acme/repo/pull/42/files/unsafe',
     'file:///tmp/pull/42',
     'not a URL',
   ])('rejects an unsafe or non-PR URL: %s', async (url) => {

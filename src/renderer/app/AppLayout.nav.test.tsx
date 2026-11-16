@@ -162,6 +162,46 @@ describe('AppLayout deep-link navigation', () => {
 });
 
 describe('AppLayout terminal section', () => {
+  it('routes the selected workspace open PR into the workspace tools', async () => {
+    const workspace = {
+      id: 'ws-pr',
+      projectId: 'project-pr',
+      name: 'PR workspace',
+      branch: 'feature/pr-tab',
+      status: 'idle',
+      prNumber: 42,
+    } as Workspace;
+    installApi((channel) => {
+      if (channel === 'github:getWorkspacePr') {
+        return {
+          number: 42,
+          title: 'Add the pull request workspace tab',
+          url: 'https://github.com/serolo/Harness/pull/42',
+          state: 'open',
+          draft: false,
+          mergeableState: 'clean',
+          mergeQueueState: null,
+        };
+      }
+      return undefined;
+    });
+    useWorkspacesStore.setState({
+      selectedWorkspaceId: workspace.id,
+      selectedProjectId: workspace.projectId,
+      workspaces: [workspace],
+    });
+
+    render(
+      <Providers>
+        <AppLayout />
+      </Providers>,
+    );
+
+    expect(
+      await screen.findByTestId('workspace-tab-pull-request'),
+    ).toBeInTheDocument();
+  });
+
   it('opens the workspace project Actions settings from Configure', async () => {
     const workspace = {
       id: 'ws-actions',

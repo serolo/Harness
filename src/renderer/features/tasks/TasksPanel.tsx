@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { CircleCheck, CircleOff, History, Plus, Search } from 'lucide-react';
 import type { AgentMode } from '@shared/harness';
+import type { PrSummary } from '@shared/github';
 import type { ScheduledTask } from '@shared/tasks';
 import type {
   KnowledgeConfig,
@@ -27,12 +28,18 @@ import { AgentsPanel } from '../agents/AgentsPanel';
 import { SkillsPanel } from '../skills/SkillsPanel';
 import { JiraPanel } from '../jira/JiraPanel';
 import { TerminalPanel } from '../terminal/TerminalPanel';
+import { PullRequestPanel } from '../github/PullRequestPanel';
 
 export interface TasksPanelProps {
   workspaceId: string | null;
   projectId?: string | null;
   knowledgeReviewRequestId?: number;
+  pullRequestOpenRequestId?: number;
+  onPullRequestOpenHandled?: () => void;
+  jiraOpenRequestId?: number;
+  onJiraOpenHandled?: () => void;
   onConfigureActions?: () => void;
+  workspacePr?: PrSummary | null;
 }
 
 /** The open form dialog: create, or edit a specific task (optionally on the schedule field). */
@@ -45,7 +52,12 @@ export function TasksPanel({
   workspaceId,
   projectId = null,
   knowledgeReviewRequestId = 0,
+  pullRequestOpenRequestId = 0,
+  onPullRequestOpenHandled = () => {},
+  jiraOpenRequestId = 0,
+  onJiraOpenHandled = () => {},
   onConfigureActions = () => {},
+  workspacePr = null,
 }: TasksPanelProps): React.JSX.Element {
   const { tasks, loading, error, updateTask, deleteTask, runNow, markDone } =
     useTasks(workspaceId);
@@ -56,7 +68,13 @@ export function TasksPanel({
     string
   > | null>(null);
   const [activeTab, setActiveTab] = useState<
-    'terminal' | 'tasks' | 'agents' | 'skills' | 'knowledge' | 'jira'
+    | 'terminal'
+    | 'tasks'
+    | 'agents'
+    | 'skills'
+    | 'knowledge'
+    | 'jira'
+    | 'pull-request'
   >('terminal');
   const [terminalWorkspaceIds, setTerminalWorkspaceIds] = useState<string[]>(
     [],
@@ -69,9 +87,31 @@ export function TasksPanel({
     setExpandedKnowledgeFolders(new Set());
   }, [projectId]);
 
+  const hasOpenPullRequest = workspacePr?.state?.toLowerCase() === 'open';
+
   useEffect(() => {
     if (knowledgeReviewRequestId > 0) setActiveTab('knowledge');
   }, [knowledgeReviewRequestId]);
+
+  useEffect(() => {
+    if (pullRequestOpenRequestId > 0 && hasOpenPullRequest) {
+      setActiveTab('pull-request');
+      onPullRequestOpenHandled();
+    }
+  }, [hasOpenPullRequest, onPullRequestOpenHandled, pullRequestOpenRequestId]);
+
+  useEffect(() => {
+    if (jiraOpenRequestId > 0) {
+      setActiveTab('jira');
+      onJiraOpenHandled();
+    }
+  }, [jiraOpenRequestId, onJiraOpenHandled]);
+
+  useEffect(() => {
+    if (activeTab === 'pull-request' && !hasOpenPullRequest) {
+      setActiveTab('terminal');
+    }
+  }, [activeTab, hasOpenPullRequest]);
 
   useEffect(() => {
     if (activeTab !== 'terminal' || !workspaceId) return;
@@ -222,6 +262,15 @@ export function TasksPanel({
         >
           Jira
         </PanelTab>
+        {hasOpenPullRequest ? (
+          <PanelTab
+            active={activeTab === 'pull-request'}
+            testId="workspace-tab-pull-request"
+            onClick={() => setActiveTab('pull-request')}
+          >
+            Pull Request
+          </PanelTab>
+        ) : null}
         <PanelTab
           active={activeTab === 'knowledge'}
           testId="workspace-tab-knowledge"
@@ -259,6 +308,8 @@ export function TasksPanel({
         <SkillsPanel workspaceId={workspaceId} />
       ) : activeTab === 'jira' ? (
         <JiraPanel workspaceId={workspaceId} projectId={projectId} />
+      ) : activeTab === 'pull-request' && workspacePr ? (
+        <PullRequestPanel workspaceId={workspaceId} pullRequest={workspacePr} />
       ) : activeTab === 'knowledge' ? (
         <WorkspaceKnowledgeStatus
           projectId={projectId}

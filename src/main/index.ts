@@ -189,8 +189,9 @@ function ensureStandardFileDescriptors(): void {
 // --- Content-Security-Policy ----------------------------------------------
 
 /**
- * Build the CSP header value. The policy forbids ALL remote content; the only
- * dev-vs-prod difference is the relaxations Vite's HMR runtime requires:
+ * Build the CSP header value. The policy forbids remote content except for
+ * GitHub's dedicated avatar CDN; the only dev-vs-prod difference is the
+ * relaxations Vite's HMR runtime requires:
  *
  *   - dev: the renderer is served from the Vite dev server over http + a `ws:`
  *     socket for HMR, and Vite injects inline `<script>`/`<style>` for fast
@@ -209,7 +210,7 @@ function buildCsp(): string {
     "object-src 'none'",
     "base-uri 'self'",
     "frame-ancestors 'none'",
-    "img-src 'self' data:",
+    "img-src 'self' data: https://avatars.githubusercontent.com",
     "font-src 'self' data:",
   ];
 

@@ -341,8 +341,9 @@ afterEach(() => {
 });
 
 describe('ChatPanel reconstruction', () => {
-  it('shows live pull request context and opens the PR through narrow IPC', async () => {
+  it('shows live pull request context and opens the internal PR workspace', async () => {
     const api = installApi({});
+    const onOpenWorkspacePr = vi.fn();
     const pullRequest: PrSummary = {
       number: 42,
       url: 'https://github.com/acme/repo/pull/42',
@@ -354,7 +355,13 @@ describe('ChatPanel reconstruction', () => {
       updatedAt: '2026-10-28T20:00:00Z',
     };
 
-    render(<ChatPanel workspaceId="ws1" workspacePr={pullRequest} />);
+    render(
+      <ChatPanel
+        workspaceId="ws1"
+        workspacePr={pullRequest}
+        onOpenWorkspacePr={onOpenWorkspacePr}
+      />,
+    );
 
     const banner = await screen.findByTestId('chat-pr-banner');
     expect(banner).toHaveTextContent('#42');
@@ -362,17 +369,21 @@ describe('ChatPanel reconstruction', () => {
     expect(banner).toHaveTextContent('@octocat');
     expect(banner).toHaveTextContent('Open');
     expect(banner).toHaveTextContent('Mergeable');
+    expect(within(banner).queryByText('Open PR')).not.toBeInTheDocument();
     expect(banner).toHaveClass('border-border-1', 'bg-surface-panel');
     expect(screen.getByText('Open')).toHaveClass('text-pr-open');
 
     fireEvent.click(banner);
-    expect(api.invoke).toHaveBeenCalledWith('github:openPrUrl', {
-      url: pullRequest.url,
-    });
+    expect(onOpenWorkspacePr).toHaveBeenCalledOnce();
+    expect(api.invoke).not.toHaveBeenCalledWith(
+      'github:openPrUrl',
+      expect.anything(),
+    );
   });
 
   it('uses the linked Jira workflow color in the chat header', async () => {
     const api = installApi({});
+    const onOpenWorkspaceJira = vi.fn();
     const jiraWorkspace = {
       id: 'ws1',
       projectId: 'project-1',
@@ -401,7 +412,9 @@ describe('ChatPanel reconstruction', () => {
     } satisfies Workspace;
     useWorkspacesStore.setState({ workspaces: [jiraWorkspace] });
 
-    render(<ChatPanel workspaceId="ws1" />);
+    render(
+      <ChatPanel workspaceId="ws1" onOpenWorkspaceJira={onOpenWorkspaceJira} />,
+    );
 
     const banner = await screen.findByTestId('chat-jira-banner');
     expect(banner).toHaveClass('border-border-1', 'bg-surface-panel');
@@ -410,9 +423,11 @@ describe('ChatPanel reconstruction', () => {
     );
 
     fireEvent.click(banner);
-    expect(api.invoke).toHaveBeenCalledWith('jira:openIssue', {
-      workspaceId: 'ws1',
-    });
+    expect(onOpenWorkspaceJira).toHaveBeenCalledOnce();
+    expect(api.invoke).not.toHaveBeenCalledWith(
+      'jira:openIssue',
+      expect.anything(),
+    );
   });
 
   it('places PR and Jira context above the segmented workspace chat tabs', async () => {

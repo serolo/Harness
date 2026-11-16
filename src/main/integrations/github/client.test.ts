@@ -57,6 +57,46 @@ function restPull(overrides: Partial<Record<string, unknown>> = {}) {
   };
 }
 
+function prWorkspaceGraphql(
+  prOverrides: Partial<Record<string, unknown>> = {},
+) {
+  return {
+    viewer: { login: 'viewer' },
+    repository: {
+      viewerPermission: 'WRITE',
+      mergeQueue: { id: 'MQ_1' },
+      pullRequest: {
+        id: 'PR_42',
+        number: 42,
+        url: 'https://github.com/o/r/pull/42',
+        title: 'Add feature',
+        body: 'Body',
+        isDraft: false,
+        state: 'OPEN',
+        merged: false,
+        mergeable: 'MERGEABLE',
+        mergeStateStatus: 'CLEAN',
+        reviewDecision: 'APPROVED',
+        updatedAt: '2026-01-02T00:00:00Z',
+        createdAt: '2026-01-01T00:00:00Z',
+        baseRefName: 'main',
+        headRefName: 'feature',
+        author: { login: 'alice' },
+        mergeQueueEntry: null,
+        timelineItems: {
+          nodes: [],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+        reviewThreads: { nodes: [] },
+        reviews: { nodes: [] },
+        reviewRequests: { nodes: [] },
+        commits: { nodes: [{ commit: { statusCheckRollup: null } }] },
+        ...prOverrides,
+      },
+    },
+  };
+}
+
 function makeClient(
   octokit: ReturnType<typeof fakeOctokit>,
   opts: {
@@ -621,6 +661,283 @@ describe('GithubClient review threads (GraphQL)', () => {
   });
 });
 
+describe('GithubClient PR workspace mutations', () => {
+  it.each([
+    [
+      'comment',
+      (client: GithubClient) => client.addPrComment(42, 'ship it'),
+      'POST /repos/{owner}/{repo}/issues/{issue_number}/comments',
+      { issue_number: 42, body: 'ship it' },
+    ],
+    [
+      'review',
+      (client: GithubClient) =>
+        client.submitPrReview(42, 'request_changes', 'please fix'),
+      'POST /repos/{owner}/{repo}/pulls/{pull_number}/reviews',
+      { pull_number: 42, event: 'REQUEST_CHANGES', body: 'please fix' },
+    ],
+    [
+      'reviewers',
+      (client: GithubClient) =>
+        client.requestReviewers(42, [
+          { kind: 'user' as const, login: 'alice' },
+          { kind: 'team' as const, slug: 'platform' },
+        ]),
+      'POST /repos/{owner}/{repo}/pulls/{pull_number}/requested_reviewers',
+      {
+        pull_number: 42,
+        reviewers: ['alice'],
+        team_reviewers: ['platform'],
+      },
+    ],
+    [
+      'state',
+      (client: GithubClient) => client.setPrState(42, 'closed'),
+      'PATCH /repos/{owner}/{repo}/pulls/{pull_number}',
+      { pull_number: 42, state: 'closed' },
+    ],
+  ])(
+    'maps the %s mutation to a fixed GitHub route',
+    async (_name, run, route, params) => {
+      const octokit = fakeOctokit();
+      octokit.request.mockResolvedValueOnce(ok({}));
+
+      await run(makeClient(octokit));
+
+      expect(octokit.request).toHaveBeenCalledTimes(1);
+      expect(octokit.request).toHaveBeenCalledWith(
+        route,
+        expect.objectContaining({ owner: 'o', repo: 'r', ...params }),
+      );
+    },
+  );
+
+  it('never retries a non-idempotent write after a secondary-rate response', async () => {
+    const octokit = fakeOctokit();
+    octokit.request.mockRejectedValue(
+      httpError(429, { 'retry-after': '1' }, 'secondary rate limit'),
+    );
+    const sleep = vi.fn(async () => undefined);
+
+    await expect(
+      makeClient(octokit, { sleep }).addPrComment(42, 'only once'),
+    ).rejects.toThrow('GitHub API request failed (429)');
+
+    expect(octokit.request).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('never exposes a third-party error message that contains request secrets', async () => {
+    const octokit = fakeOctokit();
+    octokit.request.mockRejectedValueOnce(
+      httpError(422, {}, 'body token=ghp_super_secret Authorization: bearer x'),
+    );
+
+    const error = await makeClient(octokit)
+      .addPrComment(42, 'comment')
+      .catch((caught: unknown) => caught);
+
+    expect(error).toMatchObject({
+      code: 'integration',
+      message: 'GitHub API request failed (422)',
+    });
+    expect(String(error)).not.toContain('ghp_super_secret');
+    expect(String(error)).not.toContain('Authorization');
+  });
+});
+
+describe('GithubClient PR workspace snapshot', () => {
+  it('associates inline thread comments with their originating review', async () => {
+    const octokit = fakeOctokit();
+    octokit.graphql.mockResolvedValueOnce(
+      prWorkspaceGraphql({
+        assignees: {
+          nodes: [
+            {
+              login: 'assignee',
+              avatarUrl: 'https://avatars.githubusercontent.com/u/2',
+            },
+          ],
+        },
+        labels: { nodes: [{ name: 'Backend', color: '1f883d' }] },
+        milestone: {
+          title: 'November',
+          url: 'https://github.com/o/r/milestone/1',
+        },
+        participants: { nodes: [{ login: 'participant' }] },
+        reviewThreads: {
+          nodes: [
+            {
+              id: 'T1',
+              isResolved: false,
+              path: 'src/example.ts',
+              line: 12,
+              diffSide: 'RIGHT',
+              viewerCanReply: true,
+              viewerCanResolve: true,
+              comments: {
+                nodes: [
+                  {
+                    id: 'C1',
+                    body: 'Please adjust this.',
+                    createdAt: '2026-01-02T00:00:00Z',
+                    updatedAt: '2026-01-02T00:00:00Z',
+                    url: 'https://github.com/o/r/pull/42#discussion_r1',
+                    viewerDidAuthor: false,
+                    author: { login: 'reviewer' },
+                    pullRequestReview: { id: 'R1' },
+                    diffHunk:
+                      '@@ -10,2 +10,2 @@\n-old value\n+const value = nextValue',
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      }),
+    );
+
+    const snapshot = await makeClient(octokit).getPrWorkspace(
+      'ws-1',
+      42,
+      'main',
+    );
+
+    expect(snapshot.threads[0]?.comments[0]?.reviewId).toBe('R1');
+    expect(snapshot.threads[0]?.comments[0]?.diffHunk).toContain(
+      'const value = nextValue',
+    );
+    expect(snapshot.sidebar).toEqual({
+      assignees: [
+        expect.objectContaining({ login: 'assignee', viewer: false }),
+      ],
+      labels: [{ name: 'Backend', color: '1f883d' }],
+      milestone: {
+        title: 'November',
+        url: 'https://github.com/o/r/milestone/1',
+      },
+      participants: [
+        expect.objectContaining({ login: 'participant', viewer: false }),
+      ],
+    });
+    expect(octokit.graphql.mock.calls[0]?.[0]).toContain(
+      'pullRequestReview { id }',
+    );
+    expect(octokit.graphql.mock.calls[0]?.[0]).toContain('diffHunk');
+  });
+
+  it('uses only the latest effective review per author', async () => {
+    const octokit = fakeOctokit();
+    octokit.graphql.mockResolvedValueOnce(
+      prWorkspaceGraphql({
+        reviews: {
+          nodes: [
+            {
+              id: 'R1',
+              body: 'changes',
+              state: 'CHANGES_REQUESTED',
+              submittedAt: '2026-01-01T00:00:00Z',
+              url: 'https://github.com/o/r/pull/42#review-1',
+              author: { login: 'bob' },
+            },
+            {
+              id: 'R2',
+              body: 'approved',
+              state: 'APPROVED',
+              submittedAt: '2026-01-02T00:00:00Z',
+              url: 'https://github.com/o/r/pull/42#review-2',
+              author: { login: 'bob' },
+            },
+          ],
+        },
+      }),
+    );
+
+    const snapshot = await makeClient(octokit).getPrWorkspace(
+      'ws-1',
+      42,
+      'main',
+    );
+
+    expect(snapshot.reviews).toEqual([
+      expect.objectContaining({ id: 'R2', state: 'approved' }),
+    ]);
+  });
+
+  it('conservatively disables queue eligibility for an indeterminate merge', async () => {
+    const octokit = fakeOctokit();
+    octokit.graphql.mockResolvedValueOnce(
+      prWorkspaceGraphql({ mergeable: 'UNKNOWN' }),
+    );
+
+    const snapshot = await makeClient(octokit).getPrWorkspace(
+      'ws-1',
+      42,
+      'main',
+    );
+
+    expect(snapshot.mergeQueue).toMatchObject({
+      supported: true,
+      eligible: false,
+    });
+  });
+
+  it.each([
+    ['draft pull request', { isDraft: true }],
+    ['draft merge state', { mergeStateStatus: 'DRAFT' }],
+    ['blocked merge state', { mergeStateStatus: 'BLOCKED' }],
+    ['behind merge state', { mergeStateStatus: 'BEHIND' }],
+  ])('disables queue eligibility for a %s', async (_label, overrides) => {
+    const octokit = fakeOctokit();
+    octokit.graphql.mockResolvedValueOnce(prWorkspaceGraphql(overrides));
+
+    const snapshot = await makeClient(octokit).getPrWorkspace(
+      'ws-1',
+      42,
+      'main',
+    );
+
+    expect(snapshot.mergeQueue.eligible).toBe(false);
+  });
+
+  it('keeps usable partial GraphQL data with a generic warning', async () => {
+    const octokit = fakeOctokit();
+    const error = httpError(403, {}, 'sensitive GraphQL detail') as Error & {
+      response: { headers: Record<string, string>; data?: unknown };
+    };
+    error.response.data = prWorkspaceGraphql({
+      timelineItems: null,
+      reviewThreads: null,
+      reviews: null,
+      reviewRequests: null,
+      commits: null,
+    });
+    octokit.graphql.mockRejectedValueOnce(error);
+
+    const snapshot = await makeClient(octokit).getPrWorkspace(
+      'ws-1',
+      42,
+      'main',
+    );
+
+    expect(snapshot.pullRequest.summary.number).toBe(42);
+    expect(snapshot.activity.items).toEqual([]);
+    expect(snapshot.threads).toEqual([]);
+    expect(snapshot.reviews).toEqual([]);
+    expect(snapshot.requestedReviewers).toEqual([]);
+    expect(snapshot.checks.total).toBe(0);
+    expect(snapshot.warnings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'permission', section: 'reviews' }),
+        expect.objectContaining({ code: 'unavailable', section: 'activity' }),
+        expect.objectContaining({ code: 'unavailable', section: 'checks' }),
+        expect.objectContaining({ code: 'unavailable', section: 'reviewers' }),
+      ]),
+    );
+    expect(snapshot.warnings[0]?.message).not.toContain('sensitive');
+  });
+});
+
 describe('GithubClient ETag conditional caching', () => {
   it('sends if-none-match on the second call and serves the cached body on a 304', async () => {
     const octokit = fakeOctokit();
@@ -804,7 +1121,7 @@ describe('GithubClient rate-limit backoff', () => {
 });
 
 describe('GithubClient error handling / no secret leakage', () => {
-  it('wraps a thrown error into an AppError(integration) carrying only status + message', async () => {
+  it('wraps a thrown error into an AppError(integration) carrying only an allowlisted status', async () => {
     const octokit = fakeOctokit();
     octokit.request.mockImplementationOnce(async () => {
       throw httpError(
@@ -823,7 +1140,7 @@ describe('GithubClient error handling / no secret leakage', () => {
       const appErr = err as AppError;
       expect(appErr.code).toBe('integration');
       expect(appErr.message).toContain('500');
-      expect(appErr.message).toContain('boom');
+      expect(appErr.message).not.toContain('boom');
       // the secret header value must never appear in the surfaced message
       expect(appErr.message).not.toContain('secret-token-xyz');
       expect(JSON.stringify(appErr)).not.toContain('secret-token-xyz');

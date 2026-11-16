@@ -345,6 +345,8 @@ export function AppLayout(): React.JSX.Element {
   const [inspectFileRequest, setInspectFileRequest] =
     useState<InspectFileRequest | null>(null);
   const [knowledgeReviewRequestId, setKnowledgeReviewRequestId] = useState(0);
+  const [pullRequestOpenRequestId, setPullRequestOpenRequestId] = useState(0);
+  const [jiraOpenRequestId, setJiraOpenRequestId] = useState(0);
 
   const resizeTasksPane = (height: number): void => {
     setTasksPaneHeight(height);
@@ -640,6 +642,14 @@ export function AppLayout(): React.JSX.Element {
               workspacePrError={selectedWorkspacePr.error}
               workspacePrRefreshing={selectedWorkspacePr.isFetching}
               onRetryWorkspacePr={() => void selectedWorkspacePr.refetch()}
+              onOpenWorkspacePr={() => {
+                setRightPaneOpen(true);
+                setPullRequestOpenRequestId((requestId) => requestId + 1);
+              }}
+              onOpenWorkspaceJira={() => {
+                setRightPaneOpen(true);
+                setJiraOpenRequestId((requestId) => requestId + 1);
+              }}
               inspectFileRequest={inspectFileRequest}
             />
           </div>
@@ -703,7 +713,14 @@ export function AppLayout(): React.JSX.Element {
                   <TasksPanel
                     workspaceId={selectedWorkspaceId}
                     projectId={selectedProjectId}
+                    workspacePr={selectedWorkspacePr.data ?? null}
                     knowledgeReviewRequestId={knowledgeReviewRequestId}
+                    pullRequestOpenRequestId={pullRequestOpenRequestId}
+                    onPullRequestOpenHandled={() =>
+                      setPullRequestOpenRequestId(0)
+                    }
+                    jiraOpenRequestId={jiraOpenRequestId}
+                    onJiraOpenHandled={() => setJiraOpenRequestId(0)}
                     onConfigureActions={() => {
                       if (!selectedProjectId) return;
                       setSettingsProjectId(selectedProjectId);

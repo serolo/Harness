@@ -21,6 +21,7 @@ import { useWorkspacesStore } from '@renderer/stores/workspaces';
 import type { ScheduledTask } from '@shared/tasks';
 import type { Project, Workspace } from '@shared/models';
 import type { MetaAgentSummary } from '@shared/agents';
+import type { PrSummary } from '@shared/github';
 import type {
   KnowledgeConfig,
   WikiHistoryEntry,
@@ -43,6 +44,18 @@ vi.mock('../terminal/TerminalPanel', () => ({
     >
       <div data-testid="terminal-toolbar-actions">Run {workspaceId}</div>
     </div>
+  ),
+}));
+
+vi.mock('../github/PullRequestPanel', () => ({
+  PullRequestPanel: ({ workspaceId }: { workspaceId: string }) => (
+    <div data-testid="mock-pull-request-panel">PR for {workspaceId}</div>
+  ),
+}));
+
+vi.mock('../jira/JiraPanel', () => ({
+  JiraPanel: ({ workspaceId }: { workspaceId: string }) => (
+    <div data-testid="mock-jira-panel">Jira for {workspaceId}</div>
   ),
 }));
 
@@ -300,6 +313,102 @@ describe('TasksPanel rendering', () => {
       screen.getByTestId('terminal-toolbar-actions'),
     );
     expect(screen.queryByTestId('task-new')).not.toBeInTheDocument();
+  });
+
+  it('shows the PR tab only for an open PR and falls back to the kept-alive Terminal when it closes', async () => {
+    installApi(TASKS);
+    const openPr: PrSummary = {
+      number: 42,
+      url: 'https://github.com/acme/repo/pull/42',
+      title: 'Open PR',
+      draft: false,
+      mergeableState: 'clean',
+      state: 'open',
+    };
+    const { rerender } = render(
+      <TasksPanel
+        workspaceId="ws1"
+        projectId="project-1"
+        workspacePr={openPr}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('workspace-tab-pull-request'));
+    expect(screen.getByTestId('mock-pull-request-panel')).toHaveTextContent(
+      'PR for ws1',
+    );
+
+    rerender(
+      <TasksPanel
+        workspaceId="ws1"
+        projectId="project-1"
+        workspacePr={{ ...openPr, state: 'merged' }}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId('workspace-tab-pull-request'),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.getByTestId('workspace-tab-terminal')).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(screen.getByTestId('embedded-terminal-ws1')).toBeInTheDocument();
+  });
+
+  it('opens the internal PR tab when requested by the workspace banner', async () => {
+    installApi(TASKS);
+    const openPr: PrSummary = {
+      number: 42,
+      url: 'https://github.com/acme/repo/pull/42',
+      title: 'Open PR',
+      draft: false,
+      mergeableState: 'clean',
+      state: 'open',
+    };
+
+    render(
+      <TasksPanel
+        workspaceId="ws1"
+        projectId="project-1"
+        workspacePr={openPr}
+        pullRequestOpenRequestId={1}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId('workspace-tab-pull-request')).toHaveAttribute(
+        'aria-selected',
+        'true',
+      ),
+    );
+    expect(screen.getByTestId('mock-pull-request-panel')).toHaveTextContent(
+      'PR for ws1',
+    );
+  });
+
+  it('opens the internal Jira tab when requested by the workspace banner', async () => {
+    installApi(TASKS);
+
+    render(
+      <TasksPanel
+        workspaceId="ws1"
+        projectId="project-1"
+        jiraOpenRequestId={1}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId('workspace-tab-jira')).toHaveAttribute(
+        'aria-selected',
+        'true',
+      ),
+    );
+    expect(screen.getByTestId('mock-jira-panel')).toHaveTextContent(
+      'Jira for ws1',
+    );
   });
 
   it('renders a state badge per task', async () => {

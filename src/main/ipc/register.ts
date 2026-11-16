@@ -99,7 +99,11 @@ import { installClaudeCli } from '../harness/claudeInstaller';
 import { installCodexCli } from '../harness/codexInstaller';
 import { resolveHarnessExecutable } from '../harness/executable';
 import { discoverGitSshKeys } from '../git/sshKeys';
-import type { GithubAccount } from '@shared/github';
+import type {
+  GithubAccount,
+  PrReviewerSelection,
+  PrReviewAction,
+} from '@shared/github';
 import type { LinearAccount } from '@shared/linear';
 import type { Workspace } from '@shared/models';
 import type { DiffQuery, DiffScope } from '@shared/review';
@@ -252,6 +256,76 @@ function assertWorkspaceId(
   if (typeof workspaceId !== 'string' || workspaceId === '') {
     throw new AppError('invalid_input', 'workspaceId is required');
   }
+}
+
+const GITHUB_BODY_MAX_CHARS = 65_536;
+const GITHUB_QUERY_MAX_CHARS = 256;
+const GITHUB_OPAQUE_ID_MAX_CHARS = 1_024;
+const GITHUB_REVIEWER_MAX_COUNT = 15;
+
+function assertGithubText(
+  value: unknown,
+  label: string,
+  options: { allowEmpty?: boolean; max?: number } = {},
+): asserts value is string {
+  const max = options.max ?? GITHUB_BODY_MAX_CHARS;
+  if (
+    typeof value !== 'string' ||
+    (!options.allowEmpty && value.trim() === '') ||
+    value.length > max ||
+    /\0/.test(value)
+  ) {
+    throw new AppError('invalid_input', `${label} is invalid`);
+  }
+}
+
+function assertGithubOpaqueId(
+  value: unknown,
+  label: string,
+): asserts value is string {
+  if (
+    typeof value !== 'string' ||
+    value === '' ||
+    value.length > GITHUB_OPAQUE_ID_MAX_CHARS ||
+    /[\p{Cc}\p{Cf}]/u.test(value)
+  ) {
+    throw new AppError('invalid_input', `${label} is invalid`);
+  }
+}
+
+function assertGithubReviewer(
+  reviewer: unknown,
+): asserts reviewer is PrReviewerSelection {
+  if (!reviewer || typeof reviewer !== 'object') {
+    throw new AppError('invalid_input', 'reviewer is invalid');
+  }
+  const candidate = reviewer as {
+    kind?: unknown;
+    login?: unknown;
+    slug?: unknown;
+  };
+  if (candidate.kind === 'user') {
+    assertGithubText(candidate.login, 'reviewer login', { max: 100 });
+    return;
+  }
+  if (candidate.kind === 'team') {
+    assertGithubText(candidate.slug, 'reviewer team slug', { max: 100 });
+    return;
+  }
+  throw new AppError('invalid_input', 'reviewer kind is invalid');
+}
+
+function assertGithubReviewers(
+  reviewers: unknown,
+): asserts reviewers is PrReviewerSelection[] {
+  if (
+    !Array.isArray(reviewers) ||
+    reviewers.length === 0 ||
+    reviewers.length > GITHUB_REVIEWER_MAX_COUNT
+  ) {
+    throw new AppError('invalid_input', 'reviewers are invalid');
+  }
+  reviewers.forEach(assertGithubReviewer);
 }
 
 function assertProjectId(projectId: unknown): asserts projectId is string {
@@ -4285,6 +4359,112 @@ export function registerIpc(ctx: AppContext): void {
       return clarifyGithubRepoError(error, repo);
     }
   });
+
+  // Rich PR workspace commands. Every payload is narrowed here; repository + PR
+  // identity are resolved again inside PrWorkflow from the persisted workspace.
+  handle('github:getPrWorkspace', async (req) => {
+    assertWorkspaceId(req?.workspaceId);
+    return ctx.prWorkflow.getWorkspaceSnapshot(req.workspaceId);
+  });
+  handle('github:getPrActivityPage', async (req) => {
+    assertWorkspaceId(req?.workspaceId);
+    assertGithubOpaqueId(req.cursor, 'activity cursor');
+    return ctx.prWorkflow.getActivityPage(req.workspaceId, req.cursor);
+  });
+  handle('github:addPrComment', async (req) => {
+    assertWorkspaceId(req?.workspaceId);
+    assertGithubText(req.body, 'comment body');
+    return ctx.prWorkflow.addComment(req.workspaceId, req.body);
+  });
+  handle('github:replyPrThread', async (req) => {
+    assertWorkspaceId(req?.workspaceId);
+    assertGithubOpaqueId(req.threadId, 'review thread id');
+    assertGithubText(req.body, 'thread reply body');
+    return ctx.prWorkflow.replyToThread(
+      req.workspaceId,
+      req.threadId,
+      req.body,
+    );
+  });
+  handle('github:setPrThreadResolved', async (req) => {
+    assertWorkspaceId(req?.workspaceId);
+    assertGithubOpaqueId(req.threadId, 'review thread id');
+    if (typeof req.resolved !== 'boolean') {
+      throw new AppError('invalid_input', 'resolved must be a boolean');
+    }
+    return ctx.prWorkflow.setThreadResolved(
+      req.workspaceId,
+      req.threadId,
+      req.resolved,
+    );
+  });
+  handle('github:submitPrReview', async (req) => {
+    assertWorkspaceId(req?.workspaceId);
+    if (
+      req.action !== 'comment' &&
+      req.action !== 'approve' &&
+      req.action !== 'request_changes'
+    ) {
+      throw new AppError('invalid_input', 'review action is invalid');
+    }
+    const action: PrReviewAction = req.action;
+    if (req.body !== undefined) {
+      assertGithubText(req.body, 'review body', {
+        allowEmpty: action === 'approve',
+      });
+    } else if (action !== 'approve') {
+      throw new AppError('invalid_input', 'review body is required');
+    }
+    return ctx.prWorkflow.submitReview(req.workspaceId, action, req.body);
+  });
+  handle('github:searchPrReviewers', async (req) => {
+    assertWorkspaceId(req?.workspaceId);
+    assertGithubText(req.query, 'reviewer search query', {
+      allowEmpty: true,
+      max: GITHUB_QUERY_MAX_CHARS,
+    });
+    if (req.cursor !== undefined) {
+      assertGithubOpaqueId(req.cursor, 'reviewer cursor');
+      if (!/^[1-9]\d{0,5}$/.test(req.cursor)) {
+        throw new AppError('invalid_input', 'reviewer cursor is invalid');
+      }
+    }
+    return ctx.prWorkflow.searchReviewers(
+      req.workspaceId,
+      req.query,
+      req.cursor,
+    );
+  });
+  handle('github:requestPrReviewers', async (req) => {
+    assertWorkspaceId(req?.workspaceId);
+    assertGithubReviewers(req.reviewers);
+    return ctx.prWorkflow.requestReviewers(req.workspaceId, req.reviewers);
+  });
+  handle('github:removePrReviewer', async (req) => {
+    assertWorkspaceId(req?.workspaceId);
+    assertGithubReviewer(req.reviewer);
+    return ctx.prWorkflow.removeReviewer(req.workspaceId, req.reviewer);
+  });
+  handle('github:rerequestPrReview', async (req) => {
+    assertWorkspaceId(req?.workspaceId);
+    assertGithubReviewer(req.reviewer);
+    return ctx.prWorkflow.rerequestReview(req.workspaceId, req.reviewer);
+  });
+  handle('github:setPrState', async (req) => {
+    assertWorkspaceId(req?.workspaceId);
+    if (req.state !== 'open' && req.state !== 'closed') {
+      throw new AppError('invalid_input', 'pull request state is invalid');
+    }
+    return ctx.prWorkflow.setState(req.workspaceId, req.state);
+  });
+  handle('github:setPrMergeQueue', async (req) => {
+    assertWorkspaceId(req?.workspaceId);
+    if (req.action !== 'enqueue' && req.action !== 'dequeue') {
+      throw new AppError('invalid_input', 'merge queue action is invalid');
+    }
+    return ctx.prWorkflow.setMergeQueue(req.workspaceId, req.action);
+  });
+
   handle('github:openPrUrl', async (req) => {
     if (typeof req?.url !== 'string' || req.url === '') {
       throw new AppError('invalid_input', 'pull request URL is required');
@@ -4299,7 +4479,7 @@ export function registerIpc(ctx: AppContext): void {
       url.origin !== 'https://github.com' ||
       url.username !== '' ||
       url.password !== '' ||
-      !/^\/[^/]+\/[^/]+\/pull\/[1-9]\d*\/?$/.test(url.pathname)
+      !/^\/[^/]+\/[^/]+\/pull\/[1-9]\d*(?:\/files)?\/?$/.test(url.pathname)
     ) {
       throw new AppError(
         'invalid_input',

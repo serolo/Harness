@@ -6,6 +6,39 @@ import {
 } from './billing';
 
 describe('calculateTurnBilling', () => {
+  it.each([
+    ['claude-fable-5-2', 8, 0.2, 10, 40, 'claude-fable-5.2'],
+    ['claude-opus-5-5', 4, 0.2, 5, 20, 'claude-opus-5.5'],
+    ['claude-sonnet-5-5', 2, 0.1, 2.5, 10, 'claude-sonnet-5.5'],
+    ['claude-haiku-5-5', 0.1, 0.01, 0.125, 0.5, 'claude-haiku-5.5'],
+  ] as const)(
+    'uses published input, cache, and output prices for %s',
+    (model, input, cachedInput, cacheWrite, output, key) => {
+      expect(
+        calculateTurnBilling('claude_code', model, {
+          inputTokens: 3,
+          cachedInputTokens: 1,
+          cacheWriteInputTokens: 1,
+          outputTokens: 1,
+        }),
+      ).toMatchObject({
+        costMicros: Math.round(input + cachedInput + cacheWrite + output),
+        pricingKey: `2026-11-13:${key}`,
+      });
+    },
+  );
+
+  it('uses Haiku 5.5 long-context pricing above 100k prompt tokens', () => {
+    expect(
+      calculateTurnBilling('claude_code', 'claude-haiku-5-5', {
+        inputTokens: 100_001,
+        cachedInputTokens: 50_000,
+        cacheWriteInputTokens: 25_000,
+        outputTokens: 10_000,
+      })?.costMicros,
+    ).toBe(55_626);
+  });
+
   it('prices uncached, cache-read, cache-write, and output tokens separately', () => {
     expect(
       calculateTurnBilling('claude_code', 'claude-sonnet-5-1m', {
@@ -17,7 +50,7 @@ describe('calculateTurnBilling', () => {
     ).toMatchObject({
       model: 'claude-sonnet-5-1m',
       costMicros: 2_870_000,
-      pricingKey: '2026-07-27:claude-sonnet-5-intro',
+      pricingKey: '2026-11-13:claude-sonnet-5-intro',
     });
   });
 

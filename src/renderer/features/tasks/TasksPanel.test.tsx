@@ -832,7 +832,9 @@ describe('TasksPanel create form', () => {
 
     fireEvent.click(await screen.findByTestId('task-new'));
 
-    expect(screen.getByTestId('task-model-select')).toHaveTextContent('Opus 5');
+    expect(screen.getByTestId('task-model-select')).toHaveTextContent(
+      'Opus 5.5',
+    );
     expect(screen.getByTestId('task-effort-select')).toHaveTextContent('High');
     expect(screen.queryByText(/Workspace default/)).not.toBeInTheDocument();
   });
@@ -1005,14 +1007,14 @@ describe('TasksPanel create form', () => {
       target: { value: 'review everything' },
     });
     fireEvent.click(screen.getByTestId('task-model-select'));
-    fireEvent.click(screen.getByTestId('task-model-option-claude-opus-4-8'));
+    fireEvent.click(screen.getByTestId('task-model-option-claude-opus-5-5'));
     fireEvent.click(screen.getByTestId('task-form-submit'));
 
     await waitFor(() =>
       expect(api.invoke).toHaveBeenCalledWith(
         'task:create',
         expect.objectContaining({
-          model: 'claude-opus-4-8',
+          model: 'claude-opus-5-5',
           harnessOverride: 'claude_code',
         }),
       ),

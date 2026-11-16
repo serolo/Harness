@@ -3,7 +3,7 @@
 
 import type { HarnessId, Usage } from './harness';
 
-export const PRICING_VERSION = '2026-07-27';
+export const PRICING_VERSION = '2026-11-13';
 
 export interface TurnBilling {
   harness: HarnessId;
@@ -58,6 +58,14 @@ interface PricingRate {
   cachedInput: number;
   cacheWrite?: number;
   output: number;
+  /** Optional prompt-length tier; threshold counts all input/cache tokens. */
+  longContext?: {
+    threshold: number;
+    input: number;
+    cachedInput: number;
+    cacheWrite: number;
+    output: number;
+  };
 }
 
 const compact = (value: string): string =>
@@ -73,6 +81,45 @@ const includes =
 // completed turns persist both the resulting cost and the key used.
 const RATES: Record<HarnessId, readonly PricingRate[]> = {
   claude_code: [
+    {
+      key: 'claude-fable-5.2',
+      matches: includes('fable-5-2', 'fable-5.2'),
+      input: 8,
+      cachedInput: 0.2,
+      cacheWrite: 10,
+      output: 40,
+    },
+    {
+      key: 'claude-opus-5.5',
+      matches: includes('opus-5-5', 'opus-5.5'),
+      input: 4,
+      cachedInput: 0.2,
+      cacheWrite: 5,
+      output: 20,
+    },
+    {
+      key: 'claude-sonnet-5.5',
+      matches: includes('sonnet-5-5', 'sonnet-5.5'),
+      input: 2,
+      cachedInput: 0.1,
+      cacheWrite: 2.5,
+      output: 10,
+    },
+    {
+      key: 'claude-haiku-5.5',
+      matches: includes('haiku-5-5', 'haiku-5.5'),
+      input: 0.1,
+      cachedInput: 0.01,
+      cacheWrite: 0.125,
+      output: 0.5,
+      longContext: {
+        threshold: 100_000,
+        input: 0.5,
+        cachedInput: 0.05,
+        cacheWrite: 0.625,
+        output: 2.5,
+      },
+    },
     {
       key: 'claude-fable-5',
       matches: includes('fable-5'),
@@ -259,10 +306,14 @@ export function calculateTurnBilling(
     (candidate) =>
       candidate.harness === harness && candidate.key === bundledRate.key,
   );
-  const rate = refreshedRate ?? bundledRate;
   const cached = usage.cachedInputTokens ?? 0;
   const cacheWrite = usage.cacheWriteInputTokens ?? 0;
   const totalInput = usage.inputTokens ?? 0;
+  const rate =
+    bundledRate.longContext !== undefined &&
+    totalInput > bundledRate.longContext.threshold
+      ? { ...bundledRate, ...bundledRate.longContext }
+      : (refreshedRate ?? bundledRate);
   const uncachedInput = Math.max(0, totalInput - cached - cacheWrite);
   const costMicros = Math.round(
     uncachedInput * rate.input +

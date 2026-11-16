@@ -1,13 +1,16 @@
+import type { ReactNode } from 'react';
 import { Check, ExternalLink, Play } from 'lucide-react';
 
 export function PlanApproval({
   onApprove,
   onHandoff,
   canHandoff,
+  responseActions,
 }: {
   onApprove: () => void;
   onHandoff: () => void;
   canHandoff: boolean;
+  responseActions?: ReactNode;
 }): React.JSX.Element {
   return (
     <div
@@ -25,7 +28,8 @@ export function PlanApproval({
           </div>
         </div>
       </div>
-      <div className="flex shrink-0 items-center gap-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+        {responseActions}
         <button
           type="button"
           className="flex items-center gap-2 rounded-1 border border-border-2 px-3 py-2 text-sm font-medium text-fg-2 transition-colors hover:bg-bg-3 hover:text-fg-1 disabled:cursor-not-allowed disabled:opacity-40"

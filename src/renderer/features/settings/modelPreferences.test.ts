@@ -7,7 +7,7 @@ import {
 afterEach(() => window.localStorage.clear());
 
 describe('model preferences migration', () => {
-  it('maps retired extended-context choices to their base models', () => {
+  it('maps retired extended-context choices to the current family models', () => {
     window.localStorage.setItem(
       'harness:model-preferences',
       JSON.stringify({
@@ -18,12 +18,12 @@ describe('model preferences migration', () => {
     );
 
     expect(readModelPreferences()).toMatchObject({
-      defaultModel: 'claude-opus-4-8',
-      reviewModel: 'claude-sonnet-5',
+      defaultModel: 'claude-opus-5-5',
+      reviewModel: 'claude-sonnet-5-5',
     });
   });
 
-  it('removes provider qualification without losing the exact model', () => {
+  it('removes provider qualification and upgrades retired choices', () => {
     window.localStorage.setItem(
       'harness:model-preferences',
       JSON.stringify({
@@ -34,12 +34,12 @@ describe('model preferences migration', () => {
     );
 
     expect(readModelPreferences()).toMatchObject({
-      defaultModel: 'claude-opus-4-8',
-      reviewModel: 'claude-haiku-4-5',
+      defaultModel: 'claude-opus-5-5',
+      reviewModel: 'claude-haiku-5-5',
     });
   });
 
-  it('maps the runtime extended-context spelling to its base model', () => {
+  it('maps the runtime extended-context spelling to the current model', () => {
     window.localStorage.setItem(
       'harness:model-preferences',
       JSON.stringify({
@@ -49,7 +49,7 @@ describe('model preferences migration', () => {
     );
 
     expect(readModelPreferences()).toMatchObject({
-      defaultModel: 'claude-opus-4-8',
+      defaultModel: 'claude-opus-5-5',
     });
   });
 });

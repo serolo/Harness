@@ -472,7 +472,7 @@ describe('SettingsPanel rendering', () => {
     fireEvent.click(await screen.findByTestId('settings-nav-models'));
 
     expect(screen.getByTestId('models-default-model')).toHaveValue(
-      'claude-opus-5',
+      'claude-opus-5-5',
     );
     expect(screen.getByTestId('models-default-model')).toHaveTextContent(
       'GPT-5.6 Sol',

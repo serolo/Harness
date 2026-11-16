@@ -1008,11 +1008,21 @@ function PlanReady({
   onApprove,
   onHandoff,
   onOpenFile,
+  showApproval,
+  responseElementId,
+  isReading,
+  onBeforeRead,
+  onReadingChange,
 }: {
   events: AgentEvent[];
-  onApprove: () => void;
-  onHandoff: (plan: string) => void;
+  onApprove?: () => void;
+  onHandoff?: (plan: string) => void;
   onOpenFile?: (path: string) => void;
+  showApproval: boolean;
+  responseElementId: string;
+  isReading: boolean;
+  onBeforeRead: () => void | Promise<void>;
+  onReadingChange: (reading: boolean) => void;
 }): React.JSX.Element {
   const path = savedPlanPath(events);
   const [content, setContent] = useState<string | null>(null);
@@ -1038,17 +1048,32 @@ function PlanReady({
     <div className="space-y-3">
       {path && content ? (
         <section
+          id={responseElementId}
           className="rounded-3 border border-border-1 bg-surface-panel p-5"
           data-testid="plan-preview"
         >
           <Markdown text={content} onOpenFile={onOpenFile} />
         </section>
       ) : null}
-      <PlanApproval
-        onApprove={onApprove}
-        onHandoff={() => onHandoff(plan)}
-        canHandoff={plan !== ''}
-      />
+      {showApproval && onApprove && onHandoff ? (
+        <PlanApproval
+          onApprove={onApprove}
+          onHandoff={() => onHandoff(plan)}
+          canHandoff={plan !== ''}
+          responseActions={
+            plan !== '' ? (
+              <TurnActions
+                responseMarkdown={plan}
+                responseElementId={responseElementId}
+                canFork={false}
+                isReading={isReading}
+                onBeforeRead={onBeforeRead}
+                onReadingChange={onReadingChange}
+              />
+            ) : null
+          }
+        />
+      ) : null}
     </div>
   );
 }
@@ -1408,7 +1433,25 @@ export function Transcript({
             : undefined;
           const responseMarkdown = finalPlanText(turn.events);
           const responseTargetId = `turn-response-${turn.turnId}`;
+          const planPath = savedPlanPath(turn.events);
+          const planTargetId = planPath
+            ? `turn-plan-${turn.turnId}`
+            : responseTargetId;
+          const hasCompletedPlan =
+            turn.mode === 'plan' &&
+            turn.status === 'completed' &&
+            !turn.events.some(isQuestionEvent) &&
+            !endsWithUserResponseRequest(turn.events) &&
+            hasPlanEvidence(turn.events);
+          const showsPlanReady =
+            hasCompletedPlan &&
+            index === turns.length - 1 &&
+            onApprovePlan !== undefined &&
+            onHandoffPlan !== undefined;
+          const showsPlanContent =
+            showsPlanReady || (hasCompletedPlan && planPath);
           const canFork =
+            !hasCompletedPlan &&
             index === turns.length - 1 &&
             turn.status === 'completed' &&
             Boolean(turn.sessionId) &&
@@ -1436,22 +1479,36 @@ export function Transcript({
                   responseTargetId,
                 )}
               </div>
-              {index === turns.length - 1 &&
-              turn.mode === 'plan' &&
-              turn.status === 'completed' &&
-              !turn.events.some(isQuestionEvent) &&
-              !endsWithUserResponseRequest(turn.events) &&
-              hasPlanEvidence(turn.events) &&
-              onApprovePlan &&
-              onHandoffPlan ? (
+              {showsPlanContent ? (
                 <PlanReady
                   events={turn.events}
                   onApprove={onApprovePlan}
                   onHandoff={onHandoffPlan}
                   onOpenFile={openTurnFile}
+                  showApproval={showsPlanReady}
+                  responseElementId={planTargetId}
+                  isReading={readingTurnId === turn.turnId}
+                  onBeforeRead={async () => {
+                    if (
+                      readingTurnIdRef.current !== null &&
+                      readingTurnIdRef.current !== turn.turnId
+                    ) {
+                      await invoke('speech:control', { action: 'stop' });
+                      updateReadingTurn(null);
+                    }
+                  }}
+                  onReadingChange={(reading) => {
+                    if (reading) {
+                      updateReadingTurn(turn.turnId);
+                    } else if (readingTurnIdRef.current === turn.turnId) {
+                      updateReadingTurn(null);
+                    }
+                  }}
                 />
               ) : null}
-              {turn.status !== 'streaming' && responseMarkdown !== '' ? (
+              {!hasCompletedPlan &&
+              turn.status !== 'streaming' &&
+              responseMarkdown !== '' ? (
                 <TurnActions
                   responseMarkdown={responseMarkdown}
                   responseElementId={responseTargetId}

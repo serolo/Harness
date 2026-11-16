@@ -8,3 +8,5 @@
   estimates and persisted completed-turn costs use the same catalogue version.
 - Persist the effective pricing version on every completed turn. Never retroactively
   recalculate historical spend when a newer catalogue arrives.
+- Model-specific long-context tiers use total provider-reported input tokens, including cache
+  reads and writes, and apply only after the published threshold is exceeded.

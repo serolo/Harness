@@ -132,7 +132,7 @@ describe('TurnRecorder billing', () => {
       model: 'claude-sonnet-5-1m',
       cachedInputTokens: 200,
       costMicros: 2_640,
-      pricingKey: '2026-07-27:claude-sonnet-5-intro',
+      pricingKey: '2026-11-13:claude-sonnet-5-intro',
     });
   });
 
@@ -158,7 +158,7 @@ describe('TurnRecorder billing', () => {
     await expect(turns.getById(turnId)).resolves.toMatchObject({
       model: 'claude-opus-4',
       costMicros: 2_250,
-      pricingKey: '2026-07-27:claude-opus-4',
+      pricingKey: '2026-11-13:claude-opus-4',
     });
     await expect(events.listByTurn(turnId)).resolves.toHaveLength(0);
   });

@@ -12,14 +12,10 @@ describe('PROVIDER_MODEL_GROUPS', () => {
         (group) => group.id === 'claude_code',
       )?.options.map(({ id, label }) => ({ id, label })),
     ).toEqual([
-      { id: 'claude-haiku-4-5', label: 'Haiku 4.5' },
-      { id: 'claude-sonnet-5', label: 'Sonnet 5' },
-      { id: 'claude-opus-5', label: 'Opus 5' },
-      { id: 'claude-fable-5', label: 'Fable 5' },
-      { id: 'claude-opus-4-8', label: 'Opus 4.8' },
-      { id: 'claude-opus-4-7', label: 'Opus 4.7' },
-      { id: 'claude-opus-4-6', label: 'Opus 4.6' },
-      { id: 'claude-sonnet-4-6', label: 'Sonnet 4.6' },
+      { id: 'claude-opus-5-5', label: 'Opus 5.5' },
+      { id: 'claude-fable-5-2', label: 'Fable 5.2' },
+      { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
+      { id: 'claude-haiku-5-5', label: 'Haiku 5.5' },
     ]);
   });
 
@@ -45,14 +41,10 @@ describe('PROVIDER_MODEL_GROUPS', () => {
         ({ id, contextWindowTokens }) => ({ id, contextWindowTokens }),
       ),
     ).toEqual([
-      { id: 'claude-haiku-4-5', contextWindowTokens: 200_000 },
-      { id: 'claude-sonnet-5', contextWindowTokens: 1_000_000 },
-      { id: 'claude-opus-5', contextWindowTokens: 1_000_000 },
-      { id: 'claude-fable-5', contextWindowTokens: 1_000_000 },
-      { id: 'claude-opus-4-8', contextWindowTokens: 1_000_000 },
-      { id: 'claude-opus-4-7', contextWindowTokens: 1_000_000 },
-      { id: 'claude-opus-4-6', contextWindowTokens: 1_000_000 },
-      { id: 'claude-sonnet-4-6', contextWindowTokens: 1_000_000 },
+      { id: 'claude-opus-5-5', contextWindowTokens: 1_000_000 },
+      { id: 'claude-fable-5-2', contextWindowTokens: 1_000_000 },
+      { id: 'claude-sonnet-5-5', contextWindowTokens: 1_000_000 },
+      { id: 'claude-haiku-5-5', contextWindowTokens: 1_000_000 },
       { id: 'codex-gpt-6-1-sol', contextWindowTokens: 500_000 },
       { id: 'codex-gpt-6-astra', contextWindowTokens: 272_000 },
       { id: 'codex-gpt-6-sol', contextWindowTokens: 272_000 },
@@ -81,7 +73,7 @@ describe('PROVIDER_MODEL_GROUPS', () => {
   });
 
   it('resolves provider ids and aliases without inventing unknown capacity', () => {
-    expect(contextWindowTokensForModel('claude-fable-5')).toBe(1_000_000);
+    expect(contextWindowTokensForModel('claude-fable-5-2')).toBe(1_000_000);
     expect(contextWindowTokensForModel('fable')).toBe(1_000_000);
     expect(contextWindowTokensForModel('gpt-6.1-sol')).toBe(500_000);
     expect(contextWindowTokensForModel('vendor/custom-model')).toBeUndefined();
@@ -93,12 +85,12 @@ describe('runtimeProviderModel', () => {
   it('keeps the exact Claude version for standard-context models', () => {
     expect(
       runtimeProviderModel({
-        id: 'claude-sonnet-4-6',
-        label: 'Sonnet 4.6',
+        id: 'claude-sonnet-5-5',
+        label: 'Sonnet 5.5',
         model: 'sonnet',
         harness: 'claude_code',
       }),
-    ).toBe('claude-sonnet-4-6');
+    ).toBe('claude-sonnet-5-5');
   });
 
   it('maps Codex display identifiers to provider model identifiers', () => {

@@ -185,7 +185,7 @@ describe('Composer plan-mode gate (capability-driven, per selected workspace)', 
   ): Promise<HTMLElement> {
     void api;
     const defaultModel: Record<HarnessId, string> = {
-      claude_code: 'claude-opus-5',
+      claude_code: 'claude-opus-5-5',
       codex: 'codex-gpt-5-6-sol',
       // Cursor is discovered dynamically rather than represented in the static
       // model catalogue, so an unmatched preference falls back to the workspace.

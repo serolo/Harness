@@ -1051,7 +1051,7 @@ describe('ChatPanel reconstruction', () => {
 
     fireEvent.click(screen.getByTestId('composer-model'));
     fireEvent.click(
-      await screen.findByTestId('composer-model-option-claude-sonnet-5'),
+      await screen.findByTestId('composer-model-option-claude-sonnet-5-5'),
     );
     expect(
       screen.getByTestId('composer-model-switch-notice'),
@@ -1610,7 +1610,7 @@ describe('ChatPanel reconstruction', () => {
   it('accounts Fable context against 1M and renders message and tool totals as counts', async () => {
     writeModelPreferences({
       ...DEFAULT_MODEL_PREFERENCES,
-      defaultModel: 'claude-fable-5',
+      defaultModel: 'claude-fable-5-2',
     });
     installApi({
       history: {
@@ -1622,7 +1622,7 @@ describe('ChatPanel reconstruction', () => {
             status: 'completed',
             sessionId: 'sess-fable-context',
             mode: 'default',
-            model: 'claude-fable-5',
+            model: 'claude-fable-5-2',
             startedAt: 1,
             endedAt: 2,
             inputTokens: 999_999,
@@ -1699,7 +1699,7 @@ describe('ChatPanel reconstruction', () => {
   it('uses the model from the turn supplying the latest context snapshot', async () => {
     writeModelPreferences({
       ...DEFAULT_MODEL_PREFERENCES,
-      defaultModel: 'claude-haiku-4-5',
+      defaultModel: 'claude-haiku-5-5',
     });
     installApi({
       history: {
@@ -1737,7 +1737,7 @@ describe('ChatPanel reconstruction', () => {
     render(<ChatPanel workspaceId="ws1" />);
 
     expect(await screen.findByTestId('composer-model')).toHaveTextContent(
-      'Haiku 4.5',
+      'Haiku 5.5',
     );
     fireEvent.click(screen.getByTestId('composer-context'));
     expect(screen.getByTestId('composer-context-popover')).toHaveTextContent(
@@ -1756,7 +1756,7 @@ describe('ChatPanel reconstruction', () => {
             status: 'completed',
             sessionId: 'sess-over-capacity',
             mode: 'default',
-            model: 'claude-fable-5',
+            model: 'claude-fable-5-2',
             startedAt: 1,
             endedAt: 2,
             inputTokens: 1_100_000,
@@ -2550,6 +2550,11 @@ describe('ChatPanel reconstruction', () => {
   it('copies a tool-written plan into a fresh session without starting it', async () => {
     const planPath = '/Users/test/.claude/plans/tool-written.md';
     const plan = '# Tool-written plan\n\n1. Fix plan rendering.';
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
     const stream = vi.fn(
       (
         _channel: string,
@@ -2609,8 +2614,20 @@ describe('ChatPanel reconstruction', () => {
 
     render(<ChatPanel workspaceId="ws1" />);
 
-    expect(await screen.findByTestId('plan-preview')).toHaveTextContent(
-      'Tool-written plan',
+    const preview = await screen.findByTestId('plan-preview');
+    expect(preview).toHaveTextContent('Tool-written plan');
+    const approval = screen.getByTestId('plan-approval');
+    const actions = within(approval).getByTestId('turn-actions');
+    fireEvent.click(
+      within(actions).getByRole('button', { name: 'Copy response' }),
+    );
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(plan));
+    fireEvent.click(
+      within(actions).getByRole('button', { name: 'Select response text' }),
+    );
+    expect(window.getSelection()?.toString()).toContain('Tool-written plan');
+    expect(window.getSelection()?.toString()).not.toContain(
+      'Plan is ready for your review.',
     );
     fireEvent.click(
       screen.getByRole('button', { name: 'Copy to new session' }),
@@ -2628,7 +2645,7 @@ describe('ChatPanel reconstruction', () => {
 
     fireEvent.click(screen.getByTestId('composer-model'));
     fireEvent.click(
-      await screen.findByTestId('composer-model-option-claude-fable-5'),
+      await screen.findByTestId('composer-model-option-claude-fable-5-2'),
     );
     expect(stream).not.toHaveBeenCalled();
 
@@ -2640,7 +2657,7 @@ describe('ChatPanel reconstruction', () => {
           workspaceId: 'ws1',
           prompt: expect.stringContaining(plan),
           harness: 'claude_code',
-          model: 'claude-fable-5',
+          model: 'claude-fable-5-2',
           mode: 'default',
           sessionId: null,
         }),
@@ -2648,6 +2665,80 @@ describe('ChatPanel reconstruction', () => {
         expect.anything(),
       ),
     );
+  });
+
+  it('keeps a tool-written plan visible in history after implementation begins', async () => {
+    const planPath = '/Users/test/.claude/plans/approved-plan.md';
+    const plan = '# Approved plan\n\n1. Preserve this plan in history.';
+    installApi({
+      plans: { [planPath]: plan },
+      history: {
+        turns: [
+          {
+            id: 'approved-plan-turn',
+            workspaceId: 'ws1',
+            idx: 0,
+            status: 'completed',
+            sessionId: 'approved-plan-session',
+            mode: 'plan',
+            startedAt: 1,
+            endedAt: 2,
+            inputTokens: null,
+            outputTokens: null,
+            contextId: 'ctx-ws1-1',
+            events: [
+              {
+                id: 'approved-plan-write',
+                turnId: 'approved-plan-turn',
+                kind: 'file_edit',
+                ts: 1,
+                event: { kind: 'file_edit', path: planPath, op: 'create' },
+              },
+              {
+                id: 'approved-plan-ready',
+                turnId: 'approved-plan-turn',
+                kind: 'text',
+                ts: 2,
+                event: { kind: 'text', delta: 'Plan is ready for review.' },
+              },
+            ],
+          },
+          {
+            id: 'implementation-turn',
+            workspaceId: 'ws1',
+            idx: 1,
+            status: 'streaming',
+            sessionId: 'approved-plan-session',
+            mode: 'default',
+            startedAt: 3,
+            endedAt: null,
+            inputTokens: null,
+            outputTokens: null,
+            contextId: 'ctx-ws1-1',
+            events: [
+              {
+                id: 'approval-message',
+                turnId: 'implementation-turn',
+                kind: 'user_message',
+                ts: 3,
+                event: {
+                  kind: 'user_message',
+                  text: 'The plan is approved. Start implementing it now.',
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    render(<ChatPanel workspaceId="ws1" />);
+
+    expect(await screen.findByTestId('plan-preview')).toHaveTextContent(
+      'Preserve this plan in history.',
+    );
+    expect(screen.queryByTestId('plan-approval')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('turn-actions')).not.toBeInTheDocument();
   });
 
   it('turns lettered prose choices into clickable answers', async () => {
@@ -3655,7 +3746,7 @@ describe('ChatPanel reconstruction', () => {
 
     fireEvent.click(screen.getByTestId('composer-model'));
     fireEvent.click(
-      await screen.findByTestId('composer-model-option-claude-opus-5'),
+      await screen.findByTestId('composer-model-option-claude-opus-5-5'),
     );
     expect(screen.getByTestId('composer-plan')).not.toBeDisabled();
     expect(screen.getByTestId('composer-plan')).toHaveAttribute(
@@ -4034,7 +4125,7 @@ describe('turn footer actions', () => {
     );
   });
 
-  it('keeps the Plan Ready approval card and adds the compact footer below it', async () => {
+  it('moves response actions into Plan Ready and omits fork', async () => {
     const history = twoTurnHistory();
     history.turns = [
       {
@@ -4061,12 +4152,20 @@ describe('turn footer actions', () => {
 
     const approval = await screen.findByTestId('plan-approval');
     const actions = await screen.findByTestId('turn-actions');
-    expect(approval.compareDocumentPosition(actions)).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING,
-    );
+    expect(approval).toContainElement(actions);
     expect(
       within(actions).getByRole('button', { name: 'Copy response' }),
     ).toBeInTheDocument();
+    expect(
+      within(actions).getByRole('button', { name: 'Read aloud' }),
+    ).toBeInTheDocument();
+    expect(
+      within(actions).getByRole('button', { name: 'Select response text' }),
+    ).toBeInTheDocument();
+    expect(
+      within(approval).queryByRole('button', { name: 'Fork from here' }),
+    ).not.toBeInTheDocument();
+    expect(screen.getAllByTestId('turn-actions')).toHaveLength(1);
   });
 });
 
@@ -5480,11 +5579,11 @@ describe('ChatPanel streaming', () => {
       await screen.findByTestId('composer-model-claude_code'),
     ).toHaveTextContent('Claude Code');
     expect(
-      screen.getByTestId('composer-model-option-claude-fable-5'),
-    ).toHaveTextContent('Fable 5');
+      screen.getByTestId('composer-model-option-claude-fable-5-2'),
+    ).toHaveTextContent('Fable 5.2');
     expect(
-      screen.getByTestId('composer-model-option-claude-opus-4-8'),
-    ).toHaveTextContent('Opus 4.8');
+      screen.getByTestId('composer-model-option-claude-opus-5-5'),
+    ).toHaveTextContent('Opus 5.5');
     expect(
       screen.queryByTestId('composer-model-opencode'),
     ).not.toBeInTheDocument();
@@ -5496,7 +5595,7 @@ describe('ChatPanel streaming', () => {
     render(<ChatPanel workspaceId="ws1" />);
     fireEvent.click(await screen.findByTestId('composer-model'));
     fireEvent.click(
-      await screen.findByTestId('composer-model-option-claude-opus-4-8'),
+      await screen.findByTestId('composer-model-option-claude-opus-5-5'),
     );
     fireEvent.change(screen.getByTestId('composer-input'), {
       target: { value: 'Which model are you using?' },
@@ -5509,7 +5608,7 @@ describe('ChatPanel streaming', () => {
         expect.objectContaining({
           workspaceId: 'ws1',
           harness: 'claude_code',
-          model: 'claude-opus-4-8',
+          model: 'claude-opus-5-5',
         }),
         expect.any(Function),
         expect.anything(),
@@ -5523,18 +5622,18 @@ describe('ChatPanel streaming', () => {
 
     fireEvent.click(await screen.findByTestId('composer-model'));
     fireEvent.click(
-      await screen.findByTestId('composer-model-option-claude-fable-5'),
+      await screen.findByTestId('composer-model-option-claude-fable-5-2'),
     );
-    expect(screen.getByTestId('composer-model')).toHaveTextContent('Fable 5');
+    expect(screen.getByTestId('composer-model')).toHaveTextContent('Fable 5.2');
 
     fireEvent.click(screen.getByTestId('chat-new'));
     expect(await screen.findByTestId('composer-model')).toHaveTextContent(
-      'Fable 5',
+      'Fable 5.2',
     );
 
     rerender(<ChatPanel workspaceId="ws2" />);
     expect(await screen.findByTestId('composer-model')).toHaveTextContent(
-      'Fable 5',
+      'Fable 5.2',
     );
 
     fireEvent.change(screen.getByTestId('composer-input'), {
@@ -5548,13 +5647,13 @@ describe('ChatPanel streaming', () => {
         expect.objectContaining({
           workspaceId: 'ws2',
           harness: 'claude_code',
-          model: 'claude-fable-5',
+          model: 'claude-fable-5-2',
         }),
         expect.any(Function),
         expect.anything(),
       ),
     );
-    expect(screen.getByTestId('composer-model')).toHaveTextContent('Fable 5');
+    expect(screen.getByTestId('composer-model')).toHaveTextContent('Fable 5.2');
   });
 
   it('shows OpenCode models only after OpenCode has been configured', async () => {

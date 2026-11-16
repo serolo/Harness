@@ -24,6 +24,69 @@ afterEach(async () => {
 });
 
 describe('PricingService', () => {
+  it('refreshes every current Claude model with the published base rates', async () => {
+    const perToken = (
+      input: number,
+      cachedInput: number,
+      cacheWrite: number,
+      output: number,
+    ) => ({
+      input_cost_per_token: input / 1_000_000,
+      cache_read_input_token_cost: cachedInput / 1_000_000,
+      cache_creation_input_token_cost: cacheWrite / 1_000_000,
+      output_cost_per_token: output / 1_000_000,
+    });
+    const service = new PricingService({
+      cachePath,
+      fetch: vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            'claude-opus-5-5': perToken(4, 0.2, 5, 20),
+            'claude-fable-5-2': perToken(8, 0.2, 10, 40),
+            'claude-sonnet-5-5': perToken(2, 0.1, 2.5, 10),
+            'claude-haiku-5-5': perToken(0.1, 0.01, 0.125, 0.5),
+          }),
+      })),
+    });
+
+    expect((await service.ready())?.rates).toEqual([
+      {
+        harness: 'claude_code',
+        key: 'claude-fable-5.2',
+        input: 8,
+        cachedInput: 0.2,
+        cacheWrite: 10,
+        output: 40,
+      },
+      {
+        harness: 'claude_code',
+        key: 'claude-opus-5.5',
+        input: 4,
+        cachedInput: 0.2,
+        cacheWrite: 5,
+        output: 20,
+      },
+      {
+        harness: 'claude_code',
+        key: 'claude-sonnet-5.5',
+        input: 2,
+        cachedInput: 0.1,
+        cacheWrite: 2.5,
+        output: 10,
+      },
+      {
+        harness: 'claude_code',
+        key: 'claude-haiku-5.5',
+        input: 0.1,
+        cachedInput: 0.01,
+        cacheWrite: 0.125,
+        output: 0.5,
+      },
+    ]);
+  });
+
   it('refreshes supported prices, installs them, and caches a compact snapshot', async () => {
     const fetchPricing = vi.fn(async () => ({
       ok: true,

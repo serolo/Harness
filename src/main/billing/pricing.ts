@@ -25,6 +25,26 @@ interface ModelMapping {
 }
 
 const MODEL_MAPPINGS: readonly ModelMapping[] = [
+  {
+    harness: 'claude_code',
+    key: 'claude-fable-5.2',
+    model: 'claude-fable-5-2',
+  },
+  {
+    harness: 'claude_code',
+    key: 'claude-opus-5.5',
+    model: 'claude-opus-5-5',
+  },
+  {
+    harness: 'claude_code',
+    key: 'claude-sonnet-5.5',
+    model: 'claude-sonnet-5-5',
+  },
+  {
+    harness: 'claude_code',
+    key: 'claude-haiku-5.5',
+    model: 'claude-haiku-5-5',
+  },
   { harness: 'claude_code', key: 'claude-fable-5', model: 'claude-fable-5' },
   { harness: 'claude_code', key: 'claude-opus-5', model: 'claude-opus-5' },
   {

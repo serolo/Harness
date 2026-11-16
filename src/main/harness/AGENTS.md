@@ -43,9 +43,11 @@
 - A force-stop for a reserved manual context must survive until its provider handle exists. Tab
   close revalidates context ownership immediately before reservation so a request prepared during
   close cannot spawn a model behind the closed tab.
-- Codex `exec` does not support its native blocking `request_user_input` request. Manual Codex turns
-  receive Harness's `harness-questions` MCP tool instead; normalize its `mcp_tool_call` arguments to
-  `question_request`, suppress the acknowledgement result, and resume with the answer next turn.
+- Production Codex turns use the official bidirectional app-server v2 protocol over the managed raw
+  PTY, with `approvalPolicy: never` and explicit decline responses for blocking requests. Do not
+  retry a failed app-server negotiation through `exec --json`: a lost `turn/start` response is an
+  ambiguous commit and retrying could execute the prompt twice. Non-bidirectional injected/legacy
+  transports retain the explicit exec-json path and must advertise its lower fidelity.
 - A mutually-exclusive choice is one `question_request` question with an `options` array, never one
   free-response question per option. Narrowly collapse numbered `Decision 1`/`Decision 2` batches
   from providers so the renderer can present a single selector plus its free-form fallback.
@@ -66,3 +68,21 @@
 - Claude-in-Chrome is user-owned browser authority: default it off, read the opt-in only from the
   global user settings snapshot, and pass `--chrome` only to manual Claude Code turns. Project layers,
   scheduled tasks, meta agents, Codex, and Cursor must never activate it.
+- Session activity is passive, privacy-bounded observability. Persist only bounded identifiers,
+  fixed classifier labels, coarse statuses/error classes, ownership, timing, provider-reported
+  context/model metadata, a short sanitized provider agent role, and the main-sanitized shell
+  command summary. Agent roles are display-only labels, never authority or routing input. That summary
+  must redact assignments, credentials, URLs, paths, and token shapes before persistence and must
+  never be reused for execution. Never include prompts, responses, raw tool I/O, stderr, hook
+  payloads, permission reasons, or provider error text. Observer failure is fail-open and must not
+  affect execution, permissions, interruption, or turn outcome.
+- Claude activity hooks are authenticated per-turn local capabilities with owner-only temporary
+  material, bounded messages, replay rejection, short timeouts, and cleanup on every terminal or
+  start-failure path. Merge their settings groups additively with worker-routing hooks; never mutate
+  user/project/global Claude settings. The observer never returns a tool decision.
+- Activity fidelity must be honest: Claude structured hooks/stream can report full fidelity; Codex
+  app-server v2 reports hooks, compaction, model reroutes, approvals, and agent/background items but
+  has no distinct per-execution skill notification; the legacy exec-json path also omits hooks,
+  compaction, and model reroutes. Cursor/raw-terminal reports none. Never infer missing lifecycle
+  from text or terminal bytes. Activity uses the existing opaque event/history path, so no schema
+  migration is required; rollback removes the writer/UI while old builds retain or ignore rows.

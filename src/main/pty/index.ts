@@ -168,6 +168,7 @@ export class PtyService {
     ptyId: string;
     onData(listener: (chunk: string) => void): void;
     onExit(listener: (e: { exitCode: number }) => void): void;
+    write(data: string): void;
     kill(): Promise<void>;
     forceKill(): Promise<void>;
   }> {
@@ -212,6 +213,7 @@ export class PtyService {
       onExit: (listener) => {
         exitListener = listener;
       },
+      write: (data) => proc.write(data),
       kill: () => treeKillEscalate(proc.pid),
       forceKill: () => treeKillForce(proc.pid),
     };

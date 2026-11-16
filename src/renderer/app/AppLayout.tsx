@@ -84,6 +84,7 @@ interface InspectFileRequest {
 }
 
 const RIGHT_TOOL_LABEL: Record<RightTool, string> = {
+  activity: 'Live session',
   git: 'GitHub',
   files: 'Files',
   terminal: 'Terminal',

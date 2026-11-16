@@ -34,6 +34,14 @@ export interface TaskTurnOwner {
   prompt: string;
 }
 
+/** Selected transcript scope mirrored by ChatPanel for the embedded activity view. */
+export interface ActivityContextSelection {
+  contextId: string;
+  label: string;
+  taskTurnIds?: string[];
+  initialHarness?: HarnessId;
+}
+
 export interface ChatState {
   /** Transcript per workspace id. */
   byWorkspace: Record<string, RenderedTurn[]>;
@@ -41,6 +49,11 @@ export interface ChatState {
   busyByWorkspace: Record<string, boolean>;
   /** Scheduled-task ownership keyed by workspace and turn id. */
   taskTurnsByWorkspace: Record<string, Record<string, TaskTurnOwner>>;
+  /** Current chat/task scope for activity; absent while a file tab is selected. */
+  activityContextByWorkspace: Record<
+    string,
+    ActivityContextSelection | undefined
+  >;
 
   /** Replace a workspace's transcript (from `chat:history`). */
   hydrate: (workspaceId: string, turns: RenderedTurn[]) => void;
@@ -93,6 +106,10 @@ export interface ChatState {
   reset: (workspaceId: string) => void;
   /** Remove only turns owned by one manual chat context. */
   clearContext: (workspaceId: string, contextId: string) => void;
+  setActivityContext: (
+    workspaceId: string,
+    selection: ActivityContextSelection | undefined,
+  ) => void;
 }
 
 /** Append `event` to `turns`' last turn, coalescing consecutive text deltas. */
@@ -227,6 +244,7 @@ export const useChatStore = create<ChatState>((set) => ({
   byWorkspace: {},
   busyByWorkspace: {},
   taskTurnsByWorkspace: {},
+  activityContextByWorkspace: {},
 
   hydrate: (workspaceId, turns) =>
     set((state) => ({
@@ -361,10 +379,19 @@ export const useChatStore = create<ChatState>((set) => ({
       const byWorkspace = { ...state.byWorkspace };
       const busyByWorkspace = { ...state.busyByWorkspace };
       const taskTurnsByWorkspace = { ...state.taskTurnsByWorkspace };
+      const activityContextByWorkspace = {
+        ...state.activityContextByWorkspace,
+      };
       delete byWorkspace[workspaceId];
       delete busyByWorkspace[workspaceId];
       delete taskTurnsByWorkspace[workspaceId];
-      return { byWorkspace, busyByWorkspace, taskTurnsByWorkspace };
+      delete activityContextByWorkspace[workspaceId];
+      return {
+        byWorkspace,
+        busyByWorkspace,
+        taskTurnsByWorkspace,
+        activityContextByWorkspace,
+      };
     }),
 
   clearContext: (workspaceId, contextId) =>
@@ -374,6 +401,14 @@ export const useChatStore = create<ChatState>((set) => ({
         [workspaceId]: (state.byWorkspace[workspaceId] ?? []).filter(
           (turn) => turn.contextId !== contextId,
         ),
+      },
+    })),
+
+  setActivityContext: (workspaceId, selection) =>
+    set((state) => ({
+      activityContextByWorkspace: {
+        ...state.activityContextByWorkspace,
+        [workspaceId]: selection,
       },
     })),
 }));

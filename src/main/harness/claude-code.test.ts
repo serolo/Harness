@@ -137,6 +137,10 @@ function recordingSink(): {
   };
 }
 
+function withoutSessionActivity(events: AgentEvent[]): AgentEvent[] {
+  return events.filter((event) => event.kind !== 'session_activity');
+}
+
 function fakeSpawner(): {
   spawner: RawPtySpawner;
   emit: (chunk: string) => void;
@@ -265,6 +269,63 @@ describe('Claude Code adapter — MCP passthrough (settings → .mcp.json)', () 
     });
   });
 
+  it('appends every passive activity hook without overwriting delegation routing', () => {
+    const args = buildArgs(
+      opts([], {
+        workerDelegationTrace: {
+          runId: 'run-1',
+          cleanupDir: '/private/run-1',
+          stateFile: '/private/run-1/state.json',
+          hookCommand: '/bin/sh',
+          hookArgs: ['/private/run-1/delegation.sh'],
+        },
+      }),
+      undefined,
+      { command: '/bin/sh', args: ['/private/run-1/activity.sh'] },
+    );
+    const settingsIndexes = args.flatMap((arg, index) =>
+      arg === '--settings' ? [index] : [],
+    );
+    expect(settingsIndexes).toHaveLength(1);
+    const runtime = JSON.parse(args[settingsIndexes[0]! + 1]!) as {
+      hooks: Record<
+        string,
+        { matcher?: string; hooks: { args: string[] }[] }[]
+      >;
+    };
+    expect(Object.keys(runtime.hooks)).toEqual(
+      expect.arrayContaining([
+        'SessionStart',
+        'UserPromptSubmit',
+        'PreToolUse',
+        'PermissionRequest',
+        'PostToolUse',
+        'PostToolUseFailure',
+        'PermissionDenied',
+        'SubagentStart',
+        'SubagentStop',
+        'Stop',
+        'StopFailure',
+        'PreCompact',
+        'PostCompact',
+        'PreModelSwitch',
+        'PostModelSwitch',
+        'SessionEnd',
+      ]),
+    );
+    expect(runtime.hooks.PreToolUse).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ matcher: 'Read' }),
+        expect.objectContaining({ matcher: 'Bash' }),
+        expect.objectContaining({
+          hooks: [
+            expect.objectContaining({ args: ['/private/run-1/activity.sh'] }),
+          ],
+        }),
+      ]),
+    );
+  });
+
   it('reports coordinator and scoped-write enforcement capabilities', () => {
     expect(new ClaudeCodeHarness(fakeSpawner().spawner).capabilities()).toEqual(
       {
@@ -275,6 +336,10 @@ describe('Claude Code adapter — MCP passthrough (settings → .mcp.json)', () 
         supportsReadOnlyMode: true,
         supportsReadOnlyMcp: true,
         supportsScopedWriteMode: true,
+        activityFidelity: {
+          level: 'full',
+          protocol: 'claude-stream-json+hooks-v2',
+        },
       },
     );
   });
@@ -435,7 +500,7 @@ describe('Claude Code adapter — PTY JSON stream fallback', () => {
     );
     fake.exit(0);
 
-    expect(rec.events).toEqual([
+    expect(withoutSessionActivity(rec.events)).toEqual([
       { kind: 'text', delta: 'hello' },
       { kind: 'turn_end', usage: { inputTokens: 1, outputTokens: 2 } },
     ]);
@@ -556,7 +621,7 @@ describe('Claude Code adapter — PTY JSON stream fallback', () => {
     );
     fake.exit(0);
 
-    expect(rec.events).toEqual([
+    expect(withoutSessionActivity(rec.events)).toEqual([
       { kind: 'text', delta: 'connected' },
       { kind: 'turn_end' },
     ]);
@@ -581,7 +646,7 @@ describe('Claude Code adapter — PTY JSON stream fallback', () => {
     );
     fake.exit(0);
 
-    expect(rec.events).toEqual([
+    expect(withoutSessionActivity(rec.events)).toEqual([
       { kind: 'text', delta: 'final answer' },
       { kind: 'turn_end' },
     ]);
@@ -610,7 +675,7 @@ describe('Claude Code adapter — PTY JSON stream fallback', () => {
     );
     fake.exit(0);
 
-    expect(rec.events).toEqual([
+    expect(withoutSessionActivity(rec.events)).toEqual([
       { kind: 'text', delta: 'streamed' },
       { kind: 'turn_end' },
     ]);
@@ -639,9 +704,16 @@ describe('Claude Code adapter — PTY JSON stream fallback', () => {
     );
 
     await vi.waitFor(() =>
-      expect(rec.events).toEqual([
+      expect(withoutSessionActivity(rec.events)).toEqual([
         { kind: 'text', delta: 'One agent is still running.' },
       ]),
+    );
+    expect(rec.events).toContainEqual(
+      expect.objectContaining({
+        kind: 'session_activity',
+        mark: 'answer_ready',
+        status: 'completed',
+      }),
     );
     expect(rec.endCount()).toBe(0);
 
@@ -655,7 +727,7 @@ describe('Claude Code adapter — PTY JSON stream fallback', () => {
     );
     fake.exit(0);
 
-    expect(rec.events).toEqual([
+    expect(withoutSessionActivity(rec.events)).toEqual([
       { kind: 'text', delta: 'One agent is still running.' },
       { kind: 'text', delta: '## Final plan\n\n1. Ship the fix.' },
       { kind: 'turn_end', usage: { inputTokens: 150, outputTokens: 20 } },

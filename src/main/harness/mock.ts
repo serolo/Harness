@@ -40,11 +40,55 @@ export interface MockHarnessOptions {
 
 /** Default script: stream a few text deltas from the prompt, a todo, then end. */
 function defaultScript(opts: StartTurnOpts): MockScriptStep[] {
+  const at = Date.now();
   const words = opts.prompt.trim().split(/\s+/).filter(Boolean).slice(0, 6);
   const textSteps: MockScriptStep[] = words.map((w, i) => ({
     event: { kind: 'text', delta: (i === 0 ? '' : ' ') + w },
   }));
   return [
+    {
+      event: {
+        kind: 'session_activity',
+        operationId: 'mock-model',
+        station: 'model',
+        status: 'running',
+        at,
+        label: 'Model response',
+        action: 'model_response',
+        source: 'harness',
+        agentType: 'coordinator',
+        context: { usedTokens: 72_000, maxTokens: 100_000 },
+      },
+    },
+    {
+      event: {
+        kind: 'session_activity',
+        operationId: 'mock-shell',
+        parentOperationId: 'mock-model',
+        station: 'shell',
+        status: 'running',
+        at: at + 1,
+        label: 'Shell operation',
+        action: 'shell_command',
+        source: 'harness',
+      },
+    },
+    {
+      event: {
+        kind: 'session_activity',
+        operationId: 'mock-agent',
+        parentOperationId: 'mock-model',
+        station: 'agents',
+        status: 'running',
+        at: at + 2,
+        label: 'Agent task',
+        action: 'subagent_activity',
+        source: 'harness',
+        agentId: 'mock-worker',
+        agentType: 'subagent',
+        background: true,
+      },
+    },
     { event: { kind: 'text', delta: 'Working on: ' } },
     ...textSteps,
     {
@@ -59,6 +103,46 @@ function defaultScript(opts: StartTurnOpts): MockScriptStep[] {
           },
           { id: '2', body: 'Apply the change', done: false, source: 'agent' },
         ],
+      },
+    },
+    {
+      event: {
+        kind: 'session_activity',
+        operationId: 'mock-shell',
+        station: 'shell',
+        status: 'completed',
+        at: at + 3,
+        label: 'Shell operation',
+        action: 'shell_command',
+        source: 'harness',
+      },
+    },
+    {
+      event: {
+        kind: 'session_activity',
+        operationId: 'mock-agent',
+        station: 'agents',
+        status: 'completed',
+        at: at + 4,
+        label: 'Agent task',
+        action: 'subagent_activity',
+        source: 'harness',
+        agentId: 'mock-worker',
+        agentType: 'subagent',
+        background: true,
+      },
+    },
+    {
+      event: {
+        kind: 'session_activity',
+        operationId: 'mock-model',
+        station: 'model',
+        status: 'completed',
+        at: at + 5,
+        label: 'Model response',
+        action: 'model_response',
+        source: 'harness',
+        mark: 'model_switch',
       },
     },
     {
@@ -90,6 +174,10 @@ export class MockHarness implements Harness {
       supportsReadOnlyMode: true,
       supportsReadOnlyMcp: true,
       supportsScopedWriteMode: true,
+      activityFidelity: {
+        level: 'full',
+        protocol: 'mock-structured-v1',
+      },
     };
   }
 

@@ -8,6 +8,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
+  act,
   render,
   screen,
   fireEvent,
@@ -18,6 +19,7 @@ import {
 import { TasksPanel } from './TasksPanel';
 import { useTasksStore } from '@renderer/stores/tasks';
 import { useWorkspacesStore } from '@renderer/stores/workspaces';
+import { useChatStore } from '@renderer/stores/chat';
 import type { ScheduledTask } from '@shared/tasks';
 import type { Project, Workspace } from '@shared/models';
 import type { MetaAgentSummary } from '@shared/agents';
@@ -188,6 +190,12 @@ function installApi(
 beforeEach(() => {
   window.localStorage.removeItem('harness:model-preferences');
   useTasksStore.setState({ tasksByWorkspace: {} });
+  useChatStore.setState({
+    byWorkspace: {},
+    busyByWorkspace: {},
+    taskTurnsByWorkspace: {},
+    activityContextByWorkspace: {},
+  });
   useWorkspacesStore.setState({
     projects: [
       {
@@ -283,7 +291,7 @@ afterEach(() => {
 });
 
 describe('TasksPanel rendering', () => {
-  it('selects Terminal by default and shows its controls in the workspace tools header', async () => {
+  it('offers Live session alongside the workspace tools and opens it on request', async () => {
     installApi(TASKS);
     render(<TasksPanel workspaceId="ws1" projectId="project-1" />);
 
@@ -293,6 +301,7 @@ describe('TasksPanel rendering', () => {
         .getAllByRole('tab')
         .map((tab) => tab.textContent),
     ).toEqual([
+      'Live session',
       'Terminal',
       'Tasks',
       'Agents',
@@ -303,24 +312,114 @@ describe('TasksPanel rendering', () => {
     ]);
 
     expect(
+      within(header).getByRole('tab', { name: 'Live session' }),
+    ).toHaveAttribute('aria-selected', 'false');
+    expect(
       within(header).getByRole('tab', { name: 'Terminal' }),
     ).toHaveAttribute('aria-selected', 'true');
-    expect(within(header).getByRole('tab', { name: 'Tasks' })).toHaveAttribute(
-      'aria-selected',
-      'false',
-    );
 
     expect(await screen.findByTestId('embedded-terminal-ws1')).toHaveAttribute(
       'data-embedded',
       'true',
     );
+    fireEvent.click(within(header).getByRole('tab', { name: 'Live session' }));
+    expect(
+      screen.getByTestId('session-activity-context-empty'),
+    ).toHaveTextContent('Select a chat or task tab');
+    expect(screen.getByTestId('workspace-activity-content')).toHaveClass(
+      'overflow-hidden',
+    );
+    expect(screen.getByTestId('workspace-activity-content')).not.toHaveClass(
+      'overflow-y-auto',
+    );
+    expect(screen.queryByTestId('task-new')).not.toBeInTheDocument();
     expect(header).not.toContainElement(
       screen.getByTestId('terminal-toolbar-actions'),
     );
     expect(screen.getByTestId('embedded-terminal-ws1')).toContainElement(
       screen.getByTestId('terminal-toolbar-actions'),
     );
-    expect(screen.queryByTestId('task-new')).not.toBeInTheDocument();
+  });
+
+  it('follows the selected manual/task scope and clears activity for file tabs', async () => {
+    installApi(TASKS);
+    useChatStore.setState({
+      byWorkspace: {
+        ws1: [
+          {
+            turnId: 'turn-a',
+            status: 'completed',
+            contextId: 'context-a',
+            events: [
+              {
+                kind: 'session_activity',
+                operationId: 'only-a',
+                station: 'files',
+                status: 'completed',
+                at: 10,
+                label: 'File operation',
+                source: 'harness',
+                action: 'file_read',
+              },
+            ],
+          },
+          {
+            turnId: 'turn-task',
+            status: 'completed',
+            contextId: null,
+            events: [
+              {
+                kind: 'session_activity',
+                operationId: 'only-task',
+                station: 'shell',
+                status: 'completed',
+                at: 20,
+                label: 'Shell operation',
+                source: 'harness',
+                action: 'shell_command',
+              },
+            ],
+          },
+        ],
+      },
+      activityContextByWorkspace: {
+        ws1: { contextId: 'context-a', label: 'Manual chat' },
+      },
+    });
+
+    render(
+      <TasksPanel
+        workspaceId="ws1"
+        projectId="project-1"
+        requestedTab="activity"
+      />,
+    );
+    expect(
+      within(await screen.findByTestId('session-activity-feed')).getByText(
+        'Read file',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Run shell command')).not.toBeInTheDocument();
+
+    act(() => {
+      useChatStore.getState().setActivityContext('ws1', {
+        contextId: 'task:scheduled',
+        label: 'Scheduled task',
+        taskTurnIds: ['turn-task'],
+      });
+    });
+    expect(
+      within(await screen.findByTestId('session-activity-feed')).getByText(
+        'Run shell command',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Read file')).not.toBeInTheDocument();
+
+    act(() => {
+      useChatStore.getState().setActivityContext('ws1', undefined);
+    });
+    expect(screen.getByTestId('session-activity-context-empty')).toBeVisible();
+    expect(screen.queryByText('Run shell command')).not.toBeInTheDocument();
   });
 
   it('keeps Pull Request addressable and shows an explicit unavailable state', () => {

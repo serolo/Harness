@@ -154,25 +154,32 @@ describe('WorkerDelegationBroker', () => {
     };
     broker.activate(prepared!.trace, 'turn-1', emit);
 
-    await expect(
-      callBroker(auth, 'bulk_read', {
-        question: 'Summarize it',
-        paths: ['src/large.ts'],
-      }),
-    ).resolves.toEqual({
+    const result = (await callBroker(auth, 'bulk_read', {
+      question: 'Summarize it',
+      paths: ['src/large.ts'],
+    })) as { answer: string; evidence: WorkerDelegationEvidence };
+    expect(result).toMatchObject({
       answer: 'Concise worker answer',
-      evidence: evidence('bulk_read'),
+      evidence: {
+        operation: 'bulk_read',
+        provider: 'gemini',
+        status: 'completed',
+        paths: ['src/large.ts'],
+      },
     });
+    const correlatedEvidence = result.evidence as WorkerDelegationEvidence;
+    expect(correlatedEvidence.invocationId).not.toBe('bulk_read-1');
+    expect(correlatedEvidence.createdAt).toBeGreaterThan(1);
     expect(repo.record).toHaveBeenCalledWith({
       projectId: 'project-1',
       workspaceId: 'workspace-1',
       turnId: 'turn-1',
       fileCount: 1,
-      evidence: evidence('bulk_read'),
+      evidence: correlatedEvidence,
     });
     expect(emit).toHaveBeenCalledWith({
       kind: 'worker_delegation',
-      evidence: evidence('bulk_read'),
+      evidence: correlatedEvidence,
     });
     expect(instrumentation.startWorker).toHaveBeenCalledWith(
       'turn-1',
@@ -183,8 +190,28 @@ describe('WorkerDelegationBroker', () => {
     expect(instrumentation.endWorker).toHaveBeenCalledOnce();
     expect(instrumentation.endWorker).toHaveBeenCalledWith(
       workerHandle,
-      evidence('bulk_read'),
+      correlatedEvidence,
     );
+    const activity = emit.mock.calls
+      .map(([event]) => event)
+      .filter((event) => event.kind === 'session_activity');
+    expect(activity).toEqual([
+      expect.objectContaining({
+        operationId: correlatedEvidence.invocationId,
+        station: 'agents',
+        status: 'running',
+        label: 'Agent task',
+        source: 'delegation',
+        agentId: 'gemini',
+        agentType: 'worker',
+        background: false,
+      }),
+      expect.objectContaining({
+        operationId: correlatedEvidence.invocationId,
+        station: 'agents',
+        status: 'completed',
+      }),
+    ]);
   });
 
   it('keeps a completed code write truthful when metrics persistence fails', async () => {
@@ -206,27 +233,40 @@ describe('WorkerDelegationBroker', () => {
     };
     broker.activate(prepared!.trace, 'turn-1', emit);
 
-    await expect(
-      callBroker(auth, 'code_write', {
-        spec: 'write test',
-        referencePath: 'src/ref.test.ts',
-        targetPath: 'src/generated.test.ts',
-      }),
-    ).resolves.toEqual({
+    const result = (await callBroker(auth, 'code_write', {
+      spec: 'write test',
+      referencePath: 'src/ref.test.ts',
+      targetPath: 'src/generated.test.ts',
+    })) as { evidence: WorkerDelegationEvidence };
+    expect(result).toMatchObject({
       evidence: {
-        ...evidence('code_write'),
+        operation: 'code_write',
+        provider: 'kimi',
+        status: 'completed',
+        targetPath: 'src/generated.test.ts',
         persistenceWarning:
           'Delegation evidence could not be saved to the usage dashboard.',
       },
     });
+    const published = result.evidence as WorkerDelegationEvidence;
     expect(emit).toHaveBeenCalledWith({
       kind: 'worker_delegation',
-      evidence: {
-        ...evidence('code_write'),
-        persistenceWarning:
-          'Delegation evidence could not be saved to the usage dashboard.',
-      },
+      evidence: published,
     });
+    expect(
+      emit.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event.kind === 'session_activity'),
+    ).toEqual([
+      expect.objectContaining({
+        operationId: published.invocationId,
+        status: 'running',
+      }),
+      expect.objectContaining({
+        operationId: published.invocationId,
+        status: 'completed',
+      }),
+    ]);
 
     await expect(
       callBroker(auth, 'bulk_read', {
@@ -235,6 +275,37 @@ describe('WorkerDelegationBroker', () => {
       }),
     ).resolves.toMatchObject({ answer: 'Concise worker answer' });
     expect(service.bulkRead).toHaveBeenCalledOnce();
+  });
+
+  it('keeps worker execution fail-open when activity delivery throws', async () => {
+    const { broker, repo } = brokerWith();
+    const prepared = await broker.prepare({
+      projectId: 'project-1',
+      workspaceId: 'workspace-1',
+      workspaceDir: process.cwd(),
+      harness: 'codex',
+      mode: 'default',
+      settings: settings(),
+    });
+    const authPath = prepared!.server.env?.['HARNESS_WORKER_CONTROL_FILE'];
+    const auth = JSON.parse(await readFile(authPath!, 'utf8')) as {
+      socketPath: string;
+      token: string;
+    };
+    broker.activate(prepared!.trace, 'turn-1', () => {
+      throw new Error('activity sink unavailable');
+    });
+
+    await expect(
+      callBroker(auth, 'bulk_read', {
+        question: 'Summarize it',
+        paths: ['src/large.ts'],
+      }),
+    ).resolves.toMatchObject({
+      answer: 'Concise worker answer',
+      evidence: { status: 'completed' },
+    });
+    expect(repo.record).toHaveBeenCalledOnce();
   });
 
   it('records turn teardown as cancellation without degrading routing', async () => {
@@ -263,6 +334,8 @@ describe('WorkerDelegationBroker', () => {
       socketPath: string;
       token: string;
     };
+    const emit = vi.fn();
+    broker.activate(prepared!.trace, 'turn-1', emit);
     const invocation = callBroker(auth, 'bulk_read', {
       question: 'Wait for teardown',
       paths: ['src/large.ts'],
@@ -278,6 +351,16 @@ describe('WorkerDelegationBroker', () => {
         }),
       ),
     );
+    const activity = emit.mock.calls
+      .map(([event]) => event)
+      .filter((event) => event.kind === 'session_activity');
+    expect(activity).toHaveLength(2);
+    expect(activity[0]).toMatchObject({ status: 'running' });
+    expect(activity[1]).toMatchObject({
+      operationId: activity[0].operationId,
+      status: 'cancelled',
+      errorClass: 'cancelled',
+    });
   });
 
   it('waits for bounded provider cleanup before deleting run state', async () => {
@@ -422,6 +505,16 @@ describe('WorkerDelegationBroker', () => {
         evidence: expect.objectContaining({ status: 'fallback' }),
       }),
     );
+    const activity = emit.mock.calls
+      .map(([event]) => event)
+      .filter((event) => event.kind === 'session_activity');
+    expect(activity).toHaveLength(2);
+    expect(activity[0]).toMatchObject({ status: 'running' });
+    expect(activity[1]).toMatchObject({
+      operationId: activity[0].operationId,
+      status: 'failed',
+      errorClass: 'provider_error',
+    });
     expect(service.codeWrite).not.toHaveBeenCalled();
 
     const state = JSON.parse(

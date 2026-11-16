@@ -8,7 +8,7 @@
 // against a real CLI to become a true drift detector; until then they only prove the
 // mapping logic, not fidelity to the current CLI output.
 
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parse as parseToml } from 'smol-toml';
 import { describe, it, expect, vi } from 'vitest';
@@ -21,6 +21,9 @@ import type {
 import { createJsonLineSplitter } from './parser';
 import {
   buildArgs,
+  buildAppServerArgs,
+  buildAppServerThreadParams,
+  buildAppServerTurnParams,
   CodexHarness,
   normalizeCodex,
   prepareCodexMcpConfig,
@@ -121,17 +124,19 @@ describe('normalizeCodex — normalization table (ASSUMED codex format)', () => 
       ].join('\n'),
     );
     expect(sessionIds).toEqual(['thread-current-1']);
-    expect(events).toEqual([
-      { kind: 'text', delta: 'hello' },
-      {
-        kind: 'turn_end',
-        usage: {
-          inputTokens: 12,
-          cachedInputTokens: 4,
-          outputTokens: 5,
+    expect(events.filter((event) => event.kind !== 'session_activity')).toEqual(
+      [
+        { kind: 'text', delta: 'hello' },
+        {
+          kind: 'turn_end',
+          usage: {
+            inputTokens: 12,
+            cachedInputTokens: 4,
+            outputTokens: 5,
+          },
         },
-      },
-    ]);
+      ],
+    );
   });
 
   it('maps current item.started events to live activity', () => {
@@ -141,7 +146,15 @@ describe('normalizeCodex — normalization table (ASSUMED codex format)', () => 
         item: { id: 'item_0', type: 'agent_message' },
       }),
     ).toEqual([
-      { type: 'event', event: { kind: 'activity', title: 'Responding' } },
+      {
+        type: 'event',
+        event: expect.objectContaining({
+          kind: 'session_activity',
+          operationId: 'item_0',
+          station: 'model',
+          status: 'running',
+        }),
+      },
     ]);
 
     expect(
@@ -150,7 +163,15 @@ describe('normalizeCodex — normalization table (ASSUMED codex format)', () => 
         item: { id: 'item_1', type: 'web_search', query: 'Harness' },
       }),
     ).toEqual([
-      { type: 'event', event: { kind: 'activity', title: 'Web search' } },
+      {
+        type: 'event',
+        event: expect.objectContaining({
+          kind: 'session_activity',
+          operationId: 'item_1',
+          station: 'network',
+          status: 'running',
+        }),
+      },
     ]);
   });
 
@@ -178,7 +199,12 @@ describe('normalizeCodex — normalization table (ASSUMED codex format)', () => 
       },
     };
 
-    expect(normalizeCodex({ type: 'item.started', item })).toEqual([
+    expect(
+      normalizeCodex({ type: 'item.started', item }).filter(
+        (result) =>
+          result.type !== 'event' || result.event.kind !== 'session_activity',
+      ),
+    ).toEqual([
       {
         type: 'event',
         event: {
@@ -202,7 +228,12 @@ describe('normalizeCodex — normalization table (ASSUMED codex format)', () => 
         },
       },
     ]);
-    expect(normalizeCodex({ type: 'item.completed', item })).toEqual([]);
+    expect(
+      normalizeCodex({ type: 'item.completed', item }).filter(
+        (result) =>
+          result.type !== 'event' || result.event.kind !== 'session_activity',
+      ),
+    ).toEqual([]);
   });
 
   it('collapses choice-shaped decision prompts into one single-select question', () => {
@@ -227,7 +258,12 @@ describe('normalizeCodex — normalization table (ASSUMED codex format)', () => 
       },
     };
 
-    expect(normalizeCodex({ type: 'item.started', item })).toEqual([
+    expect(
+      normalizeCodex({ type: 'item.started', item }).filter(
+        (result) =>
+          result.type !== 'event' || result.event.kind !== 'session_activity',
+      ),
+    ).toEqual([
       {
         type: 'event',
         event: {
@@ -444,6 +480,75 @@ function fakeRawPtySpawner(): {
     },
     exit: (code) => exitCallback?.({ exitCode: code }),
     spawnOptions: () => seen,
+  };
+}
+
+function fakeAppServerSpawner(): {
+  spawner: RawPtySpawner;
+  requests: Record<string, unknown>[];
+  notify: (message: Record<string, unknown> | string) => void;
+  disconnect: (code: number) => void;
+  failWrites: () => void;
+} {
+  let stdoutPath = '';
+  let exitCallback: ((event: { exitCode: number }) => void) | undefined;
+  let exited = false;
+  let writesFail = false;
+  const requests: Record<string, unknown>[] = [];
+  const writeServer = (message: Record<string, unknown> | string): void => {
+    appendFileSync(
+      stdoutPath,
+      typeof message === 'string'
+        ? `${message}\n`
+        : `${JSON.stringify(message)}\n`,
+    );
+  };
+  const disconnect = (code: number): void => {
+    if (exited) return;
+    exited = true;
+    exitCallback?.({ exitCode: code });
+  };
+  return {
+    spawner: {
+      bidirectional: true,
+      spawn: async (options) => {
+        stdoutPath = options.env!.HARNESS_AGENT_STDOUT!;
+        return {
+          ptyId: 'app-server-test-pty',
+          onData: () => undefined,
+          onExit: (callback) => {
+            exitCallback = callback;
+          },
+          write: (line) => {
+            if (writesFail) throw new Error('simulated closed PTY');
+            const request = JSON.parse(line) as Record<string, unknown>;
+            requests.push(request);
+            if (request.method === 'initialize') {
+              writeServer({ id: 1, result: { userAgent: 'codex-test' } });
+            } else if (
+              request.method === 'thread/start' ||
+              request.method === 'thread/resume' ||
+              request.method === 'thread/fork'
+            ) {
+              writeServer({
+                id: 2,
+                result: { thread: { id: 'thread-v2' } },
+              });
+            } else if (request.method === 'turn/start') {
+              writeServer({ id: 3, result: { turn: { id: 'turn-v2' } } });
+            }
+          },
+          kill: async () => disconnect(0),
+          forceKill: async () => disconnect(137),
+        };
+      },
+    },
+    requests,
+    notify: writeServer,
+    disconnect,
+    failWrites: () => {
+      writesFail = true;
+    },
   };
 }
 
@@ -689,6 +794,357 @@ describe('Codex adapter — fork session capture', () => {
   });
 });
 
+describe('Codex adapter — app-server v2 transport', () => {
+  it('reports the lifecycle signals supported by the production transport', () => {
+    const fake = fakeAppServerSpawner();
+    expect(
+      new CodexHarness(fake.spawner).capabilities().activityFidelity,
+    ).toEqual({
+      level: 'degraded',
+      protocol: 'app-server-v2',
+      unavailable: ['skills'],
+    });
+  });
+
+  it('builds official thread and turn params with provider-enforced sandboxing', () => {
+    expect(buildAppServerArgs('mcp_servers={}')).toEqual([
+      'app-server',
+      '--stdio',
+      '-c',
+      'mcp_servers={}',
+    ]);
+    expect(
+      buildAppServerThreadParams(
+        opts({
+          sessionId: 'source-thread',
+          scopedWriteMode: true,
+          model: 'codex-gpt-5-6-terra',
+        }),
+      ),
+    ).toEqual(
+      expect.objectContaining({
+        threadId: 'source-thread',
+        cwd: '/tmp/ws',
+        approvalPolicy: 'never',
+        sandbox: 'workspace-write',
+        model: 'gpt-5.6-terra',
+        excludeTurns: true,
+      }),
+    );
+    expect(
+      buildAppServerTurnParams(
+        opts({ readOnlyMode: true, effort: 'xhigh' }),
+        'thread-v2',
+      ),
+    ).toEqual(
+      expect.objectContaining({
+        threadId: 'thread-v2',
+        approvalPolicy: 'never',
+        effort: 'xhigh',
+        sandboxPolicy: { type: 'readOnly', networkAccess: false },
+        input: [{ type: 'text', text: 'do the thing', text_elements: [] }],
+      }),
+    );
+  });
+
+  it.each([
+    [undefined, false, 'thread/start'],
+    ['source-thread', false, 'thread/resume'],
+    ['source-thread', true, 'thread/fork'],
+  ] as const)(
+    'negotiates initialize and %s/%s through %s',
+    async (sessionId, forkSession, threadMethod) => {
+      const fake = fakeAppServerSpawner();
+      const sink = { push: vi.fn(), end: vi.fn(), error: vi.fn() };
+      const handle = await new CodexHarness(fake.spawner).startTurn(
+        opts({ sessionId, forkSession }),
+        sink,
+      );
+
+      expect(handle.sessionId).toBe('thread-v2');
+      expect(fake.requests.map((request) => request.method)).toEqual([
+        'initialize',
+        'initialized',
+        threadMethod,
+        'turn/start',
+      ]);
+      const threadRequest = fake.requests.find(
+        (request) => request.method === threadMethod,
+      );
+      if (sessionId) {
+        expect(threadRequest?.params).toEqual(
+          expect.objectContaining({ threadId: 'source-thread' }),
+        );
+      }
+      fake.notify({
+        method: 'turn/completed',
+        params: {
+          threadId: 'thread-v2',
+          turn: { id: 'turn-v2', status: 'completed', error: null },
+        },
+      });
+      await vi.waitFor(() => expect(sink.end).toHaveBeenCalledOnce());
+    },
+  );
+
+  it('streams official camelCase lifecycle notifications and denies requests', async () => {
+    const fake = fakeAppServerSpawner();
+    const sink = { push: vi.fn(), end: vi.fn(), error: vi.fn() };
+    const handle = await new CodexHarness(fake.spawner).startTurn(opts(), sink);
+
+    fake.notify('not-json');
+    fake.notify({
+      method: 'item/started',
+      params: {
+        threadId: 'thread-v2',
+        turnId: 'turn-v2',
+        startedAtMs: 123,
+        item: {
+          type: 'collabAgentToolCall',
+          id: 'collab-1',
+          receiverThreadIds: ['agent-1'],
+          status: 'inProgress',
+        },
+      },
+    });
+    fake.notify({
+      method: 'item/agentMessage/delta',
+      params: {
+        threadId: 'thread-v2',
+        turnId: 'turn-v2',
+        itemId: 'message-1',
+        delta: 'hello',
+      },
+    });
+    fake.notify({
+      method: 'item/started',
+      params: {
+        threadId: 'thread-v2',
+        turnId: 'turn-v2',
+        item: {
+          type: 'subAgentActivity',
+          id: 'background-agent',
+          agentThreadId: 'agent-2',
+          kind: 'started',
+          agentPath: 'agent-2',
+        },
+      },
+    });
+    fake.notify({
+      method: 'item/completed',
+      params: {
+        threadId: 'thread-v2',
+        turnId: 'turn-v2',
+        item: {
+          type: 'agentMessage',
+          id: 'message-1',
+          status: 'completed',
+          phase: 'final_answer',
+        },
+      },
+    });
+    fake.notify({
+      method: 'item/completed',
+      params: {
+        threadId: 'thread-v2',
+        turnId: 'turn-v2',
+        item: {
+          type: 'subAgentActivity',
+          id: 'background-agent',
+          agentThreadId: 'agent-2',
+          kind: 'completed',
+          agentPath: 'agent-2',
+        },
+      },
+    });
+    fake.notify({
+      method: 'hook/started',
+      params: {
+        threadId: 'thread-v2',
+        turnId: 'turn-v2',
+        run: { id: 'hook-1' },
+      },
+    });
+    fake.notify({
+      method: 'model/rerouted',
+      params: {
+        threadId: 'thread-v2',
+        turnId: 'turn-v2',
+        fromModel: 'a',
+        toModel: 'b',
+      },
+    });
+    fake.notify({
+      method: 'thread/compacted',
+      params: { threadId: 'thread-v2', turnId: 'turn-v2' },
+    });
+    fake.notify({
+      id: 41,
+      method: 'item/commandExecution/requestApproval',
+      params: { threadId: 'thread-v2', turnId: 'turn-v2', itemId: 'cmd-1' },
+    });
+    fake.notify({
+      id: 'question-1',
+      method: 'item/tool/requestUserInput',
+      params: {
+        threadId: 'thread-v2',
+        turnId: 'turn-v2',
+        itemId: 'question-item',
+        questions: [{ id: 'q1', question: 'Choose', options: [] }],
+      },
+    });
+
+    await vi.waitFor(() =>
+      expect(fake.requests).toContainEqual({
+        id: 41,
+        result: { decision: 'decline' },
+      }),
+    );
+    expect(fake.requests).toContainEqual({
+      id: 'question-1',
+      result: { answers: { q1: { answers: [] } } },
+    });
+    expect(sink.push).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'session_activity',
+        operationId: 'collab-1',
+        station: 'agents',
+        agentId: 'agent-1',
+        at: 123,
+      }),
+    );
+    expect(sink.push).toHaveBeenCalledWith({ kind: 'text', delta: 'hello' });
+    expect(sink.push).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'session_activity',
+        operationId: 'hook-1',
+        station: 'hooks',
+      }),
+    );
+    expect(sink.push).toHaveBeenCalledWith(
+      expect.objectContaining({ mark: 'model_switch', model: 'b' }),
+    );
+    expect(sink.push).toHaveBeenCalledWith(
+      expect.objectContaining({ mark: 'context_compaction' }),
+    );
+    const activity = sink.push.mock.calls.map(([event]) => event);
+    const answerReadyIndex = activity.findIndex(
+      (event) =>
+        event.kind === 'session_activity' && event.mark === 'answer_ready',
+    );
+    const backgroundCompletedIndex = activity.findIndex(
+      (event) =>
+        event.kind === 'session_activity' &&
+        event.operationId === 'background-agent' &&
+        event.status === 'completed',
+    );
+    expect(answerReadyIndex).toBeGreaterThanOrEqual(0);
+    expect(backgroundCompletedIndex).toBeGreaterThanOrEqual(0);
+    expect(answerReadyIndex).toBeLessThan(backgroundCompletedIndex);
+
+    await handle.interrupt();
+    expect(fake.requests).toContainEqual({
+      id: 4,
+      method: 'turn/interrupt',
+      params: { threadId: 'thread-v2', turnId: 'turn-v2' },
+    });
+    fake.notify({
+      method: 'turn/completed',
+      params: {
+        threadId: 'thread-v2',
+        turn: { id: 'turn-v2', status: 'interrupted', error: null },
+      },
+    });
+    await vi.waitFor(() => expect(sink.end).toHaveBeenCalledOnce());
+  });
+
+  it('emits one terminal error when the negotiated server disconnects', async () => {
+    const fake = fakeAppServerSpawner();
+    const sink = { push: vi.fn(), end: vi.fn(), error: vi.fn() };
+    await new CodexHarness(fake.spawner).startTurn(opts(), sink);
+    fake.disconnect(9);
+
+    await vi.waitFor(() => expect(sink.end).toHaveBeenCalledOnce());
+    expect(sink.push).toHaveBeenCalledWith({
+      kind: 'error',
+      message: 'codex exited with code 9',
+    });
+  });
+
+  it('does not retry through exec-json when app-server negotiation disconnects', async () => {
+    let spawnCount = 0;
+    const launches: { args: string[] }[] = [];
+    const spawner: RawPtySpawner = {
+      bidirectional: true,
+      spawn: async (options) => {
+        spawnCount += 1;
+        const launchConfig = JSON.parse(
+          readFileSync(options.env!.HARNESS_PTY_COMMAND_CONFIG!, 'utf8'),
+        ) as { args: string[] };
+        launches.push(launchConfig);
+        let onExit: ((event: { exitCode: number }) => void) | undefined;
+        return {
+          ptyId: 'failed-app-server',
+          onData: () => undefined,
+          onExit: (callback) => {
+            onExit = callback;
+          },
+          write: () => setTimeout(() => onExit?.({ exitCode: 1 }), 0),
+          kill: async () => undefined,
+          forceKill: async () => undefined,
+        };
+      },
+    };
+    const sink = { push: vi.fn(), end: vi.fn(), error: vi.fn() };
+    await expect(
+      new CodexHarness(spawner).startTurn(opts(), sink),
+    ).rejects.toThrow('Codex app-server exited during negotiation');
+
+    expect(spawnCount).toBe(1);
+    expect(launches[0]?.args.slice(0, 2)).toEqual(['app-server', '--stdio']);
+  });
+
+  it('contains PTY write failures during negotiation and after commitment', async () => {
+    const spawner: RawPtySpawner = {
+      bidirectional: true,
+      spawn: async () => ({
+        ptyId: 'write-failure',
+        onData: () => undefined,
+        onExit: () => undefined,
+        write: () => {
+          throw new Error('simulated closed PTY');
+        },
+        kill: async () => undefined,
+        forceKill: async () => undefined,
+      }),
+    };
+    await expect(
+      new CodexHarness(spawner).startTurn(opts(), {
+        push: vi.fn(),
+        end: vi.fn(),
+        error: vi.fn(),
+      }),
+    ).rejects.toThrow('Codex app-server transport failed');
+
+    const fake = fakeAppServerSpawner();
+    const sink = { push: vi.fn(), end: vi.fn(), error: vi.fn() };
+    await new CodexHarness(fake.spawner).startTurn(opts(), sink);
+    fake.failWrites();
+    fake.notify({
+      id: 99,
+      method: 'item/commandExecution/requestApproval',
+      params: { itemId: 'cmd-after-commit' },
+    });
+    await vi.waitFor(() =>
+      expect(sink.push).toHaveBeenCalledWith({
+        kind: 'error',
+        message: 'Codex app-server transport failed',
+      }),
+    );
+    expect(sink.end).toHaveBeenCalledOnce();
+  });
+});
+
 // ---------------------------------------------------------------------------
 // capabilities — the point the UI degrades on
 // ---------------------------------------------------------------------------
@@ -706,6 +1162,11 @@ describe('CodexHarness — capabilities', () => {
       supportsReadOnlyMode: true,
       supportsReadOnlyMcp: false,
       supportsScopedWriteMode: true,
+      activityFidelity: {
+        level: 'degraded',
+        protocol: 'exec-json',
+        unavailable: ['skills', 'hooks', 'memory', 'model'],
+      },
     });
   });
 });

@@ -146,4 +146,29 @@ describe('PtyService', () => {
       handle.kill();
     }
   });
+
+  it('writes protocol bytes through a raw agent PTY handle', async () => {
+    const reg = new ProcessRegistry();
+    const pty = new PtyService(reg);
+    const handle = await pty.spawnRaw({
+      workspaceId: 'w',
+      cwd: process.cwd(),
+      shell: process.execPath,
+      args: [
+        '-e',
+        "process.stdin.once('data', b => { process.stdout.write(b); process.exit(0) })",
+      ],
+      env: { ELECTRON_RUN_AS_NODE: '1' },
+    });
+    let out = '';
+    let exitCode: number | undefined;
+    handle.onData((chunk) => (out += chunk));
+    handle.onExit((event) => (exitCode = event.exitCode));
+    handle.write('protocol-roundtrip\n');
+
+    await until(() => exitCode !== undefined);
+    expect(out).toContain('protocol-roundtrip');
+    expect(exitCode).toBe(0);
+    expect(reg.list('w')).toEqual([]);
+  });
 });

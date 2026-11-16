@@ -75,6 +75,8 @@ export interface RawPtyHandle {
   onData(listener: (chunk: string) => void): void;
   /** Fires exactly once when the process exits; `exitCode` 0 = clean. */
   onExit(listener: (e: { exitCode: number }) => void): void;
+  /** Write protocol/input bytes to the child PTY without exposing the native binding. */
+  write?(data: string): void;
   /** Signal the process to terminate (interrupt / turn-boundary finalize). */
   kill(): void | Promise<void>;
   /** Skip the grace period and SIGKILL the complete process tree. */
@@ -94,6 +96,8 @@ export interface RawPtyHandle {
  * adapter also owns `ProcessRegistry` registration (using `RawPtySpawnOptions.workspaceId`).
  */
 export interface RawPtySpawner {
+  /** Advertises that spawned handles support {@link RawPtyHandle.write}. */
+  readonly bidirectional?: boolean;
   spawn(options: RawPtySpawnOptions): Promise<RawPtyHandle>;
 }
 

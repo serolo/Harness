@@ -30,6 +30,7 @@ import type {
   AgentMode,
   HarnessId,
   McpServerConfig,
+  SessionActivityEvent,
 } from '@shared/harness';
 import type { DelegationSettings } from '@shared/settings';
 import type { WorkerInvocationsRepo } from '../db/repos/workerInvocations';
@@ -488,6 +489,7 @@ export class WorkerDelegationBroker {
     params: unknown,
   ): Promise<unknown> {
     const startedAt = Date.now();
+    const invocationId = uuidv7();
     const provider = providerFor(session, operation);
     const workerSpan = this.instrumentation?.startWorker(
       session.turnId,
@@ -495,6 +497,20 @@ export class WorkerDelegationBroker {
       provider.provider,
       provider.model,
     );
+    this.emitActivity(session, {
+      kind: 'session_activity',
+      operationId: invocationId,
+      station: 'agents',
+      status: 'running',
+      at: startedAt,
+      label: 'Agent task',
+      source: 'delegation',
+      agentId: provider.provider,
+      agentType: 'worker',
+      background: false,
+      action: 'worker_dispatch',
+      ...(provider.model === undefined ? {} : { model: provider.model }),
+    });
     try {
       if (session.degraded) {
         throw new AppError(
@@ -507,17 +523,25 @@ export class WorkerDelegationBroker {
         workspaceDir: session.workspaceDir,
         privateDir: session.cleanupDir,
         signal: session.abort.signal,
+        invocationId,
+        startedAt,
       };
       const result =
         operation === 'bulk_read'
           ? await this.service.bulkRead(params as BulkReadRequest, context)
           : await this.service.codeWrite(params as CodeWriteRequest, context);
+      const completedEvidence: WorkerDelegationEvidence = {
+        ...result.evidence,
+        invocationId,
+        createdAt: startedAt,
+      };
       const publishedEvidence = await this.publish(
         session,
-        result.evidence,
+        completedEvidence,
         result.fileCount,
       );
       this.instrumentation?.endWorker(workerSpan, publishedEvidence);
+      this.emitWorkerTerminal(session, publishedEvidence);
       return operation === 'bulk_read'
         ? { answer: result.answer, evidence: publishedEvidence }
         : { evidence: publishedEvidence };
@@ -525,7 +549,7 @@ export class WorkerDelegationBroker {
       const reason = failureReason(error);
       if (session.abort.signal.aborted) {
         const cancelled: WorkerDelegationEvidence = {
-          invocationId: uuidv7(),
+          invocationId,
           operation,
           ...provider,
           status: 'cancelled',
@@ -537,13 +561,14 @@ export class WorkerDelegationBroker {
         };
         const published = await this.publish(session, cancelled, 0);
         this.instrumentation?.endWorker(workerSpan, published);
+        this.emitWorkerTerminal(session, published);
         throw new AppError('harness', 'worker invocation cancelled');
       }
       session.degraded = true;
       await this.writeState(session).catch(() => undefined);
       const row = asObject(params);
       const evidence: WorkerDelegationEvidence = {
-        invocationId: uuidv7(),
+        invocationId,
         operation,
         ...provider,
         status: 'fallback',
@@ -565,6 +590,7 @@ export class WorkerDelegationBroker {
         evidence.paths?.length ?? 0,
       );
       this.instrumentation?.endWorker(workerSpan, published);
+      this.emitWorkerTerminal(session, published);
       throw new AppError(
         'harness',
         `${reason}. Direct coordinator fallback is enabled for this turn.`,
@@ -606,6 +632,46 @@ export class WorkerDelegationBroker {
       // Transcript delivery is owned by the turn recorder and must not alter I/O.
     }
     return publishedEvidence;
+  }
+
+  /** Activity delivery is passive observability and must never alter worker I/O. */
+  private emitActivity(session: Session, event: SessionActivityEvent): void {
+    try {
+      session.emit?.(event);
+    } catch {
+      // The supervisor/recorder owns delivery; worker execution remains fail-open.
+    }
+  }
+
+  private emitWorkerTerminal(
+    session: Session,
+    evidence: WorkerDelegationEvidence,
+  ): void {
+    const status =
+      evidence.status === 'completed'
+        ? 'completed'
+        : evidence.status === 'cancelled'
+          ? 'cancelled'
+          : 'failed';
+    this.emitActivity(session, {
+      kind: 'session_activity',
+      operationId: evidence.invocationId,
+      station: 'agents',
+      status,
+      at: evidence.createdAt + evidence.latencyMs,
+      label: 'Agent task',
+      source: 'delegation',
+      agentId: evidence.provider,
+      agentType: 'worker',
+      background: false,
+      action: 'worker_dispatch',
+      ...(evidence.model === undefined ? {} : { model: evidence.model }),
+      ...(status === 'failed'
+        ? { errorClass: 'provider_error' as const }
+        : status === 'cancelled'
+          ? { errorClass: 'cancelled' as const }
+          : {}),
+    });
   }
 
   private async handleExternalDegradation(session: Session): Promise<void> {

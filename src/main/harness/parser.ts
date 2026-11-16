@@ -20,12 +20,18 @@
 // Coalescing of adjacent text deltas is NOT done here — that is the recorder's
 // job (Task 4). The parser emits one result per source construct.
 
-import type { AgentEvent, Todo } from '@shared/harness';
+import type {
+  AgentEvent,
+  SessionActivityAction,
+  SessionActivityStation,
+  Todo,
+} from '@shared/harness';
 import {
   asRecord,
   normalizeInteractionTool,
   stringField,
 } from './interactions';
+import { sanitizeSessionActivityObservation } from './sessionActivity';
 
 // ---------------------------------------------------------------------------
 // (1) Line splitter with partial-line buffering
@@ -149,6 +155,45 @@ const FILE_EDIT_OPS: Readonly<Record<string, 'create' | 'modify'>> = {
   MultiEdit: 'modify',
   NotebookEdit: 'modify',
 };
+const MAX_TOOL_ACTIVITY_CORRELATIONS = 128;
+
+interface ToolActivityCorrelation {
+  station: SessionActivityStation;
+  label: string;
+  action: SessionActivityAction;
+  commandSummary?: string;
+}
+
+interface ToolActivityCorrelations {
+  remember(operationId: string, correlation: ToolActivityCorrelation): void;
+  take(operationId: string): ToolActivityCorrelation | undefined;
+  clear(): void;
+}
+
+/** Turn-scoped normalizer which correlates content-free tool classifications to results. */
+export function createClaudeStreamNormalizer(): {
+  normalize: (obj: unknown) => NormalizeResult[];
+} {
+  const entries = new Map<string, ToolActivityCorrelation>();
+  const correlations: ToolActivityCorrelations = {
+    remember: (operationId, correlation) => {
+      entries.delete(operationId);
+      entries.set(operationId, correlation);
+      while (entries.size > MAX_TOOL_ACTIVITY_CORRELATIONS) {
+        const oldest = entries.keys().next().value as string | undefined;
+        if (oldest === undefined) break;
+        entries.delete(oldest);
+      }
+    },
+    take: (operationId) => {
+      const correlation = entries.get(operationId);
+      entries.delete(operationId);
+      return correlation;
+    },
+    clear: () => entries.clear(),
+  };
+  return { normalize: (obj) => normalizeRecord(obj, correlations) };
+}
 
 /**
  * Read the provider session id from any stream record. Claude's durable transcript
@@ -169,6 +214,13 @@ export function extractSessionId(obj: unknown): string | undefined {
  * unrecognized or malformed input yields `[]`, never a throw.
  */
 export function normalize(obj: unknown): NormalizeResult[] {
+  return normalizeRecord(obj);
+}
+
+function normalizeRecord(
+  obj: unknown,
+  correlations?: ToolActivityCorrelations,
+): NormalizeResult[] {
   if (!isRecord(obj)) {
     return [];
   }
@@ -177,10 +229,11 @@ export function normalize(obj: unknown): NormalizeResult[] {
     case 'system':
       return normalizeSystem(obj);
     case 'assistant':
-      return normalizeAssistant(obj);
+      return normalizeAssistant(obj, correlations);
     case 'user':
-      return normalizeUser(obj);
+      return normalizeUser(obj, correlations);
     case 'result':
+      correlations?.clear();
       return normalizeResult(obj);
     case 'control_request':
       return normalizeControlRequest(obj);
@@ -253,7 +306,10 @@ function normalizeCompactionBoundary(
 }
 
 /** assistant messages fan out over their content blocks. */
-function normalizeAssistant(obj: Record<string, unknown>): NormalizeResult[] {
+function normalizeAssistant(
+  obj: Record<string, unknown>,
+  correlations?: ToolActivityCorrelations,
+): NormalizeResult[] {
   const content = messageContent(obj);
   const out: NormalizeResult[] = [];
   for (const block of content) {
@@ -267,6 +323,8 @@ function normalizeAssistant(obj: Record<string, unknown>): NormalizeResult[] {
         out.push({ type: 'event', event: { kind: 'text', delta } });
       }
     } else if (blockType === 'tool_use') {
+      const activity = activityForToolUse(obj, block, correlations);
+      if (activity) out.push({ type: 'event', event: activity });
       const event = normalizeToolUse(block);
       if (event) {
         out.push({ type: 'event', event });
@@ -351,11 +409,34 @@ function normalizeControlRequest(
 }
 
 /** user messages carry tool_result blocks (one AgentEvent each). */
-function normalizeUser(obj: Record<string, unknown>): NormalizeResult[] {
+function normalizeUser(
+  obj: Record<string, unknown>,
+  correlations?: ToolActivityCorrelations,
+): NormalizeResult[] {
   const content = messageContent(obj);
   const out: NormalizeResult[] = [];
   for (const block of content) {
     if (isRecord(block) && asString(block.type) === 'tool_result') {
+      const operationId = asString(block.tool_use_id);
+      if (operationId) {
+        const failed = block.is_error === true;
+        const correlation = correlations?.take(operationId);
+        const activity = sanitizeSessionActivityObservation({
+          operationId,
+          parentOperationId: asString(obj.parent_tool_use_id),
+          station: correlation?.station ?? 'model',
+          status: failed ? 'failed' : 'completed',
+          label: correlation?.label ?? 'Model response',
+          action: correlation?.action ?? 'model_response',
+          command: correlation?.commandSummary,
+          source: 'claude',
+          agentId: asString(obj.agent_id),
+          agentType: obj.agent_id ? 'subagent' : 'coordinator',
+          agentLabel: asString(obj.agent_type),
+          ...(failed ? { errorClass: 'provider_error' as const } : {}),
+        });
+        if (activity) out.push({ type: 'event', event: activity });
+      }
       // `content` may be a string or an array of blocks — carry it opaquely.
       out.push({
         type: 'event',
@@ -364,6 +445,118 @@ function normalizeUser(obj: Record<string, unknown>): NormalizeResult[] {
     }
   }
   return out;
+}
+
+function activityForToolUse(
+  envelope: Record<string, unknown>,
+  block: Record<string, unknown>,
+  correlations?: ToolActivityCorrelations,
+): AgentEvent | null {
+  const operationId = asString(block.id);
+  const name = asString(block.name);
+  if (!operationId || !name) return null;
+  const station = stationForClaudeTool(name);
+  const correlation = {
+    station,
+    label: labelForActivityStation(station),
+    action: actionForClaudeTool(name),
+  };
+  const input = isRecord(block.input) ? block.input : undefined;
+  const activity = sanitizeSessionActivityObservation({
+    operationId,
+    parentOperationId: asString(envelope.parent_tool_use_id),
+    station,
+    status: 'running',
+    label: correlation.label,
+    action: correlation.action,
+    command: input?.command,
+    source: 'claude',
+    agentId: asString(envelope.agent_id),
+    agentType: envelope.agent_id ? 'subagent' : 'coordinator',
+    agentLabel: asString(envelope.agent_type),
+    background: block.is_background === true,
+  });
+  if (activity) {
+    correlations?.remember(operationId, {
+      ...correlation,
+      ...(activity.commandSummary
+        ? { commandSummary: activity.commandSummary }
+        : {}),
+    });
+  }
+  return activity;
+}
+
+function actionForClaudeTool(name: string) {
+  const value = name.toLowerCase();
+  if (value === 'agent' || value.includes('task'))
+    return 'subagent_activity' as const;
+  if (value.includes('skill')) return 'skill_invocation' as const;
+  if (value.includes('hook')) return 'hook_invocation' as const;
+  if (value.includes('memory') || value.includes('todo'))
+    return 'memory_lookup' as const;
+  if (value.includes('browser') || value.includes('chrome'))
+    return 'browser_action' as const;
+  if (value.includes('web') || value.includes('http'))
+    return 'web_search' as const;
+  if (value.includes('read')) return 'file_read' as const;
+  if (value.includes('write')) return 'file_write' as const;
+  if (value.includes('edit')) return 'file_edit' as const;
+  if (value.includes('glob') || value.includes('grep'))
+    return 'file_search' as const;
+  if (value.includes('file')) return 'file_edit' as const;
+  if (value.includes('bash') || value.includes('shell'))
+    return 'shell_command' as const;
+  return 'model_response' as const;
+}
+
+function stationForClaudeTool(
+  name: string,
+):
+  | 'model'
+  | 'memory'
+  | 'files'
+  | 'shell'
+  | 'network'
+  | 'browser'
+  | 'agents'
+  | 'skills'
+  | 'hooks' {
+  const value = name.toLowerCase();
+  if (value === 'agent' || value.includes('task')) return 'agents';
+  if (value.includes('skill')) return 'skills';
+  if (value.includes('hook')) return 'hooks';
+  if (value.includes('memory') || value.includes('todo')) return 'memory';
+  if (value.includes('browser') || value.includes('chrome')) return 'browser';
+  if (value.includes('web') || value.includes('http')) return 'network';
+  if (
+    value.includes('read') ||
+    value.includes('write') ||
+    value.includes('edit') ||
+    value.includes('file') ||
+    value.includes('glob') ||
+    value.includes('grep')
+  ) {
+    return 'files';
+  }
+  if (value.includes('bash') || value.includes('shell')) return 'shell';
+  return 'model';
+}
+
+function labelForActivityStation(
+  station: ReturnType<typeof stationForClaudeTool>,
+): string {
+  return {
+    model: 'Model response',
+    memory: 'Memory access',
+    files: 'File operation',
+    shell: 'Shell operation',
+    network: 'Network request',
+    browser: 'Browser action',
+    agents: 'Agent task',
+    skills: 'Skill invocation',
+    hooks: 'Hook invocation',
+  }[station];
 }
 
 /** result closes a turn: success → turn_end(usage); error → error(message). */

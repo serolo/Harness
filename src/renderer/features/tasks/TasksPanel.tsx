@@ -4,7 +4,7 @@
 // form can show the resolved inherited mode. All main access happens inside
 // `useTasks` / a one-shot `settings:getEffective`, via `@renderer/ipc`.
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { CircleCheck, CircleOff, History, Plus, Search } from 'lucide-react';
 import type { AgentMode } from '@shared/harness';
 import type { PrSummary } from '@shared/github';
@@ -29,6 +29,10 @@ import { SkillsPanel } from '../skills/SkillsPanel';
 import { JiraPanel } from '../jira/JiraPanel';
 import { TerminalPanel } from '../terminal/TerminalPanel';
 import { PullRequestPanel } from '../github/PullRequestPanel';
+import { SessionActivityMap } from '../chat/SessionActivityMap';
+import { useChatStore } from '@renderer/stores/chat';
+import { useHarnessCapabilities } from '@renderer/stores/harness';
+import { useWorkspacesStore } from '@renderer/stores/workspaces';
 
 export interface TasksPanelProps {
   workspaceId: string | null;
@@ -45,6 +49,7 @@ export interface TasksPanelProps {
 }
 
 export type WorkspaceToolTab =
+  | 'activity'
   | 'terminal'
   | 'tasks'
   | 'agents'
@@ -89,6 +94,60 @@ export function TasksPanel({
   const [expandedKnowledgeFolders, setExpandedKnowledgeFolders] = useState<
     Set<string>
   >(() => new Set());
+  const [activityNow, setActivityNow] = useState(Date.now);
+  const activityContext = useChatStore((state) =>
+    workspaceId ? state.activityContextByWorkspace[workspaceId] : undefined,
+  );
+  const workspaceTurns = useChatStore((state) =>
+    workspaceId ? state.byWorkspace[workspaceId] : undefined,
+  );
+  const workspaceHarness = useWorkspacesStore(
+    (state) =>
+      state.workspaces.find((workspace) => workspace.id === workspaceId)
+        ?.harness,
+  );
+  const activityTurns = useMemo(() => {
+    if (!activityContext || !workspaceTurns) return [];
+    if (activityContext.taskTurnIds) {
+      const ownedIds = new Set(activityContext.taskTurnIds);
+      return workspaceTurns.filter((turn) => ownedIds.has(turn.turnId));
+    }
+    return workspaceTurns.filter(
+      (turn) => turn.contextId === activityContext.contextId,
+    );
+  }, [activityContext, workspaceTurns]);
+  const activityHarness =
+    activityTurns.at(-1)?.harness ??
+    activityContext?.initialHarness ??
+    workspaceHarness;
+  const activityCapabilities = useHarnessCapabilities(activityHarness);
+  const activityEvents = useMemo(
+    () =>
+      activityTurns.flatMap((turn) =>
+        turn.events.filter((event) => event.kind === 'session_activity'),
+      ),
+    [activityTurns],
+  );
+  const activityCostMicrosByOperationId = useMemo(() => {
+    const costs = new Map<string, number>();
+    for (const turn of activityTurns) {
+      if (turn.costMicros === undefined) continue;
+      for (const event of turn.events) {
+        if (event.kind === 'session_activity') {
+          costs.set(event.operationId, turn.costMicros);
+        }
+      }
+    }
+    return costs;
+  }, [activityTurns]);
+  const activityTotalCostMicros = useMemo(() => {
+    const priced = activityTurns.filter(
+      (turn) => turn.costMicros !== undefined,
+    );
+    return priced.length === 0
+      ? undefined
+      : priced.reduce((sum, turn) => sum + (turn.costMicros ?? 0), 0);
+  }, [activityTurns]);
 
   useEffect(() => {
     setExpandedKnowledgeFolders(new Set());
@@ -124,6 +183,13 @@ export function TasksPanel({
       ids.includes(workspaceId) ? ids : [...ids, workspaceId],
     );
   }, [activeTab, workspaceId]);
+
+  useEffect(() => {
+    if (activeTab !== 'activity') return;
+    setActivityNow(Date.now());
+    const interval = window.setInterval(() => setActivityNow(Date.now()), 1000);
+    return () => window.clearInterval(interval);
+  }, [activeTab]);
 
   // Fetch the effective agent.mode once so the inherited option shows its actual value.
   useEffect(() => {
@@ -234,6 +300,13 @@ export function TasksPanel({
           }
         >
           <PanelTab
+            active={activeTab === 'activity'}
+            testId="workspace-tab-activity"
+            onClick={() => setActiveTab('activity')}
+          >
+            Live session
+          </PanelTab>
+          <PanelTab
             active={activeTab === 'terminal'}
             testId="workspace-tab-terminal"
             onClick={() => setActiveTab('terminal')}
@@ -297,6 +370,33 @@ export function TasksPanel({
         </div>
       ) : null}
 
+      {activeTab === 'activity' ? (
+        <div
+          className="min-h-0 flex-1 overflow-hidden p-3"
+          data-testid="workspace-activity-content"
+        >
+          {activityContext ? (
+            <SessionActivityMap
+              events={activityEvents}
+              now={activityNow}
+              fidelity={activityCapabilities?.activityFidelity}
+              contextLabel={activityContext.label}
+              harness={activityHarness}
+              costMicrosByOperationId={activityCostMicrosByOperationId}
+              totalCostMicros={activityTotalCostMicros}
+              embedded
+            />
+          ) : (
+            <div
+              className="flex h-full min-h-48 items-center justify-center rounded-3 border border-border-1 bg-surface-panel p-6 text-center text-sm text-fg-3"
+              data-testid="session-activity-context-empty"
+            >
+              Select a chat or task tab to view its session activity.
+            </div>
+          )}
+        </div>
+      ) : null}
+
       <div
         className={`min-h-0 flex-1 ${activeTab === 'terminal' ? '' : 'hidden'}`}
         data-testid="workspace-terminal-content"
@@ -319,7 +419,8 @@ export function TasksPanel({
         ))}
       </div>
 
-      {activeTab === 'terminal' ? null : activeTab === 'agents' ? (
+      {activeTab === 'activity' ||
+      activeTab === 'terminal' ? null : activeTab === 'agents' ? (
         <AgentsPanel projectId={projectId} workspaceId={workspaceId} />
       ) : activeTab === 'skills' ? (
         <SkillsPanel workspaceId={workspaceId} />

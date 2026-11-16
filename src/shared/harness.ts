@@ -169,7 +169,98 @@ export type AgentEvent =
       /** Sanitized evidence for a bounded Gemini/Kimi worker call. APPEND-ONLY. */
       kind: 'worker_delegation';
       evidence: WorkerDelegationEvidence;
-    };
+    }
+  /** Content-free, provider-neutral lifecycle evidence for the session activity map. APPEND-ONLY. */
+  | SessionActivityEvent;
+
+/** Stable activity-map destinations. APPEND-ONLY. */
+export type SessionActivityStation =
+  | 'you'
+  | 'model'
+  | 'memory'
+  | 'files'
+  | 'shell'
+  | 'network'
+  | 'browser'
+  | 'agents'
+  | 'skills'
+  | 'hooks';
+
+/** A lifecycle status reported by a structured provider or Harness itself. APPEND-ONLY. */
+export type SessionActivityStatus =
+  'running' | 'completed' | 'failed' | 'blocked' | 'cancelled' | 'waiting';
+
+/** Coarse, content-free failure classification safe to persist and render. APPEND-ONLY. */
+export type SessionActivityErrorClass =
+  | 'permission_denied'
+  | 'provider_error'
+  | 'process_error'
+  | 'timeout'
+  | 'cancelled'
+  | 'invalid_observation'
+  | 'unknown';
+
+/** Supplementary lifecycle signals which do not require a separate IPC path. APPEND-ONLY. */
+export type SessionActivityMark =
+  'model_switch' | 'context_compaction' | 'answer_ready';
+
+/**
+ * Privacy-bounded activity evidence. Labels and identifiers are sanitized by main before this
+ * event is persisted; no prompt, response, raw tool input/output, path, URL, or unredacted command
+ * belongs in this record. APPEND-ONLY.
+ */
+export interface SessionActivityEvent {
+  kind: 'session_activity';
+  operationId: string;
+  parentOperationId?: string;
+  station: SessionActivityStation;
+  status: SessionActivityStatus;
+  /** Authoritative epoch-millisecond time retained even when history drops its row envelope. */
+  at: number;
+  /** Fixed/classified display label, never provider- or user-authored content. */
+  label: string;
+  source: 'supervisor' | 'claude' | 'codex' | 'delegation' | 'harness';
+  agentId?: string;
+  agentType?: 'coordinator' | 'subagent' | 'worker';
+  background?: boolean;
+  model?: string;
+  /** Provider-reported context use only; never inferred from text. */
+  context?: { usedTokens: number; maxTokens?: number };
+  errorClass?: SessionActivityErrorClass;
+  mark?: SessionActivityMark;
+  /** Closed, content-free action classification used for safe feed detail. APPEND-ONLY. */
+  action?: SessionActivityAction;
+  /** Bounded, secret-redacted shell summary for display only; never reuse for execution. APPEND-ONLY. */
+  commandSummary?: string;
+  /** Short sanitized provider role for human-readable agent tabs. APPEND-ONLY. */
+  agentLabel?: string;
+}
+
+/** Privacy-safe action categories; adapters must never put provider-authored text here. APPEND-ONLY. */
+export type SessionActivityAction =
+  | 'user_input'
+  | 'model_response'
+  | 'reasoning'
+  | 'memory_lookup'
+  | 'context_compaction'
+  | 'file_read'
+  | 'file_write'
+  | 'file_edit'
+  | 'file_search'
+  | 'shell_command'
+  | 'network_request'
+  | 'web_search'
+  | 'browser_action'
+  | 'agent_dispatch'
+  | 'subagent_activity'
+  | 'worker_dispatch'
+  | 'skill_invocation'
+  | 'hook_invocation'
+  | 'mcp_tool'
+  | 'dynamic_tool'
+  | 'permission_check'
+  | 'model_switch'
+  | 'answer_ready';
 
 export type KnowledgeTurnStatus =
   | 'not_configured'
@@ -233,6 +324,12 @@ export interface HarnessCapabilities {
   supportsReadOnlyMcp?: boolean;
   /** Adapter can write inside the current workspace without unsandboxed bypass. APPEND-ONLY. */
   supportsScopedWriteMode?: boolean;
+  /** Structured lifecycle fidelity available to the activity map. APPEND-ONLY. */
+  activityFidelity?: {
+    level: 'full' | 'degraded' | 'none';
+    protocol?: string;
+    unavailable?: SessionActivityStation[];
+  };
 }
 
 /** Result of probing whether a harness CLI is installed/authenticated. */

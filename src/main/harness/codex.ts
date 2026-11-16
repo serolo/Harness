@@ -46,6 +46,7 @@ import type {
   Harness,
   HarnessCapabilities,
   McpServerConfig,
+  SessionActivityAction,
   StartTurnOpts,
   TurnHandle,
 } from '@shared/harness';
@@ -62,6 +63,7 @@ import {
   normalizeInteractionTool,
   stringField,
 } from './interactions';
+import { sanitizeSessionActivityObservation } from './sessionActivity';
 
 /**
  * Minimum `codex` version we assume speaks the JSON event shape this adapter parses.
@@ -72,6 +74,9 @@ const MIN_CODEX_VERSION = '0.1.0';
 
 /** How long to wait for the CLI's session line before resolving the handle anyway. */
 const SESSION_RESOLVE_TIMEOUT_MS = 15_000;
+
+/** Bound app-server negotiation so unsupported/older CLIs fall back promptly. */
+const APP_SERVER_NEGOTIATION_TIMEOUT_MS = 5_000;
 
 export class CodexHarness implements Harness {
   readonly id = 'codex' as const;
@@ -93,6 +98,21 @@ export class CodexHarness implements Harness {
       // the flag that also disables its sandbox. Keep coordinator eligibility false.
       supportsReadOnlyMcp: false,
       supportsScopedWriteMode: true,
+      activityFidelity:
+        this.rawPtySpawner?.bidirectional === true
+          ? {
+              level: 'degraded',
+              protocol: 'app-server-v2',
+              // The official v2 stream covers hooks, compaction, model reroutes,
+              // approvals, agents, and background items. It has no distinct
+              // per-execution skills notification.
+              unavailable: ['skills'],
+            }
+          : {
+              level: 'degraded',
+              protocol: 'exec-json',
+              unavailable: ['skills', 'hooks', 'memory', 'model'],
+            },
     };
   }
 
@@ -163,6 +183,13 @@ export class CodexHarness implements Harness {
     sink: StreamSink<AgentEvent>,
   ): Promise<TurnHandle> {
     if (this.rawPtySpawner !== undefined) {
+      if (this.rawPtySpawner.bidirectional === true) {
+        // A failed negotiation is not retried through exec-json: once turn/start has
+        // been written, provider commitment can be ambiguous and a retry could run the
+        // user's prompt twice. Older injected transports remain on the explicit
+        // non-bidirectional exec-json path below.
+        return this.startAppServerTurn(opts, sink);
+      }
       return this.startPtyTurn(opts, sink);
     }
     return this.startChildProcessTurn(opts, sink);
@@ -311,6 +338,323 @@ export class CodexHarness implements Harness {
         resolveHandle();
         endStream();
       });
+    });
+  }
+
+  /**
+   * Run one turn over Codex's official bidirectional app-server v2 protocol. The
+   * process still uses the shared raw-PTY registry seam, so archive/quit and forced
+   * interruption retain the same complete-process-tree cleanup as exec-json.
+   *
+   * Startup failures reject without an exec-json retry. Once `turn/start` is written,
+   * provider commitment may be ambiguous, so retrying could execute the prompt twice.
+   */
+  private async startAppServerTurn(
+    opts: StartTurnOpts,
+    sink: StreamSink<AgentEvent>,
+  ): Promise<TurnHandle> {
+    const command = resolveHarnessExecutable('codex');
+    const captureDir = mkdtempSync(join(tmpdir(), 'harness-codex-app-server-'));
+    const stdoutPath = join(captureDir, 'stdout');
+    const stderrPath = join(captureDir, 'stderr');
+    let preparedMcp: ReturnType<typeof prepareCodexMcpConfig>;
+    try {
+      preparedMcp = prepareCodexMcpConfig(opts.mcpConfig);
+    } catch (error) {
+      rmSync(captureDir, { recursive: true, force: true });
+      throw error;
+    }
+    const args = buildAppServerArgs(preparedMcp.override);
+    let handle: RawPtyHandle;
+    try {
+      const launch = await preparePtyCommand({
+        privateDirectory: captureDir,
+        command,
+        args,
+        env: childProcessEnv(),
+        stdoutPath,
+        stderrPath,
+      });
+      handle = await this.rawPtySpawner!.spawn({
+        workspaceId: opts.workspaceId ?? opts.workspaceDir,
+        cwd: opts.workspaceDir,
+        shell: launch.shell,
+        args: launch.args,
+        env: launch.env,
+        cols: 120,
+        rows: 40,
+      });
+    } catch (error) {
+      preparedMcp.cleanup();
+      rmSync(captureDir, { recursive: true, force: true });
+      throw new Error(
+        formatSpawnFailure(command, args, opts.workspaceDir, error),
+      );
+    }
+
+    if (handle.write === undefined) {
+      await handle.kill();
+      preparedMcp.cleanup();
+      rmSync(captureDir, { recursive: true, force: true });
+      throw new Error('raw PTY transport is not bidirectional');
+    }
+
+    const splitter = createJsonLineSplitter((message) =>
+      logger.warn(`[harness:codex] app-server ${message}`),
+    );
+    let stdoutOffset = 0;
+    let poller: ReturnType<typeof setInterval> | undefined;
+    let negotiationTimer: ReturnType<typeof setTimeout> | undefined;
+    let sessionId = opts.forkSession === true ? '' : (opts.sessionId ?? '');
+    let turnId: string | undefined;
+    let committed = false;
+    let settled = false;
+    let terminalEmitted = false;
+    let ended = false;
+    let cleaned = false;
+
+    return new Promise<TurnHandle>((resolve, reject) => {
+      const cleanup = (): void => {
+        if (cleaned) return;
+        cleaned = true;
+        if (poller !== undefined) clearInterval(poller);
+        if (negotiationTimer !== undefined) clearTimeout(negotiationTimer);
+        preparedMcp.cleanup();
+        rmSync(captureDir, { recursive: true, force: true });
+      };
+
+      const endStream = (): void => {
+        if (ended) return;
+        ended = true;
+        sink.end();
+      };
+
+      const failStartup = (error: Error): void => {
+        if (settled) return;
+        settled = true;
+        void (handle.forceKill?.() ?? handle.kill());
+        cleanup();
+        reject(error);
+      };
+
+      const emitTerminal = (event: AgentEvent): void => {
+        if (terminalEmitted) return;
+        terminalEmitted = true;
+        sink.push(event);
+        endStream();
+        void handle.kill();
+      };
+
+      const handleTransportFailure = (): void => {
+        const error = new Error('Codex app-server transport failed');
+        if (committed) emitTerminal({ kind: 'error', message: error.message });
+        else failStartup(error);
+      };
+
+      const send = (message: Record<string, unknown>): boolean => {
+        try {
+          handle.write!(`${JSON.stringify(message)}\n`);
+          return true;
+        } catch {
+          handleTransportFailure();
+          return false;
+        }
+      };
+
+      const resolveHandle = (): void => {
+        if (settled || !committed) return;
+        settled = true;
+        if (negotiationTimer !== undefined) clearTimeout(negotiationTimer);
+        resolve({
+          sessionId,
+          interrupt: async () => {
+            if (turnId === undefined || terminalEmitted) return;
+            send({
+              id: 4,
+              method: 'turn/interrupt',
+              params: { threadId: sessionId, turnId },
+            });
+          },
+          forceInterrupt: async () => {
+            await (handle.forceKill?.() ?? handle.kill());
+          },
+        });
+      };
+
+      const sendThreadRequest = (): boolean => {
+        const method = opts.sessionId
+          ? opts.forkSession === true
+            ? 'thread/fork'
+            : 'thread/resume'
+          : 'thread/start';
+        return send({
+          id: 2,
+          method,
+          params: buildAppServerThreadParams(opts),
+        });
+      };
+
+      const consume = (objects: unknown[]): void => {
+        for (const object of objects) {
+          if (ended) return;
+          const message = asRecord(object);
+          if (!message) continue;
+          const responseId =
+            typeof message.id === 'number' || typeof message.id === 'string'
+              ? String(message.id)
+              : undefined;
+          const method = stringField(message, 'method');
+
+          if (method && responseId !== undefined) {
+            for (const result of normalizeCodex(message)) {
+              if (result.type === 'event' && committed) sink.push(result.event);
+            }
+            sendAppServerRequestDenial(
+              send,
+              message.id as string | number,
+              method,
+              message.params,
+            );
+            continue;
+          }
+
+          if (responseId === '1') {
+            if (message.error !== undefined) {
+              failStartup(
+                new Error('Codex app-server initialize was rejected'),
+              );
+              return;
+            }
+            if (!send({ method: 'initialized' })) return;
+            if (!sendThreadRequest()) return;
+            continue;
+          }
+
+          if (responseId === '2') {
+            const thread = asRecord(asRecord(message.result)?.thread);
+            const nextSessionId = stringField(thread, 'id');
+            if (!nextSessionId) {
+              failStartup(new Error('Codex app-server returned no thread id'));
+              return;
+            }
+            sessionId = nextSessionId;
+            // From this point onward the provider may commit the turn even if its
+            // response is lost. Never retry through exec-json after this write.
+            if (
+              !send({
+                id: 3,
+                method: 'turn/start',
+                params: buildAppServerTurnParams(opts, sessionId),
+              })
+            )
+              return;
+            continue;
+          }
+
+          if (responseId === '3') {
+            const turn = asRecord(asRecord(message.result)?.turn);
+            turnId = stringField(turn, 'id');
+            if (!turnId) {
+              failStartup(new Error('Codex app-server returned no turn id'));
+              return;
+            }
+            committed = true;
+            resolveHandle();
+            continue;
+          }
+
+          if (!method) continue;
+          if (method === 'thread/started') {
+            const thread = asRecord(asRecord(message.params)?.thread);
+            sessionId = stringField(thread, 'id') ?? sessionId;
+          }
+          if (!committed) continue;
+          if (method === 'turn/completed') {
+            const turn = asRecord(asRecord(message.params)?.turn);
+            const status = stringField(turn, 'status');
+            const error = asRecord(turn?.error);
+            emitTerminal(
+              status === 'failed'
+                ? {
+                    kind: 'error',
+                    message:
+                      stringField(error, 'message') ?? 'agent turn failed',
+                  }
+                : { kind: 'turn_end' },
+            );
+            continue;
+          }
+          for (const result of normalizeCodex(message)) {
+            if (result.type === 'session') {
+              sessionId = result.sessionId;
+            } else if (
+              result.event.kind !== 'turn_end' &&
+              result.event.kind !== 'error'
+            ) {
+              sink.push(result.event);
+            }
+          }
+        }
+      };
+
+      const readCapturedStdout = (): void => {
+        try {
+          const next = readNewBytes(stdoutPath, stdoutOffset);
+          if (next === null) return;
+          stdoutOffset = next.offset;
+          consume(splitter.push(next.text));
+        } catch {
+          handleTransportFailure();
+        }
+      };
+
+      handle.onExit(({ exitCode }) => {
+        readCapturedStdout();
+        try {
+          consume(splitter.flush());
+        } catch {
+          handleTransportFailure();
+        }
+        if (!committed) {
+          failStartup(
+            new Error(
+              `Codex app-server exited during negotiation (${exitCode})`,
+            ),
+          );
+          return;
+        }
+        if (!terminalEmitted) {
+          emitTerminal(
+            exitCode === 0
+              ? { kind: 'turn_end' }
+              : {
+                  kind: 'error',
+                  message: `codex exited with code ${exitCode}`,
+                },
+          );
+        }
+        cleanup();
+      });
+
+      poller = setInterval(readCapturedStdout, 25);
+      negotiationTimer = setTimeout(
+        () => failStartup(new Error('Codex app-server negotiation timed out')),
+        APP_SERVER_NEGOTIATION_TIMEOUT_MS,
+      );
+      if (
+        !send({
+          id: 1,
+          method: 'initialize',
+          params: {
+            clientInfo: { name: 'harness', title: 'Harness', version: '1' },
+            capabilities: {
+              experimentalApi: true,
+              requestAttestation: false,
+            },
+          },
+        })
+      )
+        return;
     });
   }
 
@@ -561,6 +905,137 @@ function fileSize(path: string): number {
   }
 }
 
+/** App-server CLI argv. MCP secrets remain behind the existing private launch files. */
+export function buildAppServerArgs(mcpConfigOverride?: string): string[] {
+  return [
+    'app-server',
+    '--stdio',
+    ...(mcpConfigOverride ? ['-c', mcpConfigOverride] : []),
+  ];
+}
+
+function appServerSandboxMode(
+  opts: StartTurnOpts,
+): 'read-only' | 'workspace-write' | 'danger-full-access' {
+  if (opts.readOnlyMode) return 'read-only';
+  if (opts.scopedWriteMode || opts.metaRunId) return 'workspace-write';
+  return 'danger-full-access';
+}
+
+function appServerSandboxPolicy(opts: StartTurnOpts): Record<string, unknown> {
+  const mode = appServerSandboxMode(opts);
+  if (mode === 'read-only') return { type: 'readOnly', networkAccess: false };
+  if (mode === 'workspace-write') {
+    return {
+      type: 'workspaceWrite',
+      writableRoots: [opts.workspaceDir],
+      networkAccess: false,
+      excludeTmpdirEnvVar: false,
+      excludeSlashTmp: false,
+    };
+  }
+  return { type: 'dangerFullAccess' };
+}
+
+/** Build official v2 thread/start|resume|fork params without provider text inference. */
+export function buildAppServerThreadParams(
+  opts: StartTurnOpts,
+): Record<string, unknown> {
+  return {
+    ...(opts.sessionId ? { threadId: opts.sessionId } : {}),
+    cwd: opts.workspaceDir,
+    approvalPolicy: 'never',
+    sandbox: appServerSandboxMode(opts),
+    ...(opts.model
+      ? { model: LEGACY_CODEX_MODEL_IDS[opts.model] ?? opts.model }
+      : {}),
+    ...(opts.sessionId ? { excludeTurns: true } : {}),
+  };
+}
+
+/** Build official v2 turn/start params; prompts remain inert JSON string data. */
+export function buildAppServerTurnParams(
+  opts: StartTurnOpts,
+  threadId: string,
+): Record<string, unknown> {
+  return {
+    threadId,
+    input: [
+      {
+        type: 'text',
+        text: opts.prompt + serializeAttachments(opts.attachments),
+        text_elements: [],
+      },
+    ],
+    cwd: opts.workspaceDir,
+    approvalPolicy: 'never',
+    sandboxPolicy: appServerSandboxPolicy(opts),
+    ...(opts.model
+      ? { model: LEGACY_CODEX_MODEL_IDS[opts.model] ?? opts.model }
+      : {}),
+    ...(opts.effort ? { effort: opts.effort } : {}),
+  };
+}
+
+/**
+ * App-server requests are blocking JSON-RPC calls. Harness turns are deliberately
+ * non-interactive at this boundary, so requests are answered with the protocol's
+ * explicit decline/cancel shape rather than being left pending or implicitly granted.
+ */
+function sendAppServerRequestDenial(
+  send: (message: Record<string, unknown>) => void,
+  id: string | number,
+  method: string,
+  rawParams: unknown,
+): void {
+  if (
+    method === 'item/commandExecution/requestApproval' ||
+    method === 'item/fileChange/requestApproval'
+  ) {
+    send({ id, result: { decision: 'decline' } });
+    return;
+  }
+  if (method === 'applyPatchApproval' || method === 'execCommandApproval') {
+    send({
+      id,
+      result: {
+        decision: {
+          denied: { rejection: 'Denied by Harness non-interactive policy' },
+        },
+      },
+    });
+    return;
+  }
+  if (method === 'item/tool/requestUserInput') {
+    const questions = asRecord(rawParams)?.questions;
+    const answers: Record<string, { answers: string[] }> = {};
+    if (Array.isArray(questions)) {
+      for (const question of questions) {
+        const id = stringField(asRecord(question), 'id');
+        if (id) answers[id] = { answers: [] };
+      }
+    }
+    send({ id, result: { answers } });
+    return;
+  }
+  if (method === 'mcpServer/elicitation/request') {
+    send({
+      id,
+      result: { action: 'decline', content: null, _meta: null },
+    });
+    return;
+  }
+  // Permission-profile grants have no deny result variant. A JSON-RPC error is the
+  // protocol-safe refusal and, critically, grants no ambient filesystem/network access.
+  send({
+    id,
+    error: {
+      code: -32000,
+      message: 'Denied by Harness non-interactive policy',
+    },
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Codex normalization (ASSUMED format — see the header) — pure, total, tolerant
 // ---------------------------------------------------------------------------
@@ -586,42 +1061,51 @@ const FILE_CHANGE_OPS: Readonly<
 };
 
 /** Map one parsed Codex JSON object to zero-or-more `AgentEvent`s (or a session id). */
-export function normalizeCodex(obj: unknown): CodexNormalizeResult[] {
-  if (!isRecord(obj)) {
-    return [];
-  }
-  const method = asString(obj.method);
-  if (method) return normalizeServerRequest(method, obj);
-
-  switch (asString(obj.type)) {
-    // Current Codex `exec --json` protocol.
-    case 'thread.started':
-      return normalizeCurrentSession(obj);
-    case 'item.started':
-      return normalizeCurrentItem(obj, false);
-    case 'item.completed':
-      return normalizeCurrentItem(obj, true);
-    case 'turn.completed':
-      return normalizeTurnComplete(obj);
-    case 'turn.failed':
-      return normalizeCurrentError(obj);
-
-    // Legacy protocol retained for older installed CLIs.
-    case 'session_configured':
-      return normalizeSession(obj);
-    case 'agent_message_delta':
-      return normalizeTextDelta(obj);
-    case 'tool_call':
-      return normalizeToolCall(obj);
-    case 'file_change':
-      return normalizeFileChange(obj);
-    case 'turn_complete':
-      return normalizeTurnComplete(obj);
-    case 'error':
-      return normalizeError(obj);
-    default:
-      // Unknown top-level type — ignore for forward-compat (spec §9).
+export function normalizeCodex(
+  obj: unknown,
+  now: () => number = Date.now,
+): CodexNormalizeResult[] {
+  try {
+    if (!isRecord(obj)) {
       return [];
+    }
+    const method = asString(obj.method);
+    if (method) return normalizeServerMessage(method, obj, now);
+
+    switch (asString(obj.type)) {
+      // Current Codex `exec --json` protocol.
+      case 'thread.started':
+        return normalizeCurrentSession(obj);
+      case 'item.started':
+        return normalizeCurrentItem(obj, false, now);
+      case 'item.completed':
+        return normalizeCurrentItem(obj, true, now);
+      case 'turn.completed':
+        return normalizeTurnComplete(obj);
+      case 'turn.failed':
+        return normalizeCurrentError(obj);
+
+      // Legacy protocol retained for older installed CLIs.
+      case 'session_configured':
+        return normalizeSession(obj);
+      case 'agent_message_delta':
+        return normalizeTextDelta(obj);
+      case 'tool_call':
+        return normalizeToolCall(obj);
+      case 'file_change':
+        return normalizeFileChange(obj);
+      case 'turn_complete':
+        return normalizeTurnComplete(obj);
+      case 'error':
+        return normalizeError(obj);
+      default:
+        // Unknown top-level type — ignore for forward-compat (spec §9).
+        return [];
+    }
+  } catch {
+    // Parsed provider objects are untrusted. A hostile accessor or future shape must
+    // not tear down the provider stream; dropping observation is fail-open.
+    return [];
   }
 }
 
@@ -635,26 +1119,34 @@ function normalizeCurrentSession(
 function normalizeCurrentItem(
   obj: Record<string, unknown>,
   completed: boolean,
+  now: () => number,
+  emitCompletedText = true,
 ): CodexNormalizeResult[] {
   const item = asRecord(obj.item);
   if (!item) return [];
-  const type = asString(item.type);
+  const type = canonicalItemType(asString(item.type));
+  const activity = normalizeCurrentItemActivity(item, completed, now);
+  const activityResult: CodexNormalizeResult[] = activity
+    ? [{ type: 'event', event: activity }]
+    : [];
 
-  if (type === 'agent_message' && completed) {
+  if (type === 'agent_message' && completed && emitCompletedText) {
     const text = asString(item.text);
     return text
-      ? [{ type: 'event', event: { kind: 'text', delta: text } }]
-      : [];
+      ? [
+          ...activityResult,
+          { type: 'event', event: { kind: 'text', delta: text } },
+        ]
+      : activityResult;
   }
   if (type === 'agent_message' && !completed) {
-    return [
-      { type: 'event', event: { kind: 'activity', title: 'Responding' } },
-    ];
+    return activityResult;
   }
 
   if (type === 'command_execution') {
     if (!completed) {
       return [
+        ...activityResult,
         {
           type: 'event',
           event: {
@@ -669,14 +1161,16 @@ function normalizeCurrentItem(
       ];
     }
     return [
+      ...activityResult,
       {
         type: 'event',
         event: {
           kind: 'tool_result',
-          output: item.aggregated_output ?? {
-            status: item.status,
-            exitCode: item.exit_code,
-          },
+          output: item.aggregated_output ??
+            item.aggregatedOutput ?? {
+              status: item.status,
+              exitCode: item.exit_code ?? item.exitCode,
+            },
         },
       },
     ];
@@ -691,67 +1185,270 @@ function normalizeCurrentItem(
         item.arguments ?? item.input,
         requestId,
       );
-      if (interaction) return [{ type: 'event', event: interaction }];
+      if (interaction) {
+        return [...activityResult, { type: 'event', event: interaction }];
+      }
     }
     // The completed question call only acknowledges UI delivery. Emitting it as a
     // normal tool result would create a second, internal-looking transcript card.
     if (completed && tool && isInteractionToolName(tool)) {
-      return [];
+      return activityResult;
     }
   }
 
   if (type === 'file_change' && completed) {
     const changes: unknown[] = Array.isArray(item.changes) ? item.changes : [];
-    return changes.flatMap((change) => {
-      const record = asRecord(change);
-      const path = stringField(record, 'path');
-      const kind = stringField(record, 'kind');
-      const op = kind ? FILE_CHANGE_OPS[kind] : undefined;
-      return path && op
-        ? [
-            {
-              type: 'event' as const,
-              event: { kind: 'file_edit' as const, path, op },
-            },
-          ]
-        : [];
-    });
-  }
-
-  if (!completed && type) {
     return [
-      {
-        type: 'event',
-        event: {
-          kind: 'activity',
-          title: humanizeItemType(type),
-          detail: currentItemDetail(item),
-        },
-      },
+      ...activityResult,
+      ...changes.flatMap((change) => {
+        const record = asRecord(change);
+        const path = stringField(record, 'path');
+        const kind = stringField(record, 'kind');
+        const op = kind ? FILE_CHANGE_OPS[kind] : undefined;
+        return path && op
+          ? [
+              {
+                type: 'event' as const,
+                event: { kind: 'file_edit' as const, path, op },
+              },
+            ]
+          : [];
+      }),
     ];
   }
 
-  return [];
+  return activityResult;
 }
 
-function humanizeItemType(type: string): string {
-  return type
-    .replace(/[_-]+/g, ' ')
-    .replace(/^\w/, (character) => character.toUpperCase());
+const APP_SERVER_ITEM_TYPES: Readonly<Record<string, string>> = {
+  agentMessage: 'agent_message',
+  commandExecution: 'command_execution',
+  fileChange: 'file_change',
+  mcpToolCall: 'mcp_tool_call',
+  dynamicToolCall: 'dynamic_tool_call',
+  collabAgentToolCall: 'collab_agent_tool_call',
+  subAgentActivity: 'sub_agent_activity',
+  webSearch: 'web_search',
+  contextCompaction: 'context_compaction',
+};
+
+function canonicalItemType(type: string | undefined): string | undefined {
+  return type ? (APP_SERVER_ITEM_TYPES[type] ?? type) : undefined;
 }
 
-function currentItemDetail(item: Record<string, unknown>): string | undefined {
-  for (const key of ['title', 'name', 'path', 'command']) {
-    const value = stringField(item, key);
-    if (value) return value;
+type ActivityShape = {
+  station:
+    | 'model'
+    | 'memory'
+    | 'files'
+    | 'shell'
+    | 'network'
+    | 'browser'
+    | 'agents'
+    | 'hooks';
+  label: string;
+  action: SessionActivityAction;
+};
+
+const CURRENT_ITEM_ACTIVITY: Readonly<Record<string, ActivityShape>> = {
+  agent_message: {
+    station: 'model',
+    label: 'Model response',
+    action: 'model_response',
+  },
+  reasoning: { station: 'model', label: 'Model response', action: 'reasoning' },
+  todo_list: {
+    station: 'memory',
+    label: 'Memory access',
+    action: 'memory_lookup',
+  },
+  context_compaction: {
+    station: 'memory',
+    label: 'Context compaction',
+    action: 'context_compaction',
+  },
+  command_execution: {
+    station: 'shell',
+    label: 'Shell operation',
+    action: 'shell_command',
+  },
+  file_change: {
+    station: 'files',
+    label: 'File operation',
+    action: 'file_edit',
+  },
+  mcp_tool_call: {
+    station: 'hooks',
+    label: 'Hook invocation',
+    action: 'mcp_tool',
+  },
+  dynamic_tool_call: {
+    station: 'hooks',
+    label: 'Hook invocation',
+    action: 'dynamic_tool',
+  },
+  web_search: {
+    station: 'network',
+    label: 'Network request',
+    action: 'web_search',
+  },
+  browser_action: {
+    station: 'browser',
+    label: 'Browser action',
+    action: 'browser_action',
+  },
+  collab_tool_call: {
+    station: 'agents',
+    label: 'Agent task',
+    action: 'agent_dispatch',
+  },
+  collab_agent_tool_call: {
+    station: 'agents',
+    label: 'Agent task',
+    action: 'agent_dispatch',
+  },
+  sub_agent_activity: {
+    station: 'agents',
+    label: 'Agent task',
+    action: 'subagent_activity',
+  },
+};
+
+function normalizeCurrentItemActivity(
+  item: Record<string, unknown>,
+  completed: boolean,
+  now: () => number,
+): AgentEvent | undefined {
+  const operationId = stringField(item, 'id');
+  const type = canonicalItemType(stringField(item, 'type'));
+  if (!operationId || !type) return undefined;
+  const shape = CURRENT_ITEM_ACTIVITY[type];
+  if (!shape) return undefined;
+
+  const subAgentActivity = type === 'sub_agent_activity';
+  const rawStatus = (
+    stringField(item, 'status') ??
+    (subAgentActivity ? stringField(item, 'kind') : undefined)
+  )?.toLowerCase();
+  const background =
+    booleanField(item, 'background', 'is_background') ??
+    (subAgentActivity ? true : undefined);
+  const terminal: {
+    status:
+      'running' | 'waiting' | 'completed' | 'failed' | 'blocked' | 'cancelled';
+    errorClass?: 'provider_error' | 'permission_denied' | 'cancelled';
+  } = completed
+    ? terminalActivityStatus(rawStatus)
+    : {
+        status:
+          background === true &&
+          ['pending', 'waiting'].includes(rawStatus ?? '')
+            ? 'waiting'
+            : 'running',
+      };
+  const agentId =
+    firstStringArrayField(item, 'receiver_thread_ids', 'receiverThreadIds') ??
+    stringField(item, 'agent_thread_id') ??
+    stringField(item, 'agentThreadId');
+  const agentLabel =
+    firstStringArrayField(item, 'receiver_agent_names', 'receiverAgentNames') ??
+    stringField(item, 'agent_name') ??
+    stringField(item, 'agentName') ??
+    stringField(item, 'agent_type') ??
+    stringField(item, 'agentType');
+  const activity = sanitizeSessionActivityObservation(
+    {
+      operationId,
+      parentOperationId:
+        stringField(item, 'parent_id') ??
+        stringField(item, 'parent_item_id') ??
+        stringField(item, 'parentOperationId'),
+      station: shape.station,
+      status: terminal.status,
+      at: numericField(item, 'started_at_ms', 'completed_at_ms') ?? now(),
+      label: shape.label,
+      action: shape.action,
+      ...(shape.action === 'shell_command' ? { command: item.command } : {}),
+      source: 'codex',
+      ...(agentId ? { agentId, agentType: 'subagent' as const } : {}),
+      ...(agentLabel ? { agentLabel } : {}),
+      ...(background === undefined ? {} : { background }),
+      ...(stringField(item, 'model')
+        ? { model: stringField(item, 'model') }
+        : {}),
+      ...(terminal.errorClass ? { errorClass: terminal.errorClass } : {}),
+      ...(type === 'context_compaction'
+        ? { mark: 'context_compaction' as const }
+        : {}),
+    },
+    now,
+  );
+  return activity ?? undefined;
+}
+
+function terminalActivityStatus(rawStatus: string | undefined): {
+  status: 'completed' | 'failed' | 'blocked' | 'cancelled';
+  errorClass?: 'provider_error' | 'permission_denied' | 'cancelled';
+} {
+  if (['declined', 'denied', 'rejected', 'blocked'].includes(rawStatus ?? '')) {
+    return { status: 'blocked', errorClass: 'permission_denied' };
+  }
+  if (
+    ['cancelled', 'canceled', 'interrupted', 'aborted', 'stopped'].includes(
+      rawStatus ?? '',
+    )
+  ) {
+    return { status: 'cancelled', errorClass: 'cancelled' };
+  }
+  if (['failed', 'error', 'errored'].includes(rawStatus ?? '')) {
+    return { status: 'failed', errorClass: 'provider_error' };
+  }
+  return { status: 'completed' };
+}
+
+function booleanField(
+  record: Record<string, unknown>,
+  ...keys: string[]
+): boolean | undefined {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === 'boolean') return value;
+  }
+  return undefined;
+}
+
+function numericField(
+  record: Record<string, unknown>,
+  ...keys: string[]
+): number | undefined {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+  }
+  return undefined;
+}
+
+function firstStringArrayField(
+  record: Record<string, unknown>,
+  ...keys: string[]
+): string | undefined {
+  for (const key of keys) {
+    const value = record[key];
+    if (Array.isArray(value)) {
+      const first = value.find(
+        (candidate): candidate is string => typeof candidate === 'string',
+      );
+      if (first) return first;
+    }
   }
   return undefined;
 }
 
 /** App-server request shapes, accepted here so interaction rendering stays protocol-ready. */
-function normalizeServerRequest(
+function normalizeServerMessage(
   method: string,
   obj: Record<string, unknown>,
+  now: () => number,
 ): CodexNormalizeResult[] {
   const params = asRecord(obj.params);
   const requestId =
@@ -785,6 +1482,116 @@ function normalizeServerRequest(
         },
       },
     ];
+  }
+  if (method === 'item/started' || method === 'item/completed') {
+    const item = asRecord(params?.item);
+    if (!item) return [];
+    const timestamp = numericField(
+      params ?? {},
+      method === 'item/completed' ? 'completedAtMs' : 'startedAtMs',
+    );
+    const results = normalizeCurrentItem(
+      {
+        item: {
+          ...item,
+          ...(timestamp === undefined
+            ? {}
+            : method === 'item/completed'
+              ? { completed_at_ms: timestamp }
+              : { started_at_ms: timestamp }),
+        },
+      },
+      method === 'item/completed',
+      now,
+      false,
+    );
+    if (
+      method === 'item/completed' &&
+      canonicalItemType(stringField(item, 'type')) === 'agent_message' &&
+      stringField(item, 'phase') !== 'commentary'
+    ) {
+      const itemId = stringField(item, 'id');
+      const answerReady = itemId
+        ? sanitizeSessionActivityObservation(
+            {
+              operationId: `answer-ready:${itemId}`,
+              station: 'model',
+              status: 'completed',
+              at: timestamp ?? now(),
+              label: 'Answer ready',
+              source: 'codex',
+              mark: 'answer_ready',
+              action: 'answer_ready',
+            },
+            now,
+          )
+        : undefined;
+      if (answerReady) results.push({ type: 'event', event: answerReady });
+    }
+    return results;
+  }
+  if (method === 'item/agentMessage/delta') {
+    const delta = stringField(params, 'delta');
+    return delta ? [{ type: 'event', event: { kind: 'text', delta } }] : [];
+  }
+  if (method === 'hook/started' || method === 'hook/completed') {
+    const run = asRecord(params?.run);
+    const hookId = stringField(run, 'id') ?? stringField(params, 'hookRunId');
+    if (!hookId) return [];
+    const terminal =
+      method === 'hook/completed'
+        ? terminalActivityStatus(stringField(run, 'status'))
+        : { status: 'running' as const };
+    const event = sanitizeSessionActivityObservation(
+      {
+        operationId: hookId,
+        station: 'hooks',
+        status: terminal.status,
+        label: 'Hook invocation',
+        source: 'codex',
+        action: 'hook_invocation',
+        ...('errorClass' in terminal
+          ? { errorClass: terminal.errorClass }
+          : {}),
+      },
+      now,
+    );
+    return event ? [{ type: 'event', event }] : [];
+  }
+  if (method === 'model/rerouted') {
+    const turnId = stringField(params, 'turnId');
+    if (!turnId) return [];
+    const event = sanitizeSessionActivityObservation(
+      {
+        operationId: `model-switch:${turnId}`,
+        station: 'model',
+        status: 'completed',
+        label: 'Model switch',
+        source: 'codex',
+        model: stringField(params, 'toModel'),
+        mark: 'model_switch',
+        action: 'model_switch',
+      },
+      now,
+    );
+    return event ? [{ type: 'event', event }] : [];
+  }
+  if (method === 'thread/compacted') {
+    const threadId = stringField(params, 'threadId');
+    if (!threadId) return [];
+    const event = sanitizeSessionActivityObservation(
+      {
+        operationId: `compact:${threadId}`,
+        station: 'memory',
+        status: 'completed',
+        label: 'Context compaction',
+        source: 'codex',
+        mark: 'context_compaction',
+        action: 'context_compaction',
+      },
+      now,
+    );
+    return event ? [{ type: 'event', event }] : [];
   }
   return [];
 }

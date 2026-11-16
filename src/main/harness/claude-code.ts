@@ -37,8 +37,16 @@ import { logger } from '../logging';
 import { childProcessEnv } from '../process/childEnv';
 import { preparePtyCommand } from '../process/pty-command';
 import { resolveHarnessExecutable } from './executable';
-import { createJsonLineSplitter, extractSessionId, normalize } from './parser';
+import {
+  createClaudeStreamNormalizer,
+  createJsonLineSplitter,
+  extractSessionId,
+} from './parser';
 import type { RawPtyHandle, RawPtySpawner } from './raw-terminal';
+import {
+  ClaudeActivityObserver,
+  type ClaudeActivityHookTrace,
+} from './claudeActivityObserver';
 
 /**
  * Minimum `claude` version we are confident speaks the stream-JSON shape the parser
@@ -69,6 +77,10 @@ export class ClaudeCodeHarness implements Harness {
       supportsReadOnlyMode: true,
       supportsReadOnlyMcp: true,
       supportsScopedWriteMode: true,
+      activityFidelity: {
+        level: 'full',
+        protocol: 'claude-stream-json+hooks-v2',
+      },
     };
   }
 
@@ -147,20 +159,44 @@ export class ClaudeCodeHarness implements Harness {
         ? opts
         : { ...opts, sessionId: resumeSessionId };
     const sessionId = resumeSessionId ?? randomUUID();
-    if (this.rawPtySpawner !== undefined) {
-      return this.startPtyTurn(launchOpts, sink, sessionId);
+    let activityObserver: ClaudeActivityObserver | undefined;
+    try {
+      activityObserver = await ClaudeActivityObserver.create(sink);
+    } catch {
+      // Structured observation is optional and fail-open by design.
+      logger.warn('[harness:claude_code] activity observer unavailable');
     }
-    return this.startChildProcessTurn(launchOpts, sink, sessionId);
+    try {
+      if (this.rawPtySpawner !== undefined) {
+        return await this.startPtyTurn(
+          launchOpts,
+          sink,
+          sessionId,
+          activityObserver,
+        );
+      }
+      return await this.startChildProcessTurn(
+        launchOpts,
+        sink,
+        sessionId,
+        activityObserver,
+      );
+    } catch (error) {
+      activityObserver?.revoke();
+      throw error;
+    }
   }
 
   private startChildProcessTurn(
     opts: StartTurnOpts,
     sink: StreamSink<AgentEvent>,
     launchSessionId: string,
+    activityObserver?: ClaudeActivityObserver,
   ): Promise<TurnHandle> {
     const args = buildArgs(
       opts,
       opts.sessionId === undefined ? launchSessionId : undefined,
+      activityObserver?.hook,
     );
     const cleanupMcp = mcpConfigCleanup(args);
     const command = resolveHarnessExecutable('claude');
@@ -186,6 +222,7 @@ export class ClaudeCodeHarness implements Harness {
     const splitter = createJsonLineSplitter((msg) =>
       logger.warn(`[harness:claude_code] ${msg}`),
     );
+    const streamNormalizer = createClaudeStreamNormalizer();
 
     const forkSourceSessionId =
       opts.forkSession === true ? opts.sessionId : undefined;
@@ -193,6 +230,7 @@ export class ClaudeCodeHarness implements Harness {
     let pendingTerminal: AgentEvent | undefined;
     let terminalEmitted = false;
     let textEmitted = false;
+    let answerReadyEmitted = false;
     let settled = false;
     let ended = false;
 
@@ -225,6 +263,7 @@ export class ClaudeCodeHarness implements Harness {
         if (ended) return;
         ended = true;
         cleanupMcp();
+        activityObserver?.drainAndRevoke();
         sink.end();
       }
 
@@ -246,7 +285,7 @@ export class ClaudeCodeHarness implements Harness {
             textEmitted = true;
             sink.push({ kind: 'text', delta: resultText });
           }
-          for (const result of normalize(obj)) {
+          for (const result of streamNormalizer.normalize(obj)) {
             if (!result) continue;
             if (result.type === 'session') {
               captureSessionId(result.sessionId);
@@ -255,6 +294,21 @@ export class ClaudeCodeHarness implements Harness {
                 result.event.kind === 'turn_end' ||
                 result.event.kind === 'error'
               ) {
+                if (result.event.kind === 'turn_end' && !answerReadyEmitted) {
+                  answerReadyEmitted = true;
+                  sink.push({
+                    kind: 'session_activity',
+                    operationId: `claude:answer:${sessionId || launchSessionId}`,
+                    station: 'model',
+                    status: 'completed',
+                    at: Date.now(),
+                    label: 'Answer ready',
+                    source: 'claude',
+                    agentType: 'coordinator',
+                    mark: 'answer_ready',
+                    action: 'answer_ready',
+                  });
+                }
                 // Claude can emit a successful `result` while background agents are
                 // still running, then continue streaming their output and a later
                 // result. The process exit is the actual transport boundary; retain
@@ -322,10 +376,12 @@ export class ClaudeCodeHarness implements Harness {
     opts: StartTurnOpts,
     sink: StreamSink<AgentEvent>,
     launchSessionId: string,
+    activityObserver?: ClaudeActivityObserver,
   ): Promise<TurnHandle> {
     const args = buildArgs(
       opts,
       opts.sessionId === undefined ? launchSessionId : undefined,
+      activityObserver?.hook,
     );
     const cleanupMcp = mcpConfigCleanup(args);
     const command = resolveHarnessExecutable('claude');
@@ -356,6 +412,7 @@ export class ClaudeCodeHarness implements Harness {
     } catch (err) {
       rmSync(captureDir, { recursive: true, force: true });
       cleanupMcp();
+      activityObserver?.revoke();
       throw new Error(
         formatSpawnFailure(command, args, opts.workspaceDir, err),
       );
@@ -364,6 +421,7 @@ export class ClaudeCodeHarness implements Harness {
     const splitter = createJsonLineSplitter((msg) =>
       logger.warn(`[harness:claude_code] ${msg}`),
     );
+    const streamNormalizer = createClaudeStreamNormalizer();
 
     const forkSourceSessionId =
       opts.forkSession === true ? opts.sessionId : undefined;
@@ -371,6 +429,7 @@ export class ClaudeCodeHarness implements Harness {
     let pendingTerminal: AgentEvent | undefined;
     let terminalEmitted = false;
     let textEmitted = false;
+    let answerReadyEmitted = false;
     let settled = false;
     let ended = false;
     let poller: ReturnType<typeof setInterval> | undefined;
@@ -418,6 +477,7 @@ export class ClaudeCodeHarness implements Harness {
         sink.end();
         rmSync(captureDir, { recursive: true, force: true });
         cleanupMcp();
+        activityObserver?.drainAndRevoke();
       }
 
       function emitTerminal(fallback: AgentEvent): void {
@@ -437,7 +497,7 @@ export class ClaudeCodeHarness implements Harness {
             textEmitted = true;
             sink.push({ kind: 'text', delta: resultText });
           }
-          for (const result of normalize(obj)) {
+          for (const result of streamNormalizer.normalize(obj)) {
             if (!result) continue;
             if (result.type === 'session') {
               captureSessionId(result.sessionId);
@@ -446,6 +506,21 @@ export class ClaudeCodeHarness implements Harness {
                 result.event.kind === 'turn_end' ||
                 result.event.kind === 'error'
               ) {
+                if (result.event.kind === 'turn_end' && !answerReadyEmitted) {
+                  answerReadyEmitted = true;
+                  sink.push({
+                    kind: 'session_activity',
+                    operationId: `claude:answer:${sessionId || launchSessionId}`,
+                    station: 'model',
+                    status: 'completed',
+                    at: Date.now(),
+                    label: 'Answer ready',
+                    source: 'claude',
+                    agentType: 'coordinator',
+                    mark: 'answer_ready',
+                    action: 'answer_ready',
+                  });
+                }
                 pendingTerminal = result.event;
                 continue;
               }
@@ -715,6 +790,7 @@ function fileSize(path: string): number {
 export function buildArgs(
   opts: StartTurnOpts,
   freshSessionId?: string,
+  activityHook?: ClaudeActivityHookTrace,
 ): string[] {
   const prompt = opts.prompt + serializeAttachments(opts.attachments);
   const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose'];
@@ -788,6 +864,39 @@ export function buildArgs(
         { matcher: 'Bash', hooks: [handler] },
       ],
     };
+  }
+  if (activityHook) {
+    const handler = {
+      type: 'command',
+      command: activityHook.command,
+      args: activityHook.args,
+      timeout: 2,
+      async: true,
+      onFailure: 'continue',
+    };
+    const hooks = (runtimeSettings.hooks ?? {}) as Record<string, unknown[]>;
+    for (const eventName of [
+      'SessionStart',
+      'UserPromptSubmit',
+      'PreToolUse',
+      'PermissionRequest',
+      'PostToolUse',
+      'PostToolUseFailure',
+      'PermissionDenied',
+      'SubagentStart',
+      'SubagentStop',
+      'Stop',
+      'StopFailure',
+      'PreCompact',
+      'PostCompact',
+      'PreModelSwitch',
+      'PostModelSwitch',
+      'SessionEnd',
+    ]) {
+      const existing = hooks[eventName] ?? [];
+      hooks[eventName] = [...existing, { hooks: [handler] }];
+    }
+    runtimeSettings.hooks = hooks;
   }
   if (Object.keys(runtimeSettings).length > 0) {
     // One temporary per-turn overlay. Never mutate project/global Claude settings.

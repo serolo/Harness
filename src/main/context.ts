@@ -41,6 +41,7 @@ import type { TurnPreparationService } from './harness/turnPreparation';
 import type { TelemetryService } from './telemetry';
 import type { JiraCliService } from './integrations/jira';
 import type { WorkerDelegationBroker } from './delegation/broker';
+import type { ObservabilityService } from './observability';
 
 /**
  * Service singletons + the typed DB handle, shared across the main process.
@@ -108,4 +109,6 @@ export interface AppContext {
   jira: JiraCliService;
   /** Run-scoped Gemini/Kimi worker authority and lifecycle owner. APPEND-ONLY. */
   workerDelegation: WorkerDelegationBroker;
+  /** Content-free on-device OpenTelemetry spans and local analytics. APPEND-ONLY. */
+  observability: ObservabilityService;
 }

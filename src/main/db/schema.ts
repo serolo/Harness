@@ -309,6 +309,33 @@ export interface WorkerInvocationsTable {
   created_at: number;
 }
 
+/** Sanitized completed OTEL spans used only for bounded on-device analytics. */
+export interface ObservabilitySpansTable {
+  trace_id: string;
+  span_id: string;
+  parent_span_id: string | null;
+  name:
+    | 'harness.agent.turn'
+    | 'harness.worker.invoke'
+    | 'harness.checkpoint.snapshot'
+    | 'harness.diff.reconcile'
+    | 'harness.checks.refresh'
+    | 'harness.knowledge.reconcile';
+  scope_name: string;
+  scope_version: string | null;
+  start_time: number;
+  end_time: number;
+  duration_ms: number;
+  status_code: number;
+  error_type: string | null;
+  attributes_json: string;
+  resource_json: string;
+  events_json: string;
+  local_entity_type: 'turn' | 'worker' | 'post_turn' | null;
+  local_entity_id: string | null;
+  created_at: number;
+}
+
 /**
  * The Kysely database interface. One key per table. Later phases APPEND their
  * tables here (turns, events, checkpoints, …) alongside their new migration —
@@ -330,4 +357,5 @@ export interface Database {
   agent_dispatches: AgentDispatchesTable;
   chat_contexts: ChatContextsTable;
   worker_invocations: WorkerInvocationsTable;
+  observability_spans: ObservabilitySpansTable;
 }

@@ -5,6 +5,7 @@ import type { WorkerDelegationEvidence } from '@shared/delegation';
 import type { DelegationSettings } from '@shared/settings';
 import { callBroker } from '../meta-harness/proxy-client';
 import { WorkerDelegationBroker } from './broker';
+import type { TurnInstrumentation } from '../observability/turnInstrumentation';
 
 function settings(bulkReader = true, codeWriter = true): DelegationSettings {
   return {
@@ -54,9 +55,18 @@ describe('WorkerDelegationBroker', () => {
       ...serviceOverrides,
     };
     const repo = { record: vi.fn(async (_input: unknown) => 'invocation-id') };
-    const broker = new WorkerDelegationBroker(service as never, repo as never);
+    const workerHandle = { span: {}, ended: false };
+    const instrumentation = {
+      startWorker: vi.fn(() => workerHandle),
+      endWorker: vi.fn(),
+    };
+    const broker = new WorkerDelegationBroker(
+      service as never,
+      repo as never,
+      instrumentation as unknown as TurnInstrumentation,
+    );
     brokers.push(broker);
-    return { broker, service, repo };
+    return { broker, service, repo, instrumentation, workerHandle };
   }
 
   it('creates no run-scoped capability when both roles are disabled', async () => {
@@ -127,7 +137,7 @@ describe('WorkerDelegationBroker', () => {
   });
 
   it('returns metadata, persists evidence, and emits the transcript event after activation', async () => {
-    const { broker, repo } = brokerWith();
+    const { broker, repo, instrumentation, workerHandle } = brokerWith();
     const emit = vi.fn();
     const prepared = await broker.prepare({
       projectId: 'project-1',
@@ -164,6 +174,17 @@ describe('WorkerDelegationBroker', () => {
       kind: 'worker_delegation',
       evidence: evidence('bulk_read'),
     });
+    expect(instrumentation.startWorker).toHaveBeenCalledWith(
+      'turn-1',
+      'bulk_read',
+      'gemini',
+      undefined,
+    );
+    expect(instrumentation.endWorker).toHaveBeenCalledOnce();
+    expect(instrumentation.endWorker).toHaveBeenCalledWith(
+      workerHandle,
+      evidence('bulk_read'),
+    );
   });
 
   it('keeps a completed code write truthful when metrics persistence fails', async () => {

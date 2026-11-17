@@ -33,6 +33,7 @@ import type {
 } from '@shared/harness';
 import type { DelegationSettings } from '@shared/settings';
 import type { WorkerInvocationsRepo } from '../db/repos/workerInvocations';
+import type { TurnInstrumentation } from '../observability/turnInstrumentation';
 import { sanitizeErrorMessage } from '../security/sanitize-error';
 import type {
   BulkReadRequest,
@@ -169,6 +170,7 @@ export class WorkerDelegationBroker {
   constructor(
     private readonly service: WorkerService,
     private readonly invocations: WorkerInvocationsRepo,
+    private readonly instrumentation?: TurnInstrumentation,
   ) {}
 
   providerStatuses(): Promise<WorkerProviderStatus[]> {
@@ -487,6 +489,12 @@ export class WorkerDelegationBroker {
   ): Promise<unknown> {
     const startedAt = Date.now();
     const provider = providerFor(session, operation);
+    const workerSpan = this.instrumentation?.startWorker(
+      session.turnId,
+      operation,
+      provider.provider,
+      provider.model,
+    );
     try {
       if (session.degraded) {
         throw new AppError(
@@ -509,6 +517,7 @@ export class WorkerDelegationBroker {
         result.evidence,
         result.fileCount,
       );
+      this.instrumentation?.endWorker(workerSpan, publishedEvidence);
       return operation === 'bulk_read'
         ? { answer: result.answer, evidence: publishedEvidence }
         : { evidence: publishedEvidence };
@@ -526,7 +535,8 @@ export class WorkerDelegationBroker {
           latencyMs: Date.now() - startedAt,
           createdAt: startedAt,
         };
-        await this.publish(session, cancelled, 0);
+        const published = await this.publish(session, cancelled, 0);
+        this.instrumentation?.endWorker(workerSpan, published);
         throw new AppError('harness', 'worker invocation cancelled');
       }
       session.degraded = true;
@@ -549,7 +559,12 @@ export class WorkerDelegationBroker {
         fallbackReason: reason,
         createdAt: startedAt,
       };
-      await this.publish(session, evidence, evidence.paths?.length ?? 0);
+      const published = await this.publish(
+        session,
+        evidence,
+        evidence.paths?.length ?? 0,
+      );
+      this.instrumentation?.endWorker(workerSpan, published);
       throw new AppError(
         'harness',
         `${reason}. Direct coordinator fallback is enabled for this turn.`,

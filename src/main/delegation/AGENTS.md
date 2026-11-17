@@ -22,3 +22,7 @@
 - Claude enforcement is a temporary per-turn `PreToolUse` overlay. Hook errors and broker failures
   deliberately restore the direct coordinator path and must emit visible fallback evidence. Codex
   routing remains instruction-driven until its adapter has an equivalent synchronous hook.
+- Worker OTEL spans inherit their parent explicitly from the active durable turn ID across the local
+  socket callback. Only the content-free evidence fields and normalized fallback category may reach
+  the span; worker input/output, paths, source, generated code, stderr, and free-form fallback text
+  remain excluded. Span failures must never change invocation or fallback behavior.

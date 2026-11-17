@@ -25,15 +25,19 @@ export function commandOrigin(command: SlashCommand): string {
             ? 'Harness built-in'
             : undefined;
   const scope =
-    command.provenance === 'workspace'
-      ? 'workspace'
-      : command.provenance === 'repository'
-        ? 'repository'
-        : command.provenance === 'user'
-          ? 'user'
-          : command.provenance === 'admin'
-            ? 'admin'
-            : undefined;
+    command.source === 'native_skill' &&
+    command.provider === 'claude_code' &&
+    command.provenance === 'app'
+      ? 'bundled'
+      : command.provenance === 'workspace'
+        ? 'workspace'
+        : command.provenance === 'repository'
+          ? 'repository'
+          : command.provenance === 'user'
+            ? 'user'
+            : command.provenance === 'admin'
+              ? 'admin'
+              : undefined;
   return [provider, source, scope].filter(Boolean).join(' · ');
 }
 

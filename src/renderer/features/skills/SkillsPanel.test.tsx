@@ -25,6 +25,15 @@ function installApi(): ApiStub {
           invocation: 'slash',
         },
         {
+          name: 'code-review',
+          template: '/code-review $ARGS',
+          description: 'Review changes for correctness bugs',
+          source: 'native_skill',
+          provider: 'claude_code',
+          provenance: 'app',
+          invocation: 'slash',
+        },
+        {
           name: 'not-a-skill',
           template: 'Prompt',
           source: 'configured_prompt',
@@ -97,6 +106,9 @@ describe('SkillsPanel', () => {
     expect(screen.getByTestId('skill-deploy-user-0')).toHaveTextContent(
       'Personal',
     );
+    expect(screen.getByTestId('skill-code-review-bundled-0')).toHaveTextContent(
+      'Bundled',
+    );
     expect(screen.queryByText('/not-a-skill')).not.toBeInTheDocument();
     expect(api.invoke).toHaveBeenCalledWith('slash:list', {
       workspaceId: 'workspace-1',
@@ -147,7 +159,7 @@ describe('SkillsPanel', () => {
     await screen.findByTestId('skill-review-workspace-0');
 
     expect(screen.getByTestId('skills-result-count')).toHaveTextContent(
-      '3 of 3 skills',
+      '4 of 4 skills',
     );
 
     fireEvent.change(screen.getByLabelText('Search skills'), {
@@ -156,7 +168,7 @@ describe('SkillsPanel', () => {
     expect(screen.getByTestId('skill-deploy-user-0')).toBeInTheDocument();
     expect(screen.queryByText('/review')).not.toBeInTheDocument();
     expect(screen.getByTestId('skills-result-count')).toHaveTextContent(
-      '1 of 3 skills',
+      '1 of 4 skills',
     );
 
     fireEvent.change(screen.getByLabelText('Search skills'), {
@@ -192,7 +204,7 @@ describe('SkillsPanel', () => {
 
     fireEvent.click(screen.getByTestId('skills-clear-filters'));
     expect(screen.getByTestId('skills-result-count')).toHaveTextContent(
-      '3 of 3 skills',
+      '4 of 4 skills',
     );
     expect(screen.getByTestId('skill-deploy-user-0')).toBeInTheDocument();
   });

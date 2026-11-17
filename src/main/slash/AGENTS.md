@@ -10,6 +10,10 @@
   project/local plugin scope through the main checkout's bounded `.git`/`commondir` metadata.
   Codex skills come from `.agents/skills` along the working-directory-to-repository-root chain,
   `$HOME/.agents/skills`, and `/etc/codex/skills`, and use `$name` for explicit invocation.
+- Claude provider-bundled skills have no `SKILL.md` on disk. Maintain a small explicit catalogue for
+  canonical bundled skills that work through non-interactive turns, mark them as provider-native,
+  and pass their slash invocation through unchanged. Do not list conditional interactive commands
+  that Harness cannot execute faithfully.
 - Never expose absolute native-skill paths to the renderer. `SlashCommand` carries only bounded
   provider/source/scope provenance labels.
 - Preserve same-name entries from different sources and scopes. The composer must show provenance

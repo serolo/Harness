@@ -18,7 +18,7 @@ interface AvailableSkill {
   key: string;
   name: string;
   description: string;
-  provenance: NonNullable<SlashCommand['provenance']> | 'unknown';
+  provenance: NonNullable<SlashCommand['provenance']> | 'bundled' | 'unknown';
   providers: SkillProvider[];
 }
 
@@ -35,6 +35,7 @@ const PROVENANCE_LABEL: Record<AvailableSkill['provenance'], string> = {
   user: 'Personal',
   admin: 'Managed',
   app: 'Harness',
+  bundled: 'Bundled',
   unknown: 'Available',
 };
 
@@ -44,7 +45,8 @@ const PROVENANCE_ORDER: Record<AvailableSkill['provenance'], number> = {
   user: 2,
   admin: 3,
   app: 4,
-  unknown: 5,
+  bundled: 5,
+  unknown: 6,
 };
 
 const SKILL_SLUG = /^[a-z0-9](?:[a-z0-9-]{0,62})$/;
@@ -62,6 +64,7 @@ const SCOPE_FILTER_OPTIONS = [
   { value: 'user', label: 'Personal' },
   { value: 'admin', label: 'Managed' },
   { value: 'app', label: 'Harness' },
+  { value: 'bundled', label: 'Bundled' },
   { value: 'unknown', label: 'Other' },
 ];
 
@@ -78,7 +81,12 @@ export function mergeNativeSkills(
     ) {
       continue;
     }
-    const provenance = command.provenance ?? 'unknown';
+    const provenance =
+      command.source === 'native_skill' &&
+      command.provider === 'claude_code' &&
+      command.provenance === 'app'
+        ? 'bundled'
+        : (command.provenance ?? 'unknown');
     const groupKey = `${command.name}:${provenance}`;
     const group = grouped.get(groupKey) ?? [];
     const current = group.find((skill) => !skill.providers.includes(provider));

@@ -47,6 +47,7 @@ export async function discoverNativeSlashCommands(
   opts: DiscoverOpts = {},
 ): Promise<SlashCommand[]> {
   const home = opts.homeDir ?? homedir();
+  const bundled = bundledNativeSkills(opts.harness);
   const roots = await nativeRoots(
     home,
     opts.workspaceDir ?? undefined,
@@ -81,11 +82,53 @@ export async function discoverNativeSlashCommands(
           commands.push(cmd);
         }
       }
-      if (commands.length >= MAX_FILES) return commands;
+      if (commands.length >= MAX_FILES - bundled.length) {
+        return appendUnshadowedBundledSkills(commands, bundled);
+      }
     }
   }
 
-  return commands;
+  return appendUnshadowedBundledSkills(commands, bundled);
+}
+
+function appendUnshadowedBundledSkills(
+  commands: SlashCommand[],
+  bundled: SlashCommand[],
+): SlashCommand[] {
+  const overrides = new Set(
+    commands
+      .filter((command) => command.source === 'native_skill')
+      .map((command) => `${command.provider ?? ''}\u0000${command.name}`),
+  );
+  return [
+    ...commands,
+    ...bundled.filter(
+      (command) =>
+        !overrides.has(`${command.provider ?? ''}\u0000${command.name}`),
+    ),
+  ];
+}
+
+/**
+ * Provider-bundled skills have no SKILL.md to discover. Keep this small catalogue
+ * to canonical, broadly available entries that Harness can safely pass through to
+ * a non-interactive provider turn; conditional interactive commands stay native-only.
+ */
+function bundledNativeSkills(harness: HarnessId | undefined): SlashCommand[] {
+  if (harness !== undefined && harness !== 'claude_code') return [];
+  return [
+    {
+      name: 'code-review',
+      template: '/code-review $ARGS',
+      description:
+        'Review the current diff, pull request, branch, path, or revision range for correctness bugs',
+      source: 'native_skill',
+      provider: 'claude_code',
+      provenance: 'app',
+      invocation: 'slash',
+      argumentHint: '[effort] [flags] [PR, branch, path, or revision range]',
+    },
+  ];
 }
 
 async function nativeRoots(

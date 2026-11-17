@@ -980,11 +980,15 @@ export function Composer({
   }, [selectedWorkspaceId, selectedModel]);
 
   useEffect(() => {
+    if (contextId === undefined) {
+      setSlashCommands([]);
+      return;
+    }
     void refreshSlashCommands();
     return () => {
       slashRequestRef.current += 1;
     };
-  }, [refreshSlashCommands]);
+  }, [contextId, refreshSlashCommands]);
 
   const slashInputOpen = slashQuery(text) !== null;
   useEffect(() => {

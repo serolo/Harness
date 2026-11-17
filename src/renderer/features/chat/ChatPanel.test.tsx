@@ -6042,4 +6042,55 @@ describe('ChatPanel streaming', () => {
       await screen.findByTestId('slash-command-new-skill'),
     ).toHaveTextContent('Added while the composer remained mounted');
   });
+
+  it('refreshes the native command catalogue when a new chat opens', async () => {
+    let commands: SlashCommand[] = [
+      {
+        name: 'review',
+        template: 'Review.',
+        source: 'builtin',
+        provenance: 'app',
+      },
+    ];
+    const api = installApi({ slashCommands: () => commands });
+
+    render(<ChatPanel workspaceId="ws1" />);
+    await screen.findByTestId('chat-tab');
+    await waitFor(() =>
+      expect(
+        api.invoke.mock.calls.filter(
+          ([channel, request]) =>
+            channel === 'slash:list' &&
+            (request as { harness?: string } | undefined)?.harness ===
+              'claude_code',
+        ),
+      ).toHaveLength(1),
+    );
+
+    commands = [
+      ...commands,
+      {
+        name: 'new-skill',
+        template: '$new-skill $ARGS',
+        description: 'Added before a new chat opened',
+        source: 'native_skill',
+        provider: 'codex',
+        provenance: 'workspace',
+        invocation: 'dollar',
+      },
+    ];
+    fireEvent.click(screen.getByTestId('chat-new'));
+
+    await screen.findByTestId('chat-context-tab');
+    await waitFor(() =>
+      expect(
+        api.invoke.mock.calls.filter(
+          ([channel, request]) =>
+            channel === 'slash:list' &&
+            (request as { harness?: string } | undefined)?.harness ===
+              'claude_code',
+        ),
+      ).toHaveLength(2),
+    );
+  });
 });

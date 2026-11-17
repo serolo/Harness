@@ -25,6 +25,65 @@ afterEach(async () => {
 });
 
 describe('discoverNativeSlashCommands', () => {
+  it('includes Claude bundled skills that have no SKILL.md on disk', async () => {
+    const home = await tempHome();
+
+    const commands = await discoverNativeSlashCommands({
+      harness: 'claude_code',
+      homeDir: home,
+      adminDir: null,
+    });
+
+    expect(commands).toContainEqual({
+      name: 'code-review',
+      template: '/code-review $ARGS',
+      description:
+        'Review the current diff, pull request, branch, path, or revision range for correctness bugs',
+      source: 'native_skill',
+      provider: 'claude_code',
+      provenance: 'app',
+      invocation: 'slash',
+      argumentHint: '[effort] [flags] [PR, branch, path, or revision range]',
+    });
+    expect(
+      await discoverNativeSlashCommands({
+        harness: 'codex',
+        homeDir: home,
+        adminDir: null,
+      }),
+    ).not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: 'code-review' }),
+      ]),
+    );
+  });
+
+  it('lets a project skill shadow the matching Claude bundled skill', async () => {
+    const home = await tempHome();
+    const workspace = join(home, 'workspace');
+    await markdown(
+      join(workspace, '.claude', 'skills', 'code-review', 'SKILL.md'),
+      '---\nname: code-review\ndescription: Project review rules\n---\nReview this project.',
+    );
+
+    const commands = await discoverNativeSlashCommands({
+      harness: 'claude_code',
+      homeDir: home,
+      workspaceDir: workspace,
+      adminDir: null,
+    });
+
+    expect(
+      commands.filter((command) => command.name === 'code-review'),
+    ).toEqual([
+      expect.objectContaining({
+        source: 'native_skill',
+        provenance: 'workspace',
+        description: 'Project review rules',
+      }),
+    ]);
+  });
+
   it('discovers Claude commands and skills with their descriptions', async () => {
     const home = await tempHome();
     await markdown(

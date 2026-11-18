@@ -1,10 +1,16 @@
 import { AppError } from '@shared/errors';
-import type { JiraIssueSummary, WorkspaceJiraIssue } from '@shared/jira';
+import type {
+  JiraIssueDetails,
+  JiraIssueSummary,
+  WorkspaceJiraIssue,
+} from '@shared/jira';
 import type { Workspace } from '@shared/models';
+import type { JiraCustomFieldRule } from '@shared/settings';
 import type { WorkspacesRepo } from '../../db/repos/workspaces';
 import {
   commentOnJiraIssue,
   getJiraIssue,
+  getJiraIssueDetails,
   jiraCliLogout,
   jiraCliStatus,
   listJiraIssues,
@@ -69,6 +75,18 @@ export class JiraCliService {
     });
     if (!updated) throw new AppError('not_found', 'workspace not found');
     return updated;
+  }
+
+  /** Load rich Jira data without adding issue content to workspace persistence. */
+  async details(
+    workspaceId: string,
+    customFields: readonly JiraCustomFieldRule[],
+  ): Promise<JiraIssueDetails> {
+    const workspace = await this.workspace(workspaceId);
+    const associated = this.association(workspace);
+    // The CLI boundary re-checks this persisted site immediately before issuing
+    // both read commands, closing the site-switch window between service checks.
+    return getJiraIssueDetails(associated.key, customFields, associated.site);
   }
 
   async comment(workspaceId: string, body: string): Promise<Workspace> {

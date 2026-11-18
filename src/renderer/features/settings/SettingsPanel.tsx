@@ -42,6 +42,7 @@ import {
   JIRA_STATUS_COLORS,
   isCompletionSound,
   type DelegationSettings,
+  type JiraCustomFieldRule,
   type JiraStatusColor,
   type JiraStatusColorRule,
   type ProjectSettingsSnapshot,
@@ -1054,8 +1055,10 @@ function RepoSettingsContent({
         <JiraProjectKeysEditor
           projectKeys={snapshot.settings.jira.projectKeys}
           statusColors={snapshot.settings.jira.statusColors}
+          customFields={snapshot.settings.jira.customFields}
           onSetProjectKeys={(keys) => onSet('jira.projectKeys', keys)}
           onSetStatusColors={(rules) => onSet('jira.statusColors', rules)}
+          onSetCustomFields={(rules) => onSet('jira.customFields', rules)}
         />
       ) : (
         <div role="tabpanel" aria-label="Project knowledge">
@@ -2758,13 +2761,17 @@ function GithubAuthPanel({
 function JiraProjectKeysEditor({
   projectKeys,
   statusColors,
+  customFields,
   onSetProjectKeys,
   onSetStatusColors,
+  onSetCustomFields,
 }: {
   projectKeys: string[];
   statusColors: JiraStatusColorRule[];
+  customFields: JiraCustomFieldRule[];
   onSetProjectKeys: (keys: string[]) => void;
   onSetStatusColors: (rules: JiraStatusColorRule[]) => void;
+  onSetCustomFields: (rules: JiraCustomFieldRule[]) => void;
 }): React.JSX.Element {
   const [draft, setDraft] = useState(projectKeys.join(', '));
   const [rulesDraft, setRulesDraft] = useState<JiraStatusColorRule[]>(() =>
@@ -2772,11 +2779,19 @@ function JiraProjectKeysEditor({
   );
   const [keysValidation, setKeysValidation] = useState<string | null>(null);
   const [statusValidation, setStatusValidation] = useState<string | null>(null);
+  const [customDraft, setCustomDraft] = useState<JiraCustomFieldRule[]>(() =>
+    customFields.map((rule) => ({ ...rule })),
+  );
+  const [customValidation, setCustomValidation] = useState<string | null>(null);
 
   useEffect(() => setDraft(projectKeys.join(', ')), [projectKeys]);
   useEffect(
     () => setRulesDraft(statusColors.map((rule) => ({ ...rule }))),
     [statusColors],
+  );
+  useEffect(
+    () => setCustomDraft(customFields.map((rule) => ({ ...rule }))),
+    [customFields],
   );
 
   function saveProjectKeys(): void {
@@ -2847,6 +2862,44 @@ function JiraProjectKeysEditor({
     setStatusValidation(null);
     setRulesDraft(cleaned);
     onSetStatusColors(cleaned);
+  }
+
+  function saveCustomFields(): void {
+    const cleaned = customDraft.map((rule) => ({
+      fieldId: rule.fieldId.trim(),
+      label: rule.label.trim().replace(/\s+/g, ' '),
+      section: rule.section,
+    }));
+    if (cleaned.length > 40) {
+      setCustomValidation('Configure at most 40 Jira custom fields.');
+      return;
+    }
+    if (
+      cleaned.some(
+        (rule) =>
+          !/^customfield_[1-9][0-9]{0,9}$/.test(rule.fieldId) ||
+          rule.label === '' ||
+          rule.label.length > 80 ||
+          /[\p{Cc}\p{Cf}]/u.test(rule.label),
+      )
+    ) {
+      setCustomValidation(
+        'Use customfield_N IDs and labels of 1–80 visible characters.',
+      );
+      return;
+    }
+    const ids = cleaned.map((rule) => rule.fieldId);
+    const labels = cleaned.map((rule) => rule.label.toLocaleLowerCase());
+    if (
+      new Set(ids).size !== ids.length ||
+      new Set(labels).size !== labels.length
+    ) {
+      setCustomValidation('Each custom field ID and label must be unique.');
+      return;
+    }
+    setCustomValidation(null);
+    setCustomDraft(cleaned);
+    onSetCustomFields(cleaned);
   }
 
   return (
@@ -3002,6 +3055,129 @@ function JiraProjectKeysEditor({
             data-testid="jira-status-colors-error"
           >
             {statusValidation}
+          </p>
+        ) : null}
+      </div>
+
+      <div className="mt-8 border-t border-border-1 pt-6">
+        <div className="flex max-w-3xl items-start justify-between gap-4">
+          <div>
+            <h3 className="text-sm font-semibold text-fg-1">
+              Issue detail fields
+            </h3>
+            <p className="mt-1 max-w-2xl text-sm text-fg-3">
+              Map this Jira site&apos;s custom field IDs to readable labels and
+              choose where they appear in the workspace issue view.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={customDraft.length >= 40}
+            data-testid="jira-custom-field-add"
+            onClick={() => {
+              if (customDraft.length >= 40) return;
+              setCustomDraft((current) => [
+                ...current,
+                { fieldId: '', label: '', section: 'details' },
+              ]);
+              setCustomValidation(null);
+            }}
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden /> Add field
+          </Button>
+        </div>
+        <div className="mt-4 max-w-3xl space-y-2">
+          {customDraft.map((rule, index) => (
+            <div
+              key={index}
+              className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_9rem_auto] gap-2"
+            >
+              <Input
+                value={rule.fieldId}
+                placeholder="customfield_10482"
+                aria-label={`Jira custom field ID ${index + 1}`}
+                data-testid={`jira-custom-field-id-${index}`}
+                onChange={(event) => {
+                  const fieldId = event.target.value;
+                  setCustomDraft((current) =>
+                    current.map((entry, entryIndex) =>
+                      entryIndex === index ? { ...entry, fieldId } : entry,
+                    ),
+                  );
+                  setCustomValidation(null);
+                }}
+              />
+              <Input
+                value={rule.label}
+                placeholder="Acceptance Criteria"
+                aria-label={`Jira custom field label ${index + 1}`}
+                data-testid={`jira-custom-field-label-${index}`}
+                onChange={(event) => {
+                  const label = event.target.value;
+                  setCustomDraft((current) =>
+                    current.map((entry, entryIndex) =>
+                      entryIndex === index ? { ...entry, label } : entry,
+                    ),
+                  );
+                  setCustomValidation(null);
+                }}
+              />
+              <select
+                value={rule.section}
+                aria-label={`Placement for ${rule.label || `custom field ${index + 1}`}`}
+                data-testid={`jira-custom-field-section-${index}`}
+                className="h-9 rounded-2 border border-border-2 bg-bg-2 px-3 text-sm text-fg-1 outline-none focus:border-accent"
+                onChange={(event) => {
+                  const section = event.target
+                    .value as JiraCustomFieldRule['section'];
+                  setCustomDraft((current) =>
+                    current.map((entry, entryIndex) =>
+                      entryIndex === index ? { ...entry, section } : entry,
+                    ),
+                  );
+                }}
+              >
+                <option value="details">Details</option>
+                <option value="key-details">Key details</option>
+              </select>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="w-9 px-0"
+                aria-label={`Remove ${rule.label || `custom field ${index + 1}`}`}
+                onClick={() => {
+                  setCustomDraft((current) =>
+                    current.filter((_, entryIndex) => entryIndex !== index),
+                  );
+                  setCustomValidation(null);
+                }}
+              >
+                <Trash2 className="h-4 w-4" aria-hidden />
+              </Button>
+            </div>
+          ))}
+        </div>
+        <div className="mt-4 flex items-center gap-3">
+          <Button
+            type="button"
+            variant="primary"
+            onClick={saveCustomFields}
+            data-testid="jira-custom-fields-save"
+          >
+            Save detail fields
+          </Button>
+          <span className="text-xs text-fg-3">
+            {customDraft.length}/40 configured
+          </span>
+        </div>
+        {customValidation ? (
+          <p
+            className="mt-2 text-xs text-danger"
+            data-testid="jira-custom-fields-error"
+          >
+            {customValidation}
           </p>
         ) : null}
       </div>

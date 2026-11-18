@@ -125,6 +125,15 @@ export interface JiraSettings {
   projectKeys: string[];
   /** Repository-specific exact Jira status names and their presentation colors. */
   statusColors: JiraStatusColorRule[];
+  /** Repository-owned labels and placement for site-specific Jira custom fields. */
+  customFields: JiraCustomFieldRule[];
+}
+
+/** A bounded Jira custom-field selector; values are normalized in main before IPC. */
+export interface JiraCustomFieldRule {
+  fieldId: string;
+  label: string;
+  section: 'key-details' | 'details';
 }
 
 /** Allowlisted Jira status colors; values are semantic names, never arbitrary CSS. */

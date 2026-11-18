@@ -35,6 +35,7 @@ import type {
   JiraIssueSummary,
   WorkspaceJiraIssue,
 } from './jira';
+import type { JiraIssueDetails } from './jira';
 import type {
   AgentEvent,
   AgentMode,
@@ -980,6 +981,13 @@ export interface Commands {
   'github:setPrMergeQueue': {
     req: { workspaceId: string; action: 'enqueue' | 'dequeue' };
     res: PrMutationResult;
+  };
+
+  // --- Rich Jira issue view (APPEND-ONLY) ---
+  /** Load bounded, non-persisted details for the workspace's attached Jira item. */
+  'jira:getDetails': {
+    req: { workspaceId: string };
+    res: JiraIssueDetails;
   };
 }
 

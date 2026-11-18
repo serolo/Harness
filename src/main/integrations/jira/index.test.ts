@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   logout: vi.fn(),
   list: vi.fn(),
   get: vi.fn(),
+  details: vi.fn(),
   comment: vi.fn(),
   transition: vi.fn(),
 }));
@@ -14,6 +15,7 @@ vi.mock('./cli', () => ({
   jiraCliLogout: mocks.logout,
   listJiraIssues: mocks.list,
   getJiraIssue: mocks.get,
+  getJiraIssueDetails: mocks.details,
   commentOnJiraIssue: mocks.comment,
   transitionJiraIssue: mocks.transition,
 }));
@@ -87,6 +89,7 @@ describe('JiraCliService workspace association', () => {
     });
     mocks.comment.mockResolvedValue(undefined);
     mocks.transition.mockResolvedValue(undefined);
+    mocks.details.mockResolvedValue({ key: 'TEAM-123' });
   });
 
   it('attaches and detaches atomically without changing creation provenance', async () => {
@@ -132,6 +135,40 @@ describe('JiraCliService workspace association', () => {
       service.comment('workspace-1', 'Must not send'),
     ).rejects.toMatchObject({ code: 'integration' });
     expect(mocks.comment).not.toHaveBeenCalled();
+  });
+
+  it('loads non-persisted details for the persisted issue and active site', async () => {
+    const { service, repo } = setup();
+    const customFields = [
+      {
+        fieldId: 'customfield_10482',
+        label: 'Acceptance Criteria',
+        section: 'key-details' as const,
+      },
+    ];
+
+    await expect(service.details('workspace-1', customFields)).resolves.toEqual(
+      { key: 'TEAM-123' },
+    );
+    expect(mocks.details).toHaveBeenCalledWith(
+      'TEAM-123',
+      customFields,
+      cached.site,
+    );
+    expect(repo.update).not.toHaveBeenCalled();
+  });
+
+  it('blocks detail reads when ACLI is active on another site', async () => {
+    mocks.details.mockRejectedValueOnce({
+      code: 'integration',
+      message: 'Switch Atlassian CLI back to the attached site',
+    });
+    const { service } = setup();
+
+    await expect(service.details('workspace-1', [])).rejects.toMatchObject({
+      code: 'integration',
+    });
+    expect(mocks.details).toHaveBeenCalledWith('TEAM-123', [], cached.site);
   });
 
   it('returns stale cached metadata when background refresh fails', async () => {

@@ -93,6 +93,7 @@ function installApi(
 
 afterEach(() => {
   vi.restoreAllMocks();
+  window.localStorage.clear();
   delete (window as unknown as { api?: unknown }).api;
   useWorkspacesStore.setState({
     selectedWorkspaceId: null,
@@ -117,11 +118,7 @@ describe('AppLayout deep-link navigation', () => {
     );
 
     expect(screen.queryByTestId('center-tabs')).not.toBeInTheDocument();
-    expect(screen.getByTestId('right-git-pane')).toBeInTheDocument();
-    expect(screen.getByTestId('right-tasks-pane')).toBeInTheDocument();
-    expect(screen.getByTestId('right-work-area').lastElementChild).toBe(
-      screen.getByTestId('right-tasks-pane'),
-    );
+    expect(screen.queryByTestId('right-work-area')).not.toBeInTheDocument();
 
     // Fire the broadcast main would send after resolving `harness://workspace/ws-9/diff`.
     act(() => {
@@ -132,6 +129,7 @@ describe('AppLayout deep-link navigation', () => {
 
     await waitFor(() => {
       expect(useWorkspacesStore.getState().selectedWorkspaceId).toBe('ws-9');
+      expect(screen.getByTestId('right-pane')).toHaveClass('flex');
       expect(screen.getByTestId('right-git-pane')).toContainElement(
         screen.getByTestId('diff-panel'),
       );
@@ -197,9 +195,14 @@ describe('AppLayout terminal section', () => {
       </Providers>,
     );
 
-    expect(
-      await screen.findByTestId('workspace-tab-pull-request'),
-    ).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('right-tool-pull-request'));
+    expect(screen.getByTestId('right-panel-header')).toHaveTextContent(
+      'Pull Request',
+    );
+    expect(screen.getByTestId('right-tool-pull-request')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
   });
 
   it('opens the workspace project Actions settings from Configure', async () => {
@@ -261,7 +264,7 @@ describe('AppLayout terminal section', () => {
       </Providers>,
     );
 
-    fireEvent.click(screen.getByTestId('workspace-tab-terminal'));
+    fireEvent.click(screen.getByTestId('right-tool-terminal'));
     const runButton = await screen.findByLabelText('Run project action');
     fireEvent.click(runButton);
     fireEvent.click(screen.getByRole('menuitem', { name: 'Configure' }));
@@ -296,7 +299,7 @@ describe('AppLayout terminal section', () => {
       </Providers>,
     );
 
-    fireEvent.click(screen.getByTestId('workspace-tab-terminal'));
+    fireEvent.click(screen.getByTestId('right-tool-terminal'));
 
     await waitFor(() =>
       expect(
@@ -327,10 +330,11 @@ describe('AppLayout terminal section', () => {
       listeners['nav:deepLink']?.forEach((cb) => cb({ workspaceId: 'ws-4' }));
     });
 
-    const toolsHeader = await screen.findByTestId('workspace-tools-header');
-    const tabs = Array.from(toolsHeader.querySelectorAll('[role="tab"]'));
-    expect(tabs[0]).toHaveTextContent('Terminal');
-    expect(tabs[0]).toHaveAttribute('aria-selected', 'true');
+    fireEvent.click(screen.getByTestId('right-tool-terminal'));
+    expect(screen.getByTestId('right-tool-terminal')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
 
     expect(await screen.findByTestId('terminal-panel')).toBeInTheDocument();
     expect(screen.getByTestId('right-tasks-pane')).toContainElement(
@@ -399,9 +403,10 @@ describe('AppLayout menu:action dispatch (Track H1)', () => {
     expect(dialogContent).toHaveClass('overflow-hidden');
     expect(dialogContent).not.toHaveClass('overflow-y-auto');
     expect(screen.getByRole('dialog')).toHaveStyle({
-      width: '100%',
-      height: '100%',
+      width: '1360px',
+      height: '860px',
     });
+    expect(screen.getByRole('dialog')).toHaveClass('rounded-4', 'shadow-4');
   });
 
   it('reveals the fixed right pane on the showDiff action', async () => {
@@ -412,16 +417,13 @@ describe('AppLayout menu:action dispatch (Track H1)', () => {
       </Providers>,
     );
 
-    act(() => {
-      screen.getByTestId('toggle-right-pane').click();
-    });
-    expect(screen.queryByTestId('right-pane')).toBeNull();
+    expect(screen.queryByTestId('right-pane')).not.toBeInTheDocument();
 
     act(() => {
       listeners['menu:action']?.forEach((cb) => cb({ actionId: 'showDiff' }));
     });
     await waitFor(() =>
-      expect(screen.getByTestId('right-git-pane')).toBeInTheDocument(),
+      expect(screen.getByTestId('right-git-pane')).toHaveClass('h-full'),
     );
   });
 

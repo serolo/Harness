@@ -120,6 +120,8 @@ export interface WorkspacesState {
    * so the store and the TanStack cache stay in sync without a full refetch.
    */
   upsertProject: (project: Project) => void;
+  /** Remove a project and its cached workspaces from the active renderer state. */
+  removeProject: (projectId: string) => void;
   /**
    * Mark a workspace as archived in place and reflect whether its checkout was kept.
    */
@@ -211,6 +213,29 @@ export const useWorkspacesStore = create<WorkspacesState>((set) => ({
       const next = state.projects.slice();
       next[idx] = project;
       return { projects: next };
+    }),
+
+  removeProject: (projectId) =>
+    set((state) => {
+      const projects = state.projects.filter(
+        (project) => project.id !== projectId,
+      );
+      const removedSelectedWorkspace = state.workspaces.some(
+        (workspace) =>
+          workspace.id === state.selectedWorkspaceId &&
+          workspace.projectId === projectId,
+      );
+      if (removedSelectedWorkspace) writeLastWorkspaceId(null);
+      return {
+        projects,
+        workspaces: state.workspaces.filter(
+          (workspace) => workspace.projectId !== projectId,
+        ),
+        ...(state.selectedProjectId === projectId
+          ? { selectedProjectId: projects[0]?.id ?? null }
+          : {}),
+        ...(removedSelectedWorkspace ? { selectedWorkspaceId: null } : {}),
+      };
     }),
 
   markArchived: (id, worktreePath) =>

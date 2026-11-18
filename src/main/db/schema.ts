@@ -41,6 +41,7 @@ export interface ProjectsTable {
   repo_path: string; // TEXT NOT NULL
   created_at: number; // INTEGER NOT NULL — epoch millis
   directory_name: string | null; // stable filesystem-safe name, migration 0017
+  archived_at: number | null; // soft removal timestamp, migration 0024
 }
 
 export interface ProjectSettingsTable {

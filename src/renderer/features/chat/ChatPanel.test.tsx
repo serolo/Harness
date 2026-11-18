@@ -54,6 +54,8 @@ const HARNESS_LIST: HarnessInfo[] = [
   },
 ];
 
+const DEFAULT_NAVIGATOR_PLATFORM = navigator.platform;
+
 const CURSOR_HARNESS: HarnessInfo = {
   id: 'cursor',
   capabilities: {
@@ -337,6 +339,10 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  Object.defineProperty(navigator, 'platform', {
+    configurable: true,
+    value: DEFAULT_NAVIGATOR_PLATFORM,
+  });
   delete (window as unknown as { api?: unknown }).api;
 });
 
@@ -3101,6 +3107,43 @@ describe('ChatPanel reconstruction', () => {
     );
     expect(screen.getByTestId('chat-file-viewer')).toHaveTextContent(
       'export const file = true;',
+    );
+  });
+
+  it('selects file text and reads it aloud from the file-view header', async () => {
+    Object.defineProperty(navigator, 'platform', {
+      configurable: true,
+      value: 'MacIntel',
+    });
+    const path = 'src/example.ts';
+    const content = 'export const answer = 42;';
+    const api = installApi({ files: { [path]: content } });
+    render(
+      <ChatPanel
+        workspaceId="ws1"
+        inspectFileRequest={{ id: 72, workspaceId: 'ws1', path }}
+      />,
+    );
+
+    await screen.findByTestId('chat-file-viewer');
+    fireEvent.click(screen.getByRole('button', { name: 'Select file text' }));
+    expect(window.getSelection()?.toString()).toBe(content);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Read file aloud' }));
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('speech:control', {
+        action: 'start',
+      }),
+    );
+    expect(
+      screen.getByRole('button', { name: 'Stop reading file' }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: `Close ${path}` }));
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('speech:control', {
+        action: 'stop',
+      }),
     );
   });
 

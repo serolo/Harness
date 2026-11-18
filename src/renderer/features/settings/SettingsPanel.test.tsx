@@ -343,20 +343,35 @@ afterEach(() => {
 describe('SettingsPanel rendering', () => {
   it('keeps scrolling inside the navigation and content panes', async () => {
     installApi();
-    render(<SettingsPanel />);
+    render(<SettingsPanel onClose={vi.fn()} />);
 
     expect(await screen.findByTestId('settings-panel')).toHaveClass(
       'overflow-hidden',
     );
-    expect(screen.getByTestId('settings-native-titlebar-space')).toHaveClass(
-      'h-titlebar',
-    );
+    expect(screen.getByTestId('settings-header')).toHaveTextContent('Settings');
+    expect(
+      screen.getByRole('button', { name: 'Close settings' }),
+    ).toBeInTheDocument();
     expect(screen.getByTestId('settings-nav-scroll')).toHaveClass(
       'overflow-y-auto',
     );
     expect(screen.getByTestId('settings-content-scroll')).toHaveClass(
       'overflow-y-auto',
     );
+  });
+
+  it('filters the settings navigation from the sidebar search', async () => {
+    installApi();
+    render(<SettingsPanel />);
+
+    const search = await screen.findByTestId('settings-search');
+    fireEvent.change(search, { target: { value: 'appear' } });
+
+    expect(screen.getByTestId('settings-nav-appearance')).toBeInTheDocument();
+    expect(screen.queryByTestId('settings-nav-general')).toBeNull();
+
+    fireEvent.change(search, { target: { value: 'not a real section' } });
+    expect(screen.getByText(/No settings match/)).toBeInTheDocument();
   });
 
   it('shows and changes the Harness root directory', async () => {

@@ -11,22 +11,34 @@
 // `-webkit-app-region: no-drag`. These are the one legitimate inline-`style` exception —
 // Tailwind has no utility for the WebKit app-region property.
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
+  Bot,
+  BookOpen,
+  Folder,
+  GitBranch,
+  GitPullRequest,
+  ListTodo,
+  MoreHorizontal,
   PanelLeft,
-  PanelRight,
-  Search,
   Settings as SettingsIcon,
+  Sparkles,
+  SquareTerminal,
+  Ticket,
+  X,
 } from 'lucide-react';
 import { invoke, onEvent } from '@renderer/ipc';
 import { Sidebar } from '@renderer/features/sidebar/Sidebar';
 import { ChatPanel } from '@renderer/features/chat/ChatPanel';
 import { DiffPanel } from '@renderer/features/diff/DiffPanel';
 import { useWorkspacePr } from '@renderer/features/github/useWorkspacePr';
-import { TasksPanel } from '@renderer/features/tasks/TasksPanel';
+import {
+  TasksPanel,
+  type WorkspaceToolTab,
+} from '@renderer/features/tasks/TasksPanel';
 import { useSchedulerTurnEvents } from '@renderer/features/tasks/useSchedulerTurnEvents';
 import { SettingsPanel } from '@renderer/features/settings/SettingsPanel';
 import { UsagePanel } from '@renderer/features/usage/UsagePanel';
@@ -35,7 +47,7 @@ import { useAppUpdate } from '@renderer/features/update/useAppUpdate';
 import { OpenInAppMenu } from '@renderer/features/workspace/OpenInAppMenu';
 import { archiveWorkspaceWithConfirmation } from '@renderer/features/workspace/actions';
 import { CommandPalette } from '@renderer/features/palette/CommandPalette';
-import { Dialog, IconButton, Kbd } from '@renderer/components/ui';
+import { Dialog, IconButton } from '@renderer/components/ui';
 import {
   useCommands,
   type CommandActions,
@@ -55,7 +67,7 @@ const NO_DRAG_STYLE = {
 } as unknown as CSSProperties;
 
 type SidePane = 'left' | 'right';
-type WorkPane = 'tasks';
+type RightTool = 'git' | 'files' | WorkspaceToolTab;
 
 interface InspectFileRequest {
   id: number;
@@ -70,6 +82,18 @@ interface InspectFileRequest {
       | { kind: 'commit'; sha: string };
   };
 }
+
+const RIGHT_TOOL_LABEL: Record<RightTool, string> = {
+  git: 'GitHub',
+  files: 'Files',
+  terminal: 'Terminal',
+  tasks: 'Tasks',
+  jira: 'Jira',
+  'pull-request': 'Pull Request',
+  agents: 'Agents',
+  skills: 'Skills',
+  knowledge: 'Knowledge',
+};
 
 const DEFAULT_PANE_WIDTH: Record<SidePane, number> = {
   left: 280,
@@ -87,19 +111,6 @@ const PANE_OPEN_STORAGE_KEY: Record<SidePane, string> = {
   left: 'harness.layout.leftPaneOpen',
   right: 'harness.layout.rightPaneOpen',
 };
-const WORK_PANE_RESIZE_FALLBACK_HEIGHT: Record<WorkPane, number> = {
-  tasks: 224,
-};
-
-function measuredWorkPaneHeight(pane: WorkPane): number {
-  const measuredHeight = document
-    .querySelector<HTMLElement>(`[data-testid="right-${pane}-pane"]`)
-    ?.getBoundingClientRect().height;
-  return measuredHeight && measuredHeight > 0
-    ? measuredHeight
-    : WORK_PANE_RESIZE_FALLBACK_HEIGHT[pane];
-}
-
 function validSize(size: number): number {
   return Math.max(0, size);
 }
@@ -149,7 +160,8 @@ function readStoredPaneWidth(side: SidePane): number {
 }
 
 function readStoredPaneOpen(side: SidePane): boolean {
-  return window.localStorage.getItem(PANE_OPEN_STORAGE_KEY[side]) !== 'false';
+  const stored = window.localStorage.getItem(PANE_OPEN_STORAGE_KEY[side]);
+  return stored === null ? side === 'left' : stored === 'true';
 }
 
 interface PaneResizeHandleProps {
@@ -219,89 +231,13 @@ function PaneResizeHandle({
       aria-valuemin={0}
       aria-valuenow={width}
       tabIndex={0}
-      className="group relative z-10 w-px shrink-0 cursor-col-resize bg-border-2 outline-none transition-colors hover:bg-accent focus-visible:bg-accent"
+      className={`group relative z-10 w-px shrink-0 cursor-col-resize bg-border-2 outline-none transition-colors hover:bg-accent focus-visible:bg-accent ${side === 'right' ? 'max-[1199px]:hidden' : ''}`}
       data-testid={`${side}-resize-handle`}
       onMouseDown={startResize}
       onKeyDown={handleKeyDown}
     >
       <span
         className="absolute inset-y-0 -left-1.5 -right-1.5"
-        aria-hidden="true"
-      />
-    </div>
-  );
-}
-
-interface WorkPaneResizeHandleProps {
-  pane: WorkPane;
-  height: number | null;
-  onResize: (height: number) => void;
-}
-
-/** Horizontal divider for resizing stacked work panes in the right panel. */
-function WorkPaneResizeHandle({
-  pane,
-  height,
-  onResize,
-}: WorkPaneResizeHandleProps): React.JSX.Element {
-  const cleanupRef = useRef<(() => void) | null>(null);
-
-  useEffect(() => () => cleanupRef.current?.(), []);
-
-  const currentHeight = (): number => {
-    if (height !== null) return height;
-    return measuredWorkPaneHeight(pane);
-  };
-
-  const startResize = (event: React.MouseEvent<HTMLDivElement>): void => {
-    event.preventDefault();
-    cleanupRef.current?.();
-
-    const startY = event.clientY;
-    const startHeight = currentHeight();
-    const previousCursor = document.body.style.cursor;
-    const previousUserSelect = document.body.style.userSelect;
-
-    const handleMouseMove = (moveEvent: MouseEvent): void => {
-      onResize(validSize(startHeight + startY - moveEvent.clientY));
-    };
-    const cleanup = (): void => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', cleanup);
-      document.body.style.cursor = previousCursor;
-      document.body.style.userSelect = previousUserSelect;
-      cleanupRef.current = null;
-    };
-
-    cleanupRef.current = cleanup;
-    document.body.style.cursor = 'row-resize';
-    document.body.style.userSelect = 'none';
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', cleanup);
-  };
-
-  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
-    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-    event.preventDefault();
-    const delta = event.key === 'ArrowUp' ? 16 : -16;
-    onResize(validSize(currentHeight() + delta));
-  };
-
-  return (
-    <div
-      role="separator"
-      aria-label={`Resize ${pane} pane`}
-      aria-orientation="horizontal"
-      aria-valuemin={0}
-      aria-valuenow={height ?? WORK_PANE_RESIZE_FALLBACK_HEIGHT[pane]}
-      tabIndex={0}
-      className="group relative z-10 h-px shrink-0 cursor-row-resize bg-border-1 outline-none transition-colors hover:bg-accent focus-visible:bg-accent"
-      data-testid={`${pane}-resize-handle`}
-      onMouseDown={startResize}
-      onKeyDown={handleKeyDown}
-    >
-      <span
-        className="absolute -bottom-1 -top-1 inset-x-0"
         aria-hidden="true"
       />
     </div>
@@ -341,16 +277,16 @@ export function AppLayout(): React.JSX.Element {
   const [rightPaneWidth, setRightPaneWidth] = useState(() =>
     readStoredPaneWidth('right'),
   );
-  const [tasksPaneHeight, setTasksPaneHeight] = useState<number | null>(null);
+  const [activeRightTool, setActiveRightTool] = useState<RightTool>('terminal');
+  const [rightWorkbenchMounted, setRightWorkbenchMounted] =
+    useState(rightPaneOpen);
+  const [workspaceToolsMounted, setWorkspaceToolsMounted] =
+    useState(rightPaneOpen);
+  const [moreToolsOpen, setMoreToolsOpen] = useState(false);
+  const moreToolsRef = useRef<HTMLDivElement>(null);
+  const lastToolTriggerRef = useRef<HTMLElement | null>(null);
   const [inspectFileRequest, setInspectFileRequest] =
     useState<InspectFileRequest | null>(null);
-  const [knowledgeReviewRequestId, setKnowledgeReviewRequestId] = useState(0);
-  const [pullRequestOpenRequestId, setPullRequestOpenRequestId] = useState(0);
-  const [jiraOpenRequestId, setJiraOpenRequestId] = useState(0);
-
-  const resizeTasksPane = (height: number): void => {
-    setTasksPaneHeight(height);
-  };
 
   const navTarget = useNavStore((s) => s.target);
   const navigate = useNavStore((s) => s.navigate);
@@ -358,6 +294,48 @@ export function AppLayout(): React.JSX.Element {
 
   const togglePalette = useUiStore((s) => s.togglePalette);
   const setNewWorkspaceOpen = useUiStore((s) => s.setNewWorkspaceOpen);
+
+  const selectRightTool = useCallback(
+    (tool: RightTool, trigger?: HTMLElement | null): void => {
+      if (trigger) lastToolTriggerRef.current = trigger;
+      setMoreToolsOpen(false);
+      if (rightPaneOpen && activeRightTool === tool) {
+        setRightPaneOpen(false);
+        window.requestAnimationFrame(() => lastToolTriggerRef.current?.focus());
+        return;
+      }
+      setRightWorkbenchMounted(true);
+      if (tool !== 'git' && tool !== 'files') setWorkspaceToolsMounted(true);
+      setActiveRightTool(tool);
+      setRightPaneOpen(true);
+    },
+    [activeRightTool, rightPaneOpen],
+  );
+
+  const closeRightPane = useCallback((): void => {
+    setRightPaneOpen(false);
+    window.requestAnimationFrame(() => lastToolTriggerRef.current?.focus());
+  }, []);
+
+  useEffect(() => {
+    if (!moreToolsOpen) return;
+    const handlePointerDown = (event: MouseEvent): void => {
+      if (!moreToolsRef.current?.contains(event.target as Node)) {
+        setMoreToolsOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return;
+      setMoreToolsOpen(false);
+      lastToolTriggerRef.current?.focus();
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [moreToolsOpen]);
 
   useEffect(() => {
     window.localStorage.setItem(
@@ -385,7 +363,8 @@ export function AppLayout(): React.JSX.Element {
   const actions = useMemo<CommandActions & UpdateCommandActions>(
     () => ({
       showPane: (pane) => {
-        if (pane !== 'chat') setRightPaneOpen(true);
+        if (pane === 'terminal') selectRightTool('terminal');
+        if (pane === 'diff') selectRightTool('git');
       },
       openSettings: () => {
         setSettingsProjectId(null);
@@ -410,7 +389,13 @@ export function AppLayout(): React.JSX.Element {
       },
       selectWorkspace: (id) => selectWorkspace(id),
     }),
-    [appUpdate.manualCheck, queryClient, selectWorkspace, setNewWorkspaceOpen],
+    [
+      appUpdate.manualCheck,
+      queryClient,
+      selectRightTool,
+      selectWorkspace,
+      setNewWorkspaceOpen,
+    ],
   );
 
   // Keep the current registry reachable from the (once-subscribed) menu handler without
@@ -436,10 +421,17 @@ export function AppLayout(): React.JSX.Element {
       navTarget.pane === 'pr' ||
       navTarget.pane === 'knowledge'
     ) {
+      setRightWorkbenchMounted(true);
       setRightPaneOpen(true);
     }
+    if (navTarget.pane === 'diff') setActiveRightTool('git');
+    if (navTarget.pane === 'pr') {
+      setWorkspaceToolsMounted(true);
+      setActiveRightTool('pull-request');
+    }
     if (navTarget.pane === 'knowledge') {
-      setKnowledgeReviewRequestId((id) => id + 1);
+      setWorkspaceToolsMounted(true);
+      setActiveRightTool('knowledge');
     }
     consumeNav();
   }, [navTarget, selectWorkspace, consumeNav]);
@@ -501,31 +493,63 @@ export function AppLayout(): React.JSX.Element {
       <PanelLeft className="h-4 w-4" aria-hidden="true" />
     </IconButton>
   );
-  const titlebarSearch = (
-    <button
-      type="button"
-      onClick={togglePalette}
-      className="flex h-9 w-64 items-center gap-2 rounded-2 border border-border-1 bg-bg-3 px-3 text-xs text-fg-3 transition-colors duration-fast ease-out hover:border-border-2 hover:text-fg-2"
-      data-testid="titlebar-search"
-      aria-label="Open command palette"
-    >
-      <Search className="h-4 w-4" aria-hidden="true" />
-      <span className="flex-1 text-left">Search logs or agents...</span>
-      <Kbd keys="⌘K" />
-    </button>
-  );
-  const rightPaneToggle = (
-    <IconButton
-      label={rightPaneOpen ? 'Hide right pane' : 'Show right pane'}
-      size="md"
-      active={rightPaneOpen}
-      aria-pressed={rightPaneOpen}
-      data-testid="toggle-right-pane"
-      onClick={() => setRightPaneOpen((open) => !open)}
-    >
-      <PanelRight className="h-4 w-4" aria-hidden="true" />
-    </IconButton>
-  );
+  const primaryTools: Array<{
+    tool: RightTool;
+    label: string;
+    icon: React.JSX.Element;
+  }> = [
+    {
+      tool: 'git',
+      label: 'GitHub',
+      icon: <GitBranch className="h-4 w-4" aria-hidden="true" />,
+    },
+    {
+      tool: 'terminal',
+      label: 'Terminal',
+      icon: <SquareTerminal className="h-4 w-4" aria-hidden="true" />,
+    },
+    {
+      tool: 'tasks',
+      label: 'Tasks',
+      icon: <ListTodo className="h-4 w-4" aria-hidden="true" />,
+    },
+    {
+      tool: 'jira',
+      label: 'Jira',
+      icon: <Ticket className="h-4 w-4" aria-hidden="true" />,
+    },
+    {
+      tool: 'pull-request',
+      label: 'Pull Request',
+      icon: <GitPullRequest className="h-4 w-4" aria-hidden="true" />,
+    },
+    {
+      tool: 'files',
+      label: 'Files',
+      icon: <Folder className="h-4 w-4" aria-hidden="true" />,
+    },
+  ];
+  const overflowTools: Array<{
+    tool: WorkspaceToolTab;
+    label: string;
+    icon: React.JSX.Element;
+  }> = [
+    {
+      tool: 'agents',
+      label: 'Agents',
+      icon: <Bot className="h-4 w-4" aria-hidden="true" />,
+    },
+    {
+      tool: 'skills',
+      label: 'Skills',
+      icon: <Sparkles className="h-4 w-4" aria-hidden="true" />,
+    },
+    {
+      tool: 'knowledge',
+      label: 'Knowledge',
+      icon: <BookOpen className="h-4 w-4" aria-hidden="true" />,
+    },
+  ];
 
   return (
     <div
@@ -533,7 +557,7 @@ export function AppLayout(): React.JSX.Element {
       data-testid="app-layout"
     >
       <div
-        className="flex min-h-0 flex-1 overflow-hidden"
+        className="relative flex min-h-0 flex-1 overflow-hidden"
         data-testid="app-panes"
       >
         {/* Left rail: sidebar + IPC health footer. */}
@@ -623,16 +647,82 @@ export function AppLayout(): React.JSX.Element {
             data-testid="center-titlebar"
           >
             {!leftPaneOpen ? leftPaneToggle : null}
-            <span className="sr-only" data-testid="workspace-title">
-              Harness
+            <span
+              className="min-w-0 truncate px-3 text-sm font-semibold tracking-tight text-fg-1"
+              data-testid="workspace-title"
+            >
+              {selectedWorkspace?.name ?? 'Harness'}
             </span>
             <div
-              className="ml-auto flex items-center gap-2"
+              className="ml-auto flex items-center gap-1"
               style={NO_DRAG_STYLE}
             >
-              {titlebarSearch}
+              {primaryTools.map(({ tool, label, icon }) => (
+                <IconButton
+                  key={tool}
+                  label={`${rightPaneOpen && activeRightTool === tool ? 'Close' : 'Open'} ${label}`}
+                  size="lg"
+                  active={rightPaneOpen && activeRightTool === tool}
+                  aria-pressed={rightPaneOpen && activeRightTool === tool}
+                  data-testid={`right-tool-${tool}`}
+                  onClick={(event) =>
+                    selectRightTool(tool, event.currentTarget)
+                  }
+                >
+                  {icon}
+                </IconButton>
+              ))}
               <OpenInAppMenu workspaceId={selectedWorkspaceId} />
-              {rightPaneToggle}
+              <div className="relative" ref={moreToolsRef}>
+                <IconButton
+                  label="More workspace tools"
+                  size="lg"
+                  active={
+                    moreToolsOpen ||
+                    (rightPaneOpen &&
+                      overflowTools.some(
+                        ({ tool }) => tool === activeRightTool,
+                      ))
+                  }
+                  aria-pressed={
+                    rightPaneOpen &&
+                    overflowTools.some(({ tool }) => tool === activeRightTool)
+                  }
+                  aria-expanded={moreToolsOpen}
+                  aria-haspopup="menu"
+                  data-testid="right-tool-more"
+                  onClick={(event) => {
+                    lastToolTriggerRef.current = event.currentTarget;
+                    setMoreToolsOpen((open) => !open);
+                  }}
+                >
+                  <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                </IconButton>
+                {moreToolsOpen ? (
+                  <div
+                    role="menu"
+                    aria-label="More workspace tools"
+                    className="absolute right-0 top-full z-50 mt-2 w-44 rounded-2 border border-border-2 bg-surface-overlay p-1.5 shadow-overlay"
+                    data-testid="right-tool-more-menu"
+                  >
+                    {overflowTools.map(({ tool, label, icon }) => (
+                      <button
+                        key={tool}
+                        type="button"
+                        role="menuitem"
+                        className="flex w-full items-center gap-2 rounded-2 px-2.5 py-2 text-left text-xs text-fg-2 transition-colors hover:bg-bg-3 hover:text-fg-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        data-testid={`right-tool-${tool}`}
+                        onClick={() =>
+                          selectRightTool(tool, lastToolTriggerRef.current)
+                        }
+                      >
+                        {icon}
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
             </div>
           </header>
           <div className="min-h-0 flex-1">
@@ -643,84 +733,96 @@ export function AppLayout(): React.JSX.Element {
               workspacePrRefreshing={selectedWorkspacePr.isFetching}
               onRetryWorkspacePr={() => void selectedWorkspacePr.refetch()}
               onOpenWorkspacePr={() => {
+                setRightWorkbenchMounted(true);
+                setWorkspaceToolsMounted(true);
+                setActiveRightTool('pull-request');
                 setRightPaneOpen(true);
-                setPullRequestOpenRequestId((requestId) => requestId + 1);
               }}
               onOpenWorkspaceJira={() => {
+                setRightWorkbenchMounted(true);
+                setWorkspaceToolsMounted(true);
+                setActiveRightTool('jira');
                 setRightPaneOpen(true);
-                setJiraOpenRequestId((requestId) => requestId + 1);
               }}
               inspectFileRequest={inspectFileRequest}
             />
           </div>
         </main>
 
-        {/* Right work panel: Git changes above the workspace tools. */}
+        {/* The right workbench keeps its tool bodies mounted while closed or switched.
+            That preserves terminal sessions without presenting stacked tools. */}
         {rightPaneOpen ? (
-          <>
-            <PaneResizeHandle
-              side="right"
-              width={rightPaneWidth}
-              onResize={setRightPaneWidth}
-            />
-            <aside
-              className="flex min-w-[240px] shrink-0 flex-col overflow-hidden bg-surface-panel"
-              style={{ width: rightPaneWidth }}
-              data-testid="right-pane"
+          <PaneResizeHandle
+            side="right"
+            width={rightPaneWidth}
+            onResize={setRightPaneWidth}
+          />
+        ) : null}
+        {rightWorkbenchMounted ? (
+          <aside
+            className={`${rightPaneOpen ? 'flex' : 'hidden'} min-w-[240px] max-w-[calc(100vw-48px)] shrink-0 flex-col overflow-hidden bg-surface-panel max-[1199px]:absolute max-[1199px]:inset-y-0 max-[1199px]:right-0 max-[1199px]:z-40 max-[1199px]:shadow-overlay`}
+            style={{ width: rightPaneWidth }}
+            data-testid="right-pane"
+            aria-hidden={!rightPaneOpen}
+          >
+            <header
+              className="flex h-titlebar shrink-0 items-center gap-3 border-b border-border-1 px-4"
+              data-testid="right-panel-header"
             >
-              <div
-                className="flex min-h-0 flex-1 flex-col"
-                data-testid="right-work-area"
+              <span className="min-w-0 flex-1 truncate text-sm font-semibold text-fg-1">
+                {RIGHT_TOOL_LABEL[activeRightTool]}
+              </span>
+              <IconButton
+                label="Close right panel"
+                size="lg"
+                data-testid="close-right-pane"
+                onClick={closeRightPane}
               >
-                <section
-                  className="min-h-0 flex-[2] basis-0"
-                  data-testid="right-git-pane"
-                >
-                  <DiffPanel
-                    workspaceId={selectedWorkspaceId}
-                    workspaceBranch={selectedWorkspace?.branch ?? null}
-                    workspacePrNumber={selectedWorkspace?.prNumber ?? null}
-                    onInspectFile={(path, diffQuery) => {
-                      if (!selectedWorkspaceId) return;
-                      setInspectFileRequest({
-                        id: Date.now(),
-                        workspaceId: selectedWorkspaceId,
-                        path,
-                        mode: 'diff',
-                        ...(diffQuery === undefined ? {} : { diffQuery }),
-                      });
-                    }}
-                  />
-                </section>
-                <WorkPaneResizeHandle
-                  pane="tasks"
-                  height={tasksPaneHeight}
-                  onResize={resizeTasksPane}
+                <X className="h-4 w-4" aria-hidden="true" />
+              </IconButton>
+            </header>
+            <div
+              className="relative min-h-0 flex-1"
+              data-testid="right-work-area"
+            >
+              <section
+                className={`${activeRightTool === 'git' || activeRightTool === 'files' ? 'h-full' : 'hidden'}`}
+                data-testid="right-git-pane"
+              >
+                <DiffPanel
+                  workspaceId={selectedWorkspaceId}
+                  workspaceBranch={selectedWorkspace?.branch ?? null}
+                  workspacePrNumber={selectedWorkspace?.prNumber ?? null}
+                  requestedView={
+                    activeRightTool === 'files' ? 'all' : 'changes'
+                  }
+                  onInspectFile={(path, diffQuery) => {
+                    if (!selectedWorkspaceId) return;
+                    setInspectFileRequest({
+                      id: Date.now(),
+                      workspaceId: selectedWorkspaceId,
+                      path,
+                      mode: 'diff',
+                      ...(diffQuery === undefined ? {} : { diffQuery }),
+                    });
+                  }}
                 />
+              </section>
+              {workspaceToolsMounted ? (
                 <section
-                  className={
-                    tasksPaneHeight === null
-                      ? 'min-h-0 flex-1 basis-0'
-                      : 'shrink-0'
-                  }
-                  style={
-                    tasksPaneHeight === null
-                      ? undefined
-                      : { height: tasksPaneHeight }
-                  }
+                  className={`${activeRightTool === 'git' || activeRightTool === 'files' ? 'hidden' : 'h-full'}`}
                   data-testid="right-tasks-pane"
                 >
                   <TasksPanel
                     workspaceId={selectedWorkspaceId}
                     projectId={selectedProjectId}
                     workspacePr={selectedWorkspacePr.data ?? null}
-                    knowledgeReviewRequestId={knowledgeReviewRequestId}
-                    pullRequestOpenRequestId={pullRequestOpenRequestId}
-                    onPullRequestOpenHandled={() =>
-                      setPullRequestOpenRequestId(0)
+                    requestedTab={
+                      activeRightTool === 'git' || activeRightTool === 'files'
+                        ? 'terminal'
+                        : activeRightTool
                     }
-                    jiraOpenRequestId={jiraOpenRequestId}
-                    onJiraOpenHandled={() => setJiraOpenRequestId(0)}
+                    showTabBar={false}
                     onConfigureActions={() => {
                       if (!selectedProjectId) return;
                       setSettingsProjectId(selectedProjectId);
@@ -728,9 +830,9 @@ export function AppLayout(): React.JSX.Element {
                     }}
                   />
                 </section>
-              </div>
-            </aside>
-          </>
+              ) : null}
+            </div>
+          </aside>
         ) : null}
       </div>
 
@@ -742,8 +844,8 @@ export function AppLayout(): React.JSX.Element {
         <Dialog
           data-testid="settings-overlay"
           onClose={() => setSettingsOpen(false)}
-          width={1120}
-          fullScreen
+          width={1360}
+          height={860}
           contentClassName="h-full overflow-hidden p-0"
         >
           <SettingsPanel

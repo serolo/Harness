@@ -48,6 +48,9 @@
   Read-aloud is a direct Play/Stop action and only one visible response may present as playing. The
   separate text-selection action selects only the response DOM node and leaves external readers such
   as Speechify to the user's shortcut.
+- File previews keep Copy, Select Text, and macOS Read Aloud together in the file header. Selection
+  targets the rendered file or diff content without visual source line numbers; native speech stops
+  when its file preview unmounts so playback cannot leak into another tab.
 - A fork creates an empty context seeded from the source turn. Until its first message is sent, seed
   the composer with the source provider/model and lock model selection. The first send carries the
   one-shot fork marker and immediately consumes the renderer's local seed mirror, even if provider

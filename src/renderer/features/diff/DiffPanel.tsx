@@ -29,17 +29,19 @@ export interface DiffPanelProps {
     path: string,
     comparison?: Omit<DiffQuery, 'workspaceId'>,
   ) => void;
+  requestedView?: GitView;
 }
 
-type GitView = 'changes' | 'history' | 'all';
+export type GitView = 'changes' | 'history' | 'all';
 
 export function DiffPanel({
   workspaceId,
   workspaceBranch = null,
   workspacePrNumber = null,
   onInspectFile,
+  requestedView,
 }: DiffPanelProps): React.JSX.Element {
-  const [view, setView] = useState<GitView>('changes');
+  const [view, setView] = useState<GitView>(requestedView ?? 'changes');
   const pullRequestQuery = useWorkspacePr({
     workspaceId,
     branch: workspaceBranch,
@@ -67,8 +69,8 @@ export function DiffPanel({
   const workbench = useGitWorkbench(workspaceId);
 
   useEffect(() => {
-    setView('changes');
-  }, [workspaceId]);
+    setView(requestedView ?? 'changes');
+  }, [requestedView, workspaceId]);
 
   useEffect(() => {
     if (view === 'changes') selectFile(workbench.selection?.path ?? null);

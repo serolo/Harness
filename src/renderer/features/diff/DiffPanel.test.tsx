@@ -746,6 +746,19 @@ describe('DiffPanel file list + diff view', () => {
     expect(onInspectFile).toHaveBeenCalledWith('src/foo.ts');
   });
 
+  it('opens directly in All files when requested by the shell', async () => {
+    installApi({});
+
+    renderDiffPanel({ workspaceId: 'ws1', requestedView: 'all' });
+
+    expect(
+      await screen.findByRole('tab', { name: 'All files' }),
+    ).toHaveAttribute('aria-pressed', 'true');
+    expect(
+      await screen.findByTestId('workspace-file-tree'),
+    ).toBeInTheDocument();
+  });
+
   it('renders the file list from diff:get, then fetches diff:file and mounts the DiffEditor on selection', async () => {
     installApi({});
 

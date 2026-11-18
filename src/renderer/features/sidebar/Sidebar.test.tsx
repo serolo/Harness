@@ -28,11 +28,21 @@ function installApi(
   workspaces: Workspace[],
   workspaceListPending = false,
   workspacePrs: Record<string, PrSummary | null> = {},
-): { fireEvent: (event: string, payload: unknown) => void } {
+): {
+  fireEvent: (event: string, payload: unknown) => void;
+  invoke: ReturnType<typeof vi.fn>;
+} {
   const callbacks: Record<string, OnCallback[]> = {};
+  let activeProjects = [...projects];
   const invoke = vi.fn(
     (channel: string, req?: { projectId?: string; workspaceId?: string }) => {
-      if (channel === 'project:list') return Promise.resolve(projects);
+      if (channel === 'project:list') return Promise.resolve(activeProjects);
+      if (channel === 'project:remove') {
+        activeProjects = activeProjects.filter(
+          (project) => project.id !== req?.projectId,
+        );
+        return Promise.resolve(undefined);
+      }
       if (channel === 'workspace:list') {
         if (workspaceListPending) return new Promise(() => {});
         return Promise.resolve(
@@ -68,6 +78,7 @@ function installApi(
   const api: ApiStub = { invoke, on, stream: vi.fn(() => Promise.resolve()) };
   (window as unknown as { api: ApiStub }).api = api;
   return {
+    invoke,
     fireEvent: (event, payload) =>
       (callbacks[event] ?? []).forEach((callback) => callback(payload)),
   };
@@ -333,6 +344,43 @@ describe('Sidebar project tree', () => {
     renderSidebar();
     await waitFor(() =>
       expect(screen.getAllByTestId('project-new-workspace')).toHaveLength(2),
+    );
+  });
+
+  it('explains that active workspaces must be archived before project removal', async () => {
+    const api = installApi([PROJECT_ONE], [WORKSPACE_ONE]);
+    const alert = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    renderSidebar();
+
+    fireEvent.click(await screen.findByLabelText('Remove project my-repo'));
+
+    expect(alert).toHaveBeenCalledWith(
+      'Archive the active workspace before removing “my-repo” from Harness.',
+    );
+    expect(api.invoke).not.toHaveBeenCalledWith(
+      'project:remove',
+      expect.anything(),
+    );
+  });
+
+  it('removes an inactive project after confirmation and selects the next project', async () => {
+    const api = installApi([PROJECT_ONE, PROJECT_TWO], []);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderSidebar();
+
+    fireEvent.click(await screen.findByLabelText('Remove project my-repo'));
+
+    await waitFor(() =>
+      expect(screen.queryByText('my-repo')).not.toBeInTheDocument(),
+    );
+    expect(api.invoke).toHaveBeenCalledWith('project:remove', {
+      projectId: PROJECT_ONE.id,
+    });
+    expect(useWorkspacesStore.getState().selectedProjectId).toBe(
+      PROJECT_TWO.id,
+    );
+    expect(window.confirm).toHaveBeenCalledWith(
+      'Remove “my-repo” from Harness?\n\nThe repository and archived chat history will stay on disk.',
     );
   });
 

@@ -292,7 +292,15 @@ describe('TasksPanel rendering', () => {
       within(header)
         .getAllByRole('tab')
         .map((tab) => tab.textContent),
-    ).toEqual(['Terminal', 'Tasks', 'Agents', 'Skills', 'Jira', 'Knowledge']);
+    ).toEqual([
+      'Terminal',
+      'Tasks',
+      'Agents',
+      'Skills',
+      'Jira',
+      'Pull Request',
+      'Knowledge',
+    ]);
 
     expect(
       within(header).getByRole('tab', { name: 'Terminal' }),
@@ -315,7 +323,7 @@ describe('TasksPanel rendering', () => {
     expect(screen.queryByTestId('task-new')).not.toBeInTheDocument();
   });
 
-  it('shows the PR tab only for an open PR and falls back to the kept-alive Terminal when it closes', async () => {
+  it('keeps Pull Request addressable and shows an explicit unavailable state', () => {
     installApi(TASKS);
     const openPr: PrSummary = {
       number: 42,
@@ -346,16 +354,13 @@ describe('TasksPanel rendering', () => {
       />,
     );
 
-    await waitFor(() =>
-      expect(
-        screen.queryByTestId('workspace-tab-pull-request'),
-      ).not.toBeInTheDocument(),
-    );
-    expect(screen.getByTestId('workspace-tab-terminal')).toHaveAttribute(
+    expect(screen.getByTestId('workspace-tab-pull-request')).toHaveAttribute(
       'aria-selected',
       'true',
     );
-    expect(screen.getByTestId('embedded-terminal-ws1')).toBeInTheDocument();
+    expect(screen.getByTestId('pull-request-unavailable')).toHaveTextContent(
+      'No pull request found',
+    );
   });
 
   it('opens the internal PR tab when requested by the workspace banner', async () => {

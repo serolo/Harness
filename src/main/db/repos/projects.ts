@@ -59,6 +59,7 @@ export class ProjectsRepo {
       directory_name:
         input.directoryName ??
         allocateProjectDirectoryName(input.name, existingDirectoryNames),
+      archived_at: null,
     };
 
     await this.db.insertInto('projects').values(row).execute();
@@ -71,6 +72,7 @@ export class ProjectsRepo {
       .selectFrom('projects')
       .selectAll()
       .where('id', '=', id)
+      .where('archived_at', 'is', null)
       .executeTakeFirst();
     return row ? rowToProject(row) : null;
   }
@@ -80,9 +82,21 @@ export class ProjectsRepo {
     const rows = await this.db
       .selectFrom('projects')
       .selectAll()
+      .where('archived_at', 'is', null)
       .orderBy('created_at', 'desc')
       .orderBy('id', 'desc')
       .execute();
     return rows.map(rowToProject);
+  }
+
+  /** Hide a project from active lists while preserving its durable history. */
+  async archive(id: string): Promise<boolean> {
+    const result = await this.db
+      .updateTable('projects')
+      .set({ archived_at: Date.now() })
+      .where('id', '=', id)
+      .where('archived_at', 'is', null)
+      .executeTakeFirst();
+    return Number(result.numUpdatedRows) === 1;
   }
 }

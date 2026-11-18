@@ -998,6 +998,11 @@ export interface Commands {
   };
   /** Delete derived local spans without affecting chat, billing, or worker facts. */
   'observability:clearLocalData': { req: void; res: { deletedCount: number } };
+  /**
+   * Remove an inactive project from Harness while preserving its repository and
+   * archived workspace/chat history. APPEND-ONLY.
+   */
+  'project:remove': { req: { projectId: string }; res: void };
 }
 
 export type CommandChannel = keyof Commands;

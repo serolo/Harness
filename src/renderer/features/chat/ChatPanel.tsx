@@ -2,7 +2,7 @@
 // (history + streaming) to the Transcript + Composer. Renders an empty state when no
 // workspace is selected.
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   Copy,
   FileText,
@@ -10,9 +10,13 @@ import {
   History,
   Pencil,
   Plus,
+  Square,
+  TextSelect,
   Ticket,
+  Volume2,
   X,
 } from 'lucide-react';
+import { Tooltip } from '@renderer/components/ui';
 import { invoke, onEvent } from '@renderer/ipc';
 import type { PrSummary } from '@shared/github';
 import type { ChatContextRecord } from '@shared/models';
@@ -162,10 +166,19 @@ function highlightedLine(line: string): React.ReactNode[] {
   return nodes.length > 0 ? nodes : ['\u00a0'];
 }
 
-function DiffRows({ fileDiff }: { fileDiff: FileDiff }): React.JSX.Element {
+function DiffRows({
+  fileDiff,
+  contentId,
+}: {
+  fileDiff: FileDiff;
+  contentId: string;
+}): React.JSX.Element {
   if (fileDiff.hunks.length === 0) {
     return (
-      <div className="flex h-full items-center justify-center p-6 text-sm text-fg-3">
+      <div
+        id={contentId}
+        className="flex h-full items-center justify-center p-6 text-sm text-fg-3"
+      >
         No changes for this file.
       </div>
     );
@@ -175,7 +188,10 @@ function DiffRows({ fileDiff }: { fileDiff: FileDiff }): React.JSX.Element {
   let newLine = 0;
 
   return (
-    <div className="min-h-0 flex-1 overflow-auto bg-[#100d0d] py-3 font-mono text-[15px] leading-7 text-[#f3f0eb]">
+    <div
+      id={contentId}
+      className="min-h-0 flex-1 overflow-auto bg-[#100d0d] py-3 font-mono text-[15px] leading-7 text-[#f3f0eb]"
+    >
       {fileDiff.hunks.flatMap((hunk, hunkIndex) => {
         oldLine = hunk.oldStart;
         newLine = hunk.newStart;
@@ -263,14 +279,70 @@ function FileViewer({
   onRevealFile: () => Promise<void>;
   onCopyPath: (format: 'absolute' | 'relative') => Promise<void>;
 }): React.JSX.Element {
+  const contentId = useId();
+  const [reading, setReading] = useState(false);
+  const [speechPending, setSpeechPending] = useState(false);
+  const readingRef = useRef(false);
+  const speechPendingRef = useRef(false);
   const isMarkdown = /\.(?:md|markdown)$/i.test(file.path);
   const lines = (file.content ?? '').split('\n');
   if (lines.at(-1) === '') lines.pop();
+  const reportedPlatform = navigator.platform || navigator.userAgent;
+  const isMacOS = /mac|darwin/i.test(reportedPlatform);
+  const textActionsDisabled =
+    file.content === null ||
+    file.loading ||
+    file.error !== null ||
+    (file.mode === 'diff' &&
+      (file.loadingDiff || file.diffError !== null || file.fileDiff === null));
+
+  useEffect(
+    () => () => {
+      if (readingRef.current) {
+        void invoke('speech:control', { action: 'stop' });
+      }
+    },
+    [],
+  );
 
   const copyFile = (): void => {
     if (file.content === null) return;
     void navigator.clipboard?.writeText(file.content);
   };
+
+  const selectFileText = (): boolean => {
+    const target = document.getElementById(contentId);
+    const selection = window.getSelection();
+    if (!target || !selection) return false;
+    const range = document.createRange();
+    range.selectNodeContents(target);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return true;
+  };
+
+  const toggleNativeSpeech = async (): Promise<void> => {
+    if (speechPendingRef.current) return;
+    const action = readingRef.current ? 'stop' : 'start';
+    if (action === 'start' && !selectFileText()) return;
+    speechPendingRef.current = true;
+    setSpeechPending(true);
+    try {
+      await invoke('speech:control', { action });
+      const nextReading = action === 'start';
+      readingRef.current = nextReading;
+      setReading(nextReading);
+    } catch {
+      readingRef.current = false;
+      setReading(false);
+    } finally {
+      speechPendingRef.current = false;
+      setSpeechPending(false);
+    }
+  };
+
+  const actionButtonClass =
+    'rounded-2 p-1.5 text-fg-3 transition-colors hover:bg-bg-3 hover:text-fg-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40';
 
   return (
     <div
@@ -287,15 +359,57 @@ function FileViewer({
             />
           </div>
           <div className="flex shrink-0 items-center gap-3">
-            <button
-              type="button"
-              className="rounded-2 p-1.5 text-fg-3 transition-colors hover:bg-bg-3 hover:text-fg-1 disabled:opacity-40"
-              aria-label={`Copy ${file.path}`}
-              disabled={file.content === null}
-              onClick={copyFile}
-            >
-              <Copy className="h-4 w-4" aria-hidden />
-            </button>
+            <div className="flex items-center gap-1">
+              <Tooltip content="Copy file" side="bottom" asChild>
+                <button
+                  type="button"
+                  className={actionButtonClass}
+                  aria-label={`Copy ${file.path}`}
+                  disabled={file.content === null}
+                  onClick={copyFile}
+                >
+                  <Copy className="h-4 w-4" aria-hidden />
+                </button>
+              </Tooltip>
+              {isMacOS ? (
+                <Tooltip
+                  content={reading ? 'Stop read aloud' : 'Read file aloud'}
+                  side="bottom"
+                  asChild
+                >
+                  <button
+                    type="button"
+                    className={actionButtonClass}
+                    aria-label={
+                      reading ? 'Stop reading file' : 'Read file aloud'
+                    }
+                    aria-busy={speechPending}
+                    disabled={textActionsDisabled || speechPending}
+                    onClick={() => void toggleNativeSpeech()}
+                  >
+                    {reading ? (
+                      <Square
+                        className="h-3.5 w-3.5 fill-current"
+                        aria-hidden
+                      />
+                    ) : (
+                      <Volume2 className="h-4 w-4" aria-hidden />
+                    )}
+                  </button>
+                </Tooltip>
+              ) : null}
+              <Tooltip content="Select file text" side="bottom" asChild>
+                <button
+                  type="button"
+                  className={actionButtonClass}
+                  aria-label="Select file text"
+                  disabled={textActionsDisabled}
+                  onClick={selectFileText}
+                >
+                  <TextSelect className="h-4 w-4" aria-hidden />
+                </button>
+              </Tooltip>
+            </div>
             <div className="flex rounded-3 bg-bg-3 p-0.5 text-sm font-semibold">
               <button
                 type="button"
@@ -342,7 +456,7 @@ function FileViewer({
               {file.diffError}
             </div>
           ) : file.fileDiff ? (
-            <DiffRows fileDiff={file.fileDiff} />
+            <DiffRows fileDiff={file.fileDiff} contentId={contentId} />
           ) : (
             <div className="p-5 text-sm text-fg-3">
               No diff loaded for this file.
@@ -356,6 +470,7 @@ function FileViewer({
           </div>
         ) : isMarkdown ? (
           <article
+            id={contentId}
             className="min-h-0 min-w-0 flex-1 overflow-auto bg-surface-app px-6 py-6 sm:px-10"
             data-testid="chat-markdown-viewer"
           >
@@ -364,15 +479,17 @@ function FileViewer({
             </div>
           </article>
         ) : (
-          <div className="min-h-0 flex-1 overflow-auto bg-[#100d0d] py-3 font-mono text-[15px] leading-7 text-[#f3f0eb]">
+          <div
+            id={contentId}
+            className="min-h-0 flex-1 overflow-auto bg-[#100d0d] py-3 font-mono text-[15px] leading-7 text-[#f3f0eb]"
+            style={{ counterReset: 'file-line' }}
+          >
             {lines.map((line, index) => (
               <div
                 key={index}
-                className="grid min-w-max grid-cols-[4.5rem_1fr] px-0 hover:bg-white/[0.03]"
+                className="grid min-w-max grid-cols-[4.5rem_1fr] px-0 before:select-none before:border-r before:border-white/10 before:pr-4 before:text-right before:text-[#8f8984] before:content-[counter(file-line)] hover:bg-white/[0.03]"
+                style={{ counterIncrement: 'file-line' }}
               >
-                <div className="select-none border-r border-white/10 pr-4 text-right text-[#8f8984]">
-                  {index + 1}
-                </div>
                 <pre className="m-0 px-4">
                   <code>{highlightedLine(line)}</code>
                 </pre>

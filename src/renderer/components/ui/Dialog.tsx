@@ -12,6 +12,8 @@ export interface DialogProps extends Omit<
   title?: ReactNode;
   /** Panel width in px. Defaults to the design system's 460px dialog width. */
   width?: number;
+  /** Optional fixed panel height, still bounded by the application viewport. */
+  height?: number;
   /** Fill the entire application viewport instead of rendering a centered dialog. */
   fullScreen?: boolean;
   onClose: () => void;
@@ -25,6 +27,7 @@ export interface DialogProps extends Omit<
 export function Dialog({
   title,
   width = 460,
+  height,
   fullScreen = false,
   onClose,
   footer,
@@ -49,7 +52,12 @@ export function Dialog({
         style={
           fullScreen
             ? { width: '100%', height: '100%' }
-            : { width, maxWidth: '90vw', maxHeight: '85vh' }
+            : {
+                width,
+                height,
+                maxWidth: '94vw',
+                maxHeight: '90vh',
+              }
         }
         className={`flex animate-[hn-rise_280ms_var(--ease-out)] flex-col overflow-hidden bg-surface-overlay ${
           fullScreen

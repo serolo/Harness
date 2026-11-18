@@ -6,7 +6,6 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  ArrowLeft,
   Bot,
   CheckCircle2,
   Folder,
@@ -23,12 +22,14 @@ import {
   Plus,
   Plug,
   RefreshCw,
+  Search,
   ShieldCheck,
   Settings2,
   SlidersHorizontal,
   TerminalSquare,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
@@ -89,6 +90,7 @@ export function SettingsPanel({
   );
   const [activeSection, setActiveSection] =
     useState<SettingsSectionId>('general');
+  const [settingsQuery, setSettingsQuery] = useState('');
   const [sshKeys, setSshKeys] = useState<GitSshKey[]>([]);
   const [sshError, setSshError] = useState<string | null>(null);
   const [githubAccounts, setGithubAccounts] = useState<GithubAccount[]>([]);
@@ -387,38 +389,23 @@ export function SettingsPanel({
       data-testid="settings-panel"
     >
       <div
-        className="electron-drag-region h-titlebar shrink-0 bg-surface-overlay"
-        data-testid="settings-native-titlebar-space"
-        aria-hidden="true"
-      />
-      <div className="flex h-14 shrink-0 items-center border-b border-border-1 px-5">
-        <div className="flex items-center gap-5">
-          {onClose ? (
-            <button
-              type="button"
-              data-testid="settings-close"
-              onClick={onClose}
-              className="flex items-center gap-2 text-sm font-medium text-fg-2 hover:text-fg-1"
-            >
-              <ArrowLeft className="h-4 w-4" aria-hidden />
-              Back
-            </button>
-          ) : null}
-          <div className="flex h-full items-end gap-7">
-            <ScopeTab
-              active={scope === 'user'}
-              onClick={() => setScope('user')}
-            >
-              User
-            </ScopeTab>
-            <ScopeTab
-              active={scope === 'repo'}
-              onClick={() => setScope('repo')}
-            >
-              Projects
-            </ScopeTab>
-          </div>
-        </div>
+        className="flex h-16 shrink-0 items-center justify-between border-b border-border-1 px-6"
+        data-testid="settings-header"
+      >
+        <h1 className="font-display text-xl font-semibold text-fg-1">
+          Settings
+        </h1>
+        {onClose ? (
+          <button
+            type="button"
+            data-testid="settings-close"
+            aria-label="Close settings"
+            onClick={onClose}
+            className="grid h-9 w-9 place-items-center rounded-2 text-fg-2 transition-colors hover:bg-bg-3 hover:text-fg-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <X className="h-5 w-5" aria-hidden />
+          </button>
+        ) : null}
       </div>
 
       {error ? (
@@ -432,22 +419,57 @@ export function SettingsPanel({
 
       <SettingsIssuesBanner issues={issues} />
 
-      <div className="grid min-h-0 flex-1 grid-cols-[260px_1fr]">
+      <div className="grid min-h-0 flex-1 grid-cols-[300px_minmax(0,1fr)]">
         <aside
-          className="min-h-0 overflow-y-auto border-r border-border-1 bg-surface-panel px-2 py-3"
+          className="min-h-0 overflow-y-auto border-r border-border-1 bg-surface-panel px-5 py-5"
           data-testid="settings-nav-scroll"
         >
+          <label className="relative mb-4 block">
+            <span className="sr-only">Search settings</span>
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-3"
+              aria-hidden
+            />
+            <input
+              type="search"
+              value={settingsQuery}
+              onChange={(event) => setSettingsQuery(event.target.value)}
+              placeholder="Search"
+              className="h-11 w-full rounded-3 border border-transparent bg-bg-3 pl-10 pr-3 text-sm text-fg-1 outline-none placeholder:text-fg-3 focus:border-accent focus:ring-2 focus:ring-accent/20"
+              data-testid="settings-search"
+            />
+          </label>
+
+          <div
+            className="mb-5 grid grid-cols-2 rounded-3 bg-bg-3 p-1"
+            aria-label="Settings scope"
+          >
+            <ScopeTab
+              active={scope === 'user'}
+              onClick={() => setScope('user')}
+            >
+              User
+            </ScopeTab>
+            <ScopeTab
+              active={scope === 'repo'}
+              onClick={() => setScope('repo')}
+            >
+              Projects
+            </ScopeTab>
+          </div>
+
           {scope === 'user' ? (
             <SettingsNav
               active={activeSection}
               onSelect={setActiveSection}
-              scope={scope}
+              query={settingsQuery}
             />
           ) : (
             <ProjectSettingsNav
               projects={projects}
               selectedProjectId={selectedProjectId}
               onSelect={setSelectedProjectId}
+              query={settingsQuery}
             />
           )}
         </aside>
@@ -485,7 +507,7 @@ export function SettingsPanel({
               No settings available.
             </div>
           ) : (
-            <div className="mx-auto w-full max-w-[980px] px-10 py-10">
+            <div className="mx-auto w-full max-w-[1080px] px-10 py-9">
               {activeSection === 'general' ? (
                 <SettingsSection
                   title="General"
@@ -764,9 +786,9 @@ function ScopeTab({
     <button
       type="button"
       onClick={onClick}
-      className={`h-14 border-b-2 px-1 pt-1 text-sm font-semibold ${
+      className={`h-9 rounded-2 border px-3 text-sm font-semibold transition-colors ${
         active
-          ? 'border-fg-1 text-fg-1'
+          ? 'border-fg-1 bg-surface-overlay text-fg-1 shadow-1'
           : 'border-transparent text-fg-2 hover:text-fg-1'
       }`}
     >
@@ -778,21 +800,60 @@ function ScopeTab({
 function SettingsNav({
   active,
   onSelect,
+  query,
 }: {
   active: SettingsSectionId;
   onSelect: (id: SettingsSectionId) => void;
-  scope: 'user' | 'repo';
+  query: string;
 }): React.JSX.Element {
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const visibleItems = PRIMARY_NAV.filter((item) =>
+    SECTION_LABELS[item.id].toLocaleLowerCase().includes(normalizedQuery),
+  );
+  const firstGroup = visibleItems.filter((item) =>
+    [
+      'general',
+      'models',
+      'agents',
+      'environment',
+      'integrations',
+      'git',
+    ].includes(item.id),
+  );
+  const secondGroup = visibleItems.filter((item) =>
+    ['appearance', 'privacy', 'advanced'].includes(item.id),
+  );
+
   return (
-    <nav className="space-y-1">
-      {PRIMARY_NAV.map((item) => (
-        <NavButton
-          key={item.id}
-          item={item}
-          active={active === item.id}
-          onClick={() => onSelect(item.id)}
-        />
-      ))}
+    <nav aria-label="Settings sections">
+      <div className="space-y-1">
+        {firstGroup.map((item) => (
+          <NavButton
+            key={item.id}
+            item={item}
+            active={active === item.id}
+            onClick={() => onSelect(item.id)}
+          />
+        ))}
+      </div>
+      {firstGroup.length > 0 && secondGroup.length > 0 ? (
+        <div className="my-4 border-t border-border-1" />
+      ) : null}
+      <div className="space-y-1">
+        {secondGroup.map((item) => (
+          <NavButton
+            key={item.id}
+            item={item}
+            active={active === item.id}
+            onClick={() => onSelect(item.id)}
+          />
+        ))}
+      </div>
+      {visibleItems.length === 0 ? (
+        <p className="px-3 py-5 text-center text-xs text-fg-3">
+          No settings match “{query.trim()}”.
+        </p>
+      ) : null}
     </nav>
   );
 }
@@ -801,15 +862,23 @@ function ProjectSettingsNav({
   projects,
   selectedProjectId,
   onSelect,
+  query,
 }: {
   projects: Project[];
   selectedProjectId: string | null;
   onSelect: (projectId: string) => void;
+  query: string;
 }): React.JSX.Element {
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const visibleProjects = projects.filter(
+    (project) =>
+      project.name.toLocaleLowerCase().includes(normalizedQuery) ||
+      project.repoPath.toLocaleLowerCase().includes(normalizedQuery),
+  );
   return (
     <nav data-testid="repo-project-list">
       <div className="space-y-1">
-        {projects.map((project) => (
+        {visibleProjects.map((project) => (
           <button
             key={project.id}
             type="button"
@@ -832,8 +901,12 @@ function ProjectSettingsNav({
             </span>
           </button>
         ))}
-        {projects.length === 0 ? (
-          <p className="px-3 py-2 text-xs text-fg-3">No projects added yet.</p>
+        {visibleProjects.length === 0 ? (
+          <p className="px-3 py-5 text-center text-xs text-fg-3">
+            {projects.length === 0
+              ? 'No projects added yet.'
+              : `No projects match “${query.trim()}”.`}
+          </p>
         ) : null}
       </div>
     </nav>
@@ -955,7 +1028,7 @@ function RepoSettingsContent({
 
   return (
     <div
-      className="mx-auto w-full max-w-[980px] px-10 py-10"
+      className="mx-auto w-full max-w-[1080px] px-10 py-9"
       data-testid="repo-settings-content"
     >
       <div className="mb-9">
@@ -1579,8 +1652,10 @@ function NavButton({
       type="button"
       data-testid={`settings-nav-${item.id}`}
       onClick={onClick}
-      className={`flex h-10 w-full items-center gap-3 rounded-2 px-3 text-left text-sm font-medium ${
-        active ? 'bg-bg-4 text-fg-1' : 'text-fg-2 hover:bg-bg-3 hover:text-fg-1'
+      className={`flex h-11 w-full items-center gap-3 rounded-2 px-3 text-left text-sm font-medium transition-colors ${
+        active
+          ? 'bg-bg-4 text-fg-1 shadow-1'
+          : 'text-fg-2 hover:bg-bg-3 hover:text-fg-1'
       }`}
     >
       <Icon className="h-4 w-4" aria-hidden />

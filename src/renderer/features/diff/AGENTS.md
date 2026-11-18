@@ -20,8 +20,9 @@
   retained stash and recovery message remain actionable.
 - The workbench itself never owns a page-level scrollbar. Unstaged, Staged, History, All Files,
   comments, and Monaco own their local scrolling so one pane never moves the others. The default
-  app layout gives Git twice the vertical flex of Tasks and Terminal, but user resizing remains
-  authoritative.
+  app layout shows it as a full-height right-hand tool, and user width resizing remains
+  authoritative. The titlebar Files action requests All Files directly; the GitHub action requests
+  Changes, without creating a second filesystem browser.
 - Keep splitters between the change lists/File Changes and between Unstaged/Staged mouse- and
   keyboard-accessible. Commit Description is deliberately content-sized and must not receive a
   resize handle; File Changes consumes the remaining height.

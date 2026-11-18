@@ -57,12 +57,12 @@ export function SettingRow({
 
   return (
     <div
-      className="grid min-h-[92px] grid-cols-[minmax(0,1fr)_240px] items-center gap-8 py-5"
+      className="grid min-h-[104px] grid-cols-[minmax(0,1fr)_minmax(220px,320px)] items-center gap-10 py-5"
       data-testid={`setting-row-${field.keyPath}`}
     >
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
-          <span className="truncate text-base font-semibold text-fg-1">
+          <span className="truncate text-base font-medium text-fg-1">
             {field.label}
           </span>
           <ProvenanceBadge layer={effectiveLayer} />

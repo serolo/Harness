@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ChevronRight, FolderGit2, Plus } from 'lucide-react';
+import { ChevronRight, FolderGit2, Plus, Trash2 } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
 import type { Project } from '@shared/models';
+import { invoke } from '@renderer/ipc';
 import { useWorkspacesStore } from '@renderer/stores/workspaces';
 import { useWorkspaces } from './hooks';
 import { WorkspaceItem } from './WorkspaceItem';
@@ -19,6 +21,7 @@ export function ProjectGroup({
   onNewWorkspace,
 }: ProjectGroupProps): React.JSX.Element {
   const [expanded, setExpanded] = useState(defaultExpanded);
+  const queryClient = useQueryClient();
   const [openPrByWorkspace, setOpenPrByWorkspace] = useState<
     Record<string, boolean>
   >({});
@@ -39,6 +42,7 @@ export function ProjectGroup({
   const setProjectWorkspaces = useWorkspacesStore(
     (s) => s.setProjectWorkspaces,
   );
+  const removeProject = useWorkspacesStore((s) => s.removeProject);
 
   useEffect(() => {
     if (data !== undefined) {
@@ -66,6 +70,30 @@ export function ProjectGroup({
     },
     [],
   );
+
+  async function handleRemoveProject(): Promise<void> {
+    if (visibleWorkspaces.length > 0) {
+      window.alert(
+        `Archive ${visibleWorkspaces.length === 1 ? 'the active workspace' : `all ${visibleWorkspaces.length} active workspaces`} before removing “${project.name}” from Harness.`,
+      );
+      return;
+    }
+    const confirmed = window.confirm(
+      `Remove “${project.name}” from Harness?\n\nThe repository and archived chat history will stay on disk.`,
+    );
+    if (!confirmed) return;
+    try {
+      await invoke('project:remove', { projectId: project.id });
+      removeProject(project.id);
+      queryClient.setQueryData<Project[]>(['projects'], (current) =>
+        current?.filter((candidate) => candidate.id !== project.id),
+      );
+      void queryClient.invalidateQueries({ queryKey: ['projects'] });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      window.alert(`Failed to remove project: ${message}`);
+    }
+  }
 
   return (
     <section data-testid="project-group" data-project-id={project.id}>
@@ -105,6 +133,20 @@ export function ProjectGroup({
           data-testid="project-new-workspace"
         >
           <Plus className="h-4 w-4" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          onClick={() => void handleRemoveProject()}
+          className="mr-1 rounded-1 p-1.5 text-fg-3 opacity-0 transition-all hover:bg-danger-muted hover:text-danger focus:opacity-100 group-hover:opacity-100"
+          aria-label={`Remove project ${project.name}`}
+          title={
+            visibleWorkspaces.length > 0
+              ? 'Archive all workspaces before removing this project'
+              : 'Remove project from Harness'
+          }
+          data-testid="project-remove"
+        >
+          <Trash2 className="h-4 w-4" aria-hidden="true" />
         </button>
       </div>
 

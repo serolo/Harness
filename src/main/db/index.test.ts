@@ -79,7 +79,7 @@ const UUID_V7 =
   /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 describe('migration runner (fresh temp DB)', () => {
-  it('applies all migrations: user_version becomes 23 and additive columns exist', () => {
+  it('applies all migrations: user_version becomes 24 and additive columns exist', () => {
     db = openDb(dbFile);
     expect(existsSync(dbFile)).toBe(true);
 
@@ -88,7 +88,7 @@ describe('migration runner (fresh temp DB)', () => {
     try {
       // A fresh database applies every registered migration through 0021.
       const version = raw.pragma('user_version', { simple: true });
-      expect(version).toBe(23);
+      expect(version).toBe(24);
 
       const tables = raw
         .prepare(
@@ -135,6 +135,7 @@ describe('migration runner (fresh temp DB)', () => {
         raw.pragma('table_info(projects)') as Array<{ name: string }>
       ).map((column) => column.name);
       expect(projectColumns).toContain('directory_name');
+      expect(projectColumns).toContain('archived_at');
     } finally {
       raw.close();
     }
@@ -165,7 +166,7 @@ describe('migration runner (fresh temp DB)', () => {
 
     const raw = new BetterSqlite3(dbFile, { readonly: true });
     try {
-      expect(raw.pragma('user_version', { simple: true })).toBe(23);
+      expect(raw.pragma('user_version', { simple: true })).toBe(24);
       // Exactly one projects table — a double-apply would have thrown "table already exists".
       const count = raw
         .prepare(
@@ -220,6 +221,25 @@ describe('ProjectsRepo CRUD round-trip', () => {
     const list = await repo.list();
     // UUIDv7 is time-sortable and ordered created_at desc, id desc → newest first.
     expect(list.map((p) => p.id)).toEqual([b.id, a.id]);
+  });
+
+  it('soft-removes a project from active reads without deleting its row', async () => {
+    db = openDb(dbFile);
+    const repo = new ProjectsRepo(db);
+    const created = await repo.create(projectInput({ name: 'removable' }));
+
+    await expect(repo.archive(created.id)).resolves.toBe(true);
+    await expect(repo.archive(created.id)).resolves.toBe(false);
+    expect(await repo.getById(created.id)).toBeNull();
+    expect(await repo.list()).toEqual([]);
+
+    const stored = await db
+      .selectFrom('projects')
+      .select(['id', 'archived_at'])
+      .where('id', '=', created.id)
+      .executeTakeFirstOrThrow();
+    expect(stored.id).toBe(created.id);
+    expect(stored.archived_at).toEqual(expect.any(Number));
   });
 
   it('persists a stable collision-safe directory name', async () => {

@@ -1,7 +1,7 @@
 // Renderer AppLayout structure and adjustable pane interactions.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import { AppLayout } from '@renderer/app/AppLayout';
 import { Providers } from '@renderer/app/providers';
@@ -53,7 +53,7 @@ describe('AppLayout structure', () => {
     installApi();
   });
 
-  it('renders the three-pane layout with chat, Git changes, and workspace tools', () => {
+  it('renders with the right workbench closed and exposes the primary tool actions', () => {
     render(
       <Providers>
         <AppLayout />
@@ -69,34 +69,33 @@ describe('AppLayout structure', () => {
       'shrink-0',
     );
     expect(screen.getByTestId('left-pane')).not.toHaveClass('border-r');
-    expect(screen.getByTestId('right-pane')).toHaveClass(
-      'min-w-[240px]',
-      'shrink-0',
-    );
+    expect(screen.queryByTestId('right-pane')).not.toBeInTheDocument();
     expect(screen.getByTestId('left-resize-handle')).toHaveClass(
       'w-px',
       'bg-border-2',
     );
-    expect(screen.getByTestId('right-resize-handle')).toHaveClass(
-      'w-px',
-      'bg-border-2',
-    );
+    expect(screen.queryByTestId('right-resize-handle')).not.toBeInTheDocument();
     expect(screen.queryByTestId('left-divider-line')).not.toBeInTheDocument();
     expect(screen.queryByTestId('right-divider-line')).not.toBeInTheDocument();
     expect(
       screen.getByText('Select a workspace to begin.'),
     ).toBeInTheDocument();
-    expect(
-      screen.getByText('Select a workspace to view its diff.'),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText('Select a workspace to view its tasks.'),
-    ).toBeInTheDocument();
+    for (const tool of [
+      'git',
+      'terminal',
+      'tasks',
+      'jira',
+      'pull-request',
+      'files',
+    ]) {
+      expect(screen.getByTestId(`right-tool-${tool}`)).toBeInTheDocument();
+    }
+    expect(screen.getByTestId('right-tool-more')).toBeInTheDocument();
     expect(screen.queryByText('Context panel')).not.toBeInTheDocument();
     expect(screen.queryByTestId('ipc-health')).not.toBeInTheDocument();
   });
 
-  it('toggles the left and right panes independently while preserving the center', () => {
+  it('toggles the left pane and opens or closes a selected right tool', () => {
     render(
       <Providers>
         <AppLayout />
@@ -104,21 +103,21 @@ describe('AppLayout structure', () => {
     );
 
     expect(screen.getByTestId('left-pane')).toBeInTheDocument();
-    expect(screen.getByTestId('right-pane')).toBeInTheDocument();
+    expect(screen.queryByTestId('right-pane')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('toggle-left-pane'));
     expect(screen.queryByTestId('left-pane')).not.toBeInTheDocument();
-    expect(screen.getByTestId('right-pane')).toBeInTheDocument();
-    expect(screen.getByTestId('center-pane')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId('toggle-right-pane'));
     expect(screen.queryByTestId('right-pane')).not.toBeInTheDocument();
     expect(screen.getByTestId('center-pane')).toBeInTheDocument();
 
+    fireEvent.click(screen.getByTestId('right-tool-terminal'));
+    expect(screen.getByTestId('right-pane')).toHaveClass('flex');
+    expect(screen.getByTestId('center-pane')).toBeInTheDocument();
+
     fireEvent.click(screen.getByTestId('toggle-left-pane'));
-    fireEvent.click(screen.getByTestId('toggle-right-pane'));
+    fireEvent.click(screen.getByTestId('right-tool-terminal'));
     expect(screen.getByTestId('left-pane')).toBeInTheDocument();
-    expect(screen.getByTestId('right-pane')).toBeInTheDocument();
+    expect(screen.getByTestId('right-pane')).toHaveClass('hidden');
   });
 
   it('resizes both side panes by drag or accessible keyboard dividers', () => {
@@ -127,6 +126,8 @@ describe('AppLayout structure', () => {
         <AppLayout />
       </Providers>,
     );
+
+    fireEvent.click(screen.getByTestId('right-tool-git'));
 
     expect(screen.getByTestId('left-pane')).toHaveStyle({ width: '280px' });
     fireEvent.keyDown(screen.getByTestId('left-resize-handle'), {
@@ -177,50 +178,66 @@ describe('AppLayout structure', () => {
 
     expect(screen.getByTestId('left-pane')).toHaveStyle({ width: '320px' });
     expect(screen.getByTestId('center-pane')).toHaveClass('min-w-[560px]');
-    expect(screen.getByTestId('right-pane')).toHaveStyle({ width: '360px' });
+    expect(screen.queryByTestId('right-pane')).not.toBeInTheDocument();
   });
 
-  it('resizes the stacked Git and workspace-tools panes', () => {
+  it('shows one full-height right tool at a time and routes Files to All Files', async () => {
     render(
       <Providers>
         <AppLayout />
       </Providers>,
     );
 
-    expect(screen.getByTestId('right-git-pane')).toHaveClass(
-      'flex-[2]',
-      'basis-0',
+    fireEvent.click(screen.getByTestId('right-tool-files'));
+    expect(screen.getByTestId('right-git-pane')).toHaveClass('h-full');
+    expect(screen.queryByTestId('right-tasks-pane')).not.toBeInTheDocument();
+    expect(screen.getByTestId('right-panel-header')).toHaveTextContent('Files');
+    expect(screen.getByTestId('right-pane')).toHaveClass(
+      'max-[1199px]:absolute',
+      'max-[1199px]:right-0',
     );
-    expect(screen.getByTestId('right-tasks-pane')).toHaveClass(
-      'flex-1',
-      'basis-0',
-    );
-    fireEvent.keyDown(screen.getByTestId('tasks-resize-handle'), {
-      key: 'ArrowUp',
-    });
-    expect(screen.getByTestId('right-tasks-pane')).toHaveStyle({
-      height: '240px',
-    });
-    fireEvent.mouseDown(screen.getByTestId('tasks-resize-handle'), {
-      clientY: 240,
-    });
-    fireEvent.mouseMove(window, { clientY: 200 });
-    fireEvent.mouseUp(window);
-    expect(screen.getByTestId('right-tasks-pane')).toHaveStyle({
-      height: '280px',
-    });
-    fireEvent.mouseDown(screen.getByTestId('tasks-resize-handle'), {
-      clientY: 280,
-    });
-    fireEvent.mouseMove(window, { clientY: -320 });
-    fireEvent.mouseUp(window);
-    expect(screen.getByTestId('right-tasks-pane')).toHaveStyle({
-      height: '880px',
-    });
 
-    expect(screen.queryByTestId('right-terminal-pane')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('right-tool-tasks'));
+    expect(screen.getByTestId('right-git-pane')).toHaveClass('hidden');
+    expect(screen.getByTestId('right-tasks-pane')).toHaveClass('h-full');
+    expect(screen.getByTestId('right-panel-header')).toHaveTextContent('Tasks');
     expect(
-      screen.queryByTestId('terminal-resize-handle'),
+      await screen.findByTestId('tasks-empty-workspace'),
+    ).toBeInTheDocument();
+  });
+
+  it('opens overflow tools and returns focus to More when the panel closes', async () => {
+    render(
+      <Providers>
+        <AppLayout />
+      </Providers>,
+    );
+
+    const moreButton = screen.getByTestId('right-tool-more');
+    fireEvent.click(moreButton);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(
+      screen.queryByTestId('right-tool-more-menu'),
     ).not.toBeInTheDocument();
+    expect(moreButton).toHaveFocus();
+
+    fireEvent.click(moreButton);
+    fireEvent.mouseDown(document.body);
+    expect(
+      screen.queryByTestId('right-tool-more-menu'),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(moreButton);
+    fireEvent.click(screen.getByTestId('right-tool-knowledge'));
+
+    expect(screen.getByTestId('right-panel-header')).toHaveTextContent(
+      'Knowledge',
+    );
+    expect(
+      screen.queryByTestId('right-tool-more-menu'),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('close-right-pane'));
+    await waitFor(() => expect(moreButton).toHaveFocus());
   });
 });

@@ -2242,6 +2242,37 @@ export function registerIpc(ctx: AppContext): void {
   // project:list — all registered projects, newest first.
   handle('project:list', async () => new ProjectsRepo(ctx.db).list());
 
+  // project:remove — soft-remove an inactive project. Repository files and durable
+  // workspace/chat history remain untouched; live workspaces must be archived first.
+  handle('project:remove', async (req) => {
+    assertProjectId(req.projectId);
+    const projects = new ProjectsRepo(ctx.db);
+    const project = await projects.getById(req.projectId);
+    if (project === null) {
+      throw new AppError('not_found', 'project not found', {
+        projectId: req.projectId,
+      });
+    }
+    const workspaces = await new WorkspacesRepo(ctx.db).listByProject(
+      req.projectId,
+    );
+    const activeWorkspaceCount = workspaces.filter(
+      (workspace) => workspace.status !== 'archived',
+    ).length;
+    if (activeWorkspaceCount > 0) {
+      throw new AppError(
+        'conflict',
+        `archive ${activeWorkspaceCount} active workspace${activeWorkspaceCount === 1 ? '' : 's'} before removing this project`,
+        { projectId: req.projectId, activeWorkspaceCount },
+      );
+    }
+    if (!(await projects.archive(req.projectId))) {
+      throw new AppError('not_found', 'project not found', {
+        projectId: req.projectId,
+      });
+    }
+  });
+
   // project:listBranches — refresh origin refs first, then list all local + origin
   // branches that can be used as workspace base refs.
   handle('project:listBranches', async (req) => {

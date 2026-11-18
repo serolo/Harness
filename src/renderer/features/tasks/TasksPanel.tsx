@@ -40,7 +40,18 @@ export interface TasksPanelProps {
   onJiraOpenHandled?: () => void;
   onConfigureActions?: () => void;
   workspacePr?: PrSummary | null;
+  requestedTab?: WorkspaceToolTab;
+  showTabBar?: boolean;
 }
+
+export type WorkspaceToolTab =
+  | 'terminal'
+  | 'tasks'
+  | 'agents'
+  | 'skills'
+  | 'knowledge'
+  | 'jira'
+  | 'pull-request';
 
 /** The open form dialog: create, or edit a specific task (optionally on the schedule field). */
 type FormState =
@@ -58,6 +69,8 @@ export function TasksPanel({
   onJiraOpenHandled = () => {},
   onConfigureActions = () => {},
   workspacePr = null,
+  requestedTab,
+  showTabBar = true,
 }: TasksPanelProps): React.JSX.Element {
   const { tasks, loading, error, updateTask, deleteTask, runNow, markDone } =
     useTasks(workspaceId);
@@ -67,15 +80,9 @@ export function TasksPanel({
     string,
     string
   > | null>(null);
-  const [activeTab, setActiveTab] = useState<
-    | 'terminal'
-    | 'tasks'
-    | 'agents'
-    | 'skills'
-    | 'knowledge'
-    | 'jira'
-    | 'pull-request'
-  >('terminal');
+  const [activeTab, setActiveTab] = useState<WorkspaceToolTab>(
+    requestedTab ?? 'terminal',
+  );
   const [terminalWorkspaceIds, setTerminalWorkspaceIds] = useState<string[]>(
     [],
   );
@@ -87,6 +94,10 @@ export function TasksPanel({
     setExpandedKnowledgeFolders(new Set());
   }, [projectId]);
 
+  useEffect(() => {
+    if (requestedTab) setActiveTab(requestedTab);
+  }, [requestedTab]);
+
   const hasOpenPullRequest = workspacePr?.state?.toLowerCase() === 'open';
 
   useEffect(() => {
@@ -94,11 +105,11 @@ export function TasksPanel({
   }, [knowledgeReviewRequestId]);
 
   useEffect(() => {
-    if (pullRequestOpenRequestId > 0 && hasOpenPullRequest) {
+    if (pullRequestOpenRequestId > 0) {
       setActiveTab('pull-request');
       onPullRequestOpenHandled();
     }
-  }, [hasOpenPullRequest, onPullRequestOpenHandled, pullRequestOpenRequestId]);
+  }, [onPullRequestOpenHandled, pullRequestOpenRequestId]);
 
   useEffect(() => {
     if (jiraOpenRequestId > 0) {
@@ -106,12 +117,6 @@ export function TasksPanel({
       onJiraOpenHandled();
     }
   }, [jiraOpenRequestId, onJiraOpenHandled]);
-
-  useEffect(() => {
-    if (activeTab === 'pull-request' && !hasOpenPullRequest) {
-      setActiveTab('terminal');
-    }
-  }, [activeTab, hasOpenPullRequest]);
 
   useEffect(() => {
     if (activeTab !== 'terminal' || !workspaceId) return;
@@ -210,59 +215,59 @@ export function TasksPanel({
       className="flex h-full min-h-0 flex-col bg-surface-app"
       data-testid="tasks-panel"
     >
-      <PanelTabBar
-        label="Workspace tools"
-        testId="workspace-tools-header"
-        actions={
-          activeTab === 'tasks' ? (
-            <Button
-              variant="primary"
-              size="sm"
-              data-testid="task-new"
-              onClick={() => setForm({ kind: 'create' })}
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden />
-              New task
-            </Button>
-          ) : null
-        }
-      >
-        <PanelTab
-          active={activeTab === 'terminal'}
-          testId="workspace-tab-terminal"
-          onClick={() => setActiveTab('terminal')}
+      {showTabBar ? (
+        <PanelTabBar
+          label="Workspace tools"
+          testId="workspace-tools-header"
+          actions={
+            activeTab === 'tasks' ? (
+              <Button
+                variant="primary"
+                size="sm"
+                data-testid="task-new"
+                onClick={() => setForm({ kind: 'create' })}
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden />
+                New task
+              </Button>
+            ) : null
+          }
         >
-          Terminal
-        </PanelTab>
-        <PanelTab
-          active={activeTab === 'tasks'}
-          testId="workspace-tab-tasks"
-          onClick={() => setActiveTab('tasks')}
-        >
-          Tasks
-        </PanelTab>
-        <PanelTab
-          active={activeTab === 'agents'}
-          testId="workspace-tab-agents"
-          onClick={() => setActiveTab('agents')}
-        >
-          Agents
-        </PanelTab>
-        <PanelTab
-          active={activeTab === 'skills'}
-          testId="workspace-tab-skills"
-          onClick={() => setActiveTab('skills')}
-        >
-          Skills
-        </PanelTab>
-        <PanelTab
-          active={activeTab === 'jira'}
-          testId="workspace-tab-jira"
-          onClick={() => setActiveTab('jira')}
-        >
-          Jira
-        </PanelTab>
-        {hasOpenPullRequest ? (
+          <PanelTab
+            active={activeTab === 'terminal'}
+            testId="workspace-tab-terminal"
+            onClick={() => setActiveTab('terminal')}
+          >
+            Terminal
+          </PanelTab>
+          <PanelTab
+            active={activeTab === 'tasks'}
+            testId="workspace-tab-tasks"
+            onClick={() => setActiveTab('tasks')}
+          >
+            Tasks
+          </PanelTab>
+          <PanelTab
+            active={activeTab === 'agents'}
+            testId="workspace-tab-agents"
+            onClick={() => setActiveTab('agents')}
+          >
+            Agents
+          </PanelTab>
+          <PanelTab
+            active={activeTab === 'skills'}
+            testId="workspace-tab-skills"
+            onClick={() => setActiveTab('skills')}
+          >
+            Skills
+          </PanelTab>
+          <PanelTab
+            active={activeTab === 'jira'}
+            testId="workspace-tab-jira"
+            onClick={() => setActiveTab('jira')}
+          >
+            Jira
+          </PanelTab>
           <PanelTab
             active={activeTab === 'pull-request'}
             testId="workspace-tab-pull-request"
@@ -270,15 +275,27 @@ export function TasksPanel({
           >
             Pull Request
           </PanelTab>
-        ) : null}
-        <PanelTab
-          active={activeTab === 'knowledge'}
-          testId="workspace-tab-knowledge"
-          onClick={() => setActiveTab('knowledge')}
-        >
-          Knowledge
-        </PanelTab>
-      </PanelTabBar>
+          <PanelTab
+            active={activeTab === 'knowledge'}
+            testId="workspace-tab-knowledge"
+            onClick={() => setActiveTab('knowledge')}
+          >
+            Knowledge
+          </PanelTab>
+        </PanelTabBar>
+      ) : activeTab === 'tasks' ? (
+        <div className="flex h-11 shrink-0 items-center justify-end border-b border-border-1 px-3">
+          <Button
+            variant="primary"
+            size="sm"
+            data-testid="task-new"
+            onClick={() => setForm({ kind: 'create' })}
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden />
+            New task
+          </Button>
+        </div>
+      ) : null}
 
       <div
         className={`min-h-0 flex-1 ${activeTab === 'terminal' ? '' : 'hidden'}`}
@@ -308,8 +325,26 @@ export function TasksPanel({
         <SkillsPanel workspaceId={workspaceId} />
       ) : activeTab === 'jira' ? (
         <JiraPanel workspaceId={workspaceId} projectId={projectId} />
-      ) : activeTab === 'pull-request' && workspacePr ? (
-        <PullRequestPanel workspaceId={workspaceId} pullRequest={workspacePr} />
+      ) : activeTab === 'pull-request' ? (
+        hasOpenPullRequest && workspacePr ? (
+          <PullRequestPanel
+            workspaceId={workspaceId}
+            pullRequest={workspacePr}
+          />
+        ) : (
+          <div
+            className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-8 text-center"
+            data-testid="pull-request-unavailable"
+          >
+            <p className="text-sm font-semibold text-fg-1">
+              No pull request found
+            </p>
+            <p className="max-w-sm text-xs leading-relaxed text-fg-3">
+              Push this workspace branch and create a pull request to review it
+              here.
+            </p>
+          </div>
+        )
       ) : activeTab === 'knowledge' ? (
         <WorkspaceKnowledgeStatus
           projectId={projectId}

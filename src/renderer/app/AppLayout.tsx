@@ -278,7 +278,7 @@ export function AppLayout(): React.JSX.Element {
   const [rightPaneWidth, setRightPaneWidth] = useState(() =>
     readStoredPaneWidth('right'),
   );
-  const [activeRightTool, setActiveRightTool] = useState<RightTool>('terminal');
+  const [activeRightTool, setActiveRightTool] = useState<RightTool>('activity');
   const [rightWorkbenchMounted, setRightWorkbenchMounted] =
     useState(rightPaneOpen);
   const [workspaceToolsMounted, setWorkspaceToolsMounted] =
@@ -499,6 +499,11 @@ export function AppLayout(): React.JSX.Element {
     label: string;
     icon: React.JSX.Element;
   }> = [
+    {
+      tool: 'activity',
+      label: 'Live session',
+      icon: <Activity className="h-4 w-4" aria-hidden="true" />,
+    },
     {
       tool: 'git',
       label: 'GitHub',

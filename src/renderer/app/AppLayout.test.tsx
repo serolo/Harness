@@ -81,6 +81,7 @@ describe('AppLayout structure', () => {
       screen.getByText('Select a workspace to begin.'),
     ).toBeInTheDocument();
     for (const tool of [
+      'activity',
       'git',
       'terminal',
       'tasks',

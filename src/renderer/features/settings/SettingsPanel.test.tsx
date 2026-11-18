@@ -88,6 +88,7 @@ const EFFECTIVE: EffectiveSettings = {
   },
   jira: {
     projectKeys: [],
+    customFields: [],
     statusColors: [
       { status: 'To Do', color: 'gray' },
       { status: 'Ready For QA', color: 'orange' },
@@ -908,6 +909,96 @@ describe('SettingsPanel writes', () => {
 
     expect(screen.getByTestId('jira-status-colors-error')).toHaveTextContent(
       'Each Jira status name must be unique.',
+    );
+  });
+
+  it('validates and saves repository Jira detail-field mappings', async () => {
+    const { api } = installApi();
+    render(<SettingsPanel />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Projects' }));
+    fireEvent.click(await screen.findByTestId('repo-settings-tab-jira'));
+    fireEvent.click(screen.getByTestId('jira-custom-field-add'));
+    fireEvent.change(screen.getByTestId('jira-custom-field-id-0'), {
+      target: { value: 'customfield_10482' },
+    });
+    fireEvent.change(screen.getByTestId('jira-custom-field-label-0'), {
+      target: { value: 'Acceptance Criteria' },
+    });
+    fireEvent.change(screen.getByTestId('jira-custom-field-section-0'), {
+      target: { value: 'key-details' },
+    });
+    fireEvent.click(screen.getByTestId('jira-custom-fields-save'));
+
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('settings:setProject', {
+        projectId: 'project-1',
+        keyPath: 'jira.customFields',
+        value: [
+          {
+            fieldId: 'customfield_10482',
+            label: 'Acceptance Criteria',
+            section: 'key-details',
+          },
+        ],
+      }),
+    );
+  });
+
+  it('removes an existing repository Jira detail-field mapping', async () => {
+    const projectEffective = structuredClone(EFFECTIVE);
+    projectEffective.jira.customFields = [
+      {
+        fieldId: 'customfield_10482',
+        label: 'Acceptance Criteria',
+        section: 'key-details',
+      },
+    ];
+    const { api } = installApi([], projectEffective);
+    render(<SettingsPanel />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Projects' }));
+    fireEvent.click(await screen.findByTestId('repo-settings-tab-jira'));
+    expect(screen.getByTestId('jira-custom-field-id-0')).toHaveValue(
+      'customfield_10482',
+    );
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Remove Acceptance Criteria' }),
+    );
+    expect(screen.queryByTestId('jira-custom-field-id-0')).toBeNull();
+    fireEvent.click(screen.getByTestId('jira-custom-fields-save'));
+
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('settings:setProject', {
+        projectId: 'project-1',
+        keyPath: 'jira.customFields',
+        value: [],
+      }),
+    );
+  });
+
+  it('rejects unsafe Jira detail-field IDs before saving', async () => {
+    const { api } = installApi();
+    render(<SettingsPanel />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Projects' }));
+    fireEvent.click(await screen.findByTestId('repo-settings-tab-jira'));
+    fireEvent.click(screen.getByTestId('jira-custom-field-add'));
+    fireEvent.change(screen.getByTestId('jira-custom-field-id-0'), {
+      target: { value: '--fields' },
+    });
+    fireEvent.change(screen.getByTestId('jira-custom-field-label-0'), {
+      target: { value: 'Unsafe' },
+    });
+    fireEvent.click(screen.getByTestId('jira-custom-fields-save'));
+
+    expect(screen.getByTestId('jira-custom-fields-error')).toHaveTextContent(
+      'Use customfield_N IDs',
+    );
+    expect(api.invoke).not.toHaveBeenCalledWith(
+      'settings:setProject',
+      expect.objectContaining({ keyPath: 'jira.customFields' }),
     );
   });
 

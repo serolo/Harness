@@ -147,6 +147,7 @@ function makeSettings(setupScript: string): EffectiveSettings {
     jira: {
       projectKeys: [],
       statusColors: [],
+      customFields: [],
     },
     delegation: {
       bulkReader: {

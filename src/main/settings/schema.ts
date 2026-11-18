@@ -272,6 +272,53 @@ const jiraStatusColorsSchema = z
     });
   });
 
+const jiraCustomFieldSchema = z.object({
+  fieldId: z
+    .string()
+    .regex(
+      /^customfield_[1-9][0-9]{0,9}$/,
+      'Jira custom field IDs must match customfield_N',
+    ),
+  label: z
+    .string()
+    .trim()
+    .min(1)
+    .max(80)
+    .refine(
+      (label) => !/[\p{Cc}\p{Cf}]/u.test(label),
+      'Jira custom field labels cannot contain control characters',
+    ),
+  section: z.enum(['key-details', 'details']),
+});
+
+const jiraCustomFieldsSchema = z
+  .array(jiraCustomFieldSchema)
+  .max(40)
+  .superRefine((rules, ctx) => {
+    const fieldIds = new Set<string>();
+    const labels = new Set<string>();
+    rules.forEach((rule, index) => {
+      if (fieldIds.has(rule.fieldId)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Duplicate Jira custom field ID: ${rule.fieldId}`,
+          path: [index, 'fieldId'],
+        });
+      }
+      fieldIds.add(rule.fieldId);
+
+      const normalizedLabel = rule.label.toLocaleLowerCase();
+      if (labels.has(normalizedLabel)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Duplicate Jira custom field label: ${rule.label}`,
+          path: [index, 'label'],
+        });
+      }
+      labels.add(normalizedLabel);
+    });
+  });
+
 /** `[jira]` — bounded repository project-key scope for the native issue picker. */
 const jiraSchema = z
   .object({
@@ -279,6 +326,7 @@ const jiraSchema = z
     statusColors: jiraStatusColorsSchema.default(() =>
       DEFAULT_JIRA_STATUS_COLORS.map((rule) => ({ ...rule })),
     ),
+    customFields: jiraCustomFieldsSchema.default([]),
   })
   .default({});
 

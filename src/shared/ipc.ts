@@ -35,6 +35,7 @@ import type {
   JiraIssueSummary,
   WorkspaceJiraIssue,
 } from './jira';
+import type { JiraIssueDetails } from './jira';
 import type {
   AgentEvent,
   AgentMode,
@@ -1003,6 +1004,13 @@ export interface Commands {
    * archived workspace/chat history. APPEND-ONLY.
    */
   'project:remove': { req: { projectId: string }; res: void };
+
+  // --- Rich Jira issue view (APPEND-ONLY) ---
+  /** Load bounded, non-persisted details for the workspace's attached Jira item. */
+  'jira:getDetails': {
+    req: { workspaceId: string };
+    res: JiraIssueDetails;
+  };
 }
 
 export type CommandChannel = keyof Commands;

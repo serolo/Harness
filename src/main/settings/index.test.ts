@@ -84,6 +84,7 @@ describe('SettingsService — defaults (0 file layers)', () => {
     expect(s.jira).toEqual({
       projectKeys: [],
       statusColors: DEFAULT_JIRA_STATUS_COLORS,
+      customFields: [],
     });
   });
 
@@ -200,6 +201,70 @@ describe('SettingsService — defaults (0 file layers)', () => {
         '[jira]',
         'statusColors = [{ status = "On QA", color = "teal" }, { status = "on qa", color = "blue" }]',
       ].join('\n'),
+      'utf8',
+    );
+    expect(() => svc.load({ userPath: userFile() })).toThrow();
+  });
+
+  it('accepts bounded Jira custom field mappings and rejects unsafe duplicates', () => {
+    writeFileSync(
+      userFile(),
+      [
+        '[jira]',
+        'customFields = [{ fieldId = "customfield_10482", label = "Acceptance Criteria", section = "key-details" }, { fieldId = "customfield_10020", label = "Sprint", section = "details" }]',
+      ].join('\n'),
+      'utf8',
+    );
+    const svc = new SettingsService();
+    svc.load({ userPath: userFile() });
+    expect(svc.get().jira.customFields).toEqual([
+      {
+        fieldId: 'customfield_10482',
+        label: 'Acceptance Criteria',
+        section: 'key-details',
+      },
+      {
+        fieldId: 'customfield_10020',
+        label: 'Sprint',
+        section: 'details',
+      },
+    ]);
+
+    for (const customFields of [
+      '[{ fieldId = "--json", label = "Unsafe", section = "details" }]',
+      '[{ fieldId = "customfield_1", label = "One", section = "details" }, { fieldId = "customfield_1", label = "Two", section = "details" }]',
+      '[{ fieldId = "customfield_1", label = "Sprint", section = "details" }, { fieldId = "customfield_2", label = "sprint", section = "key-details" }]',
+    ]) {
+      writeFileSync(
+        userFile(),
+        ['[jira]', `customFields = ${customFields}`].join('\n'),
+        'utf8',
+      );
+      expect(() => svc.load({ userPath: userFile() })).toThrow();
+    }
+  });
+
+  it('accepts exactly 40 Jira custom fields and rejects the 41st', () => {
+    const mappings = Array.from(
+      { length: 41 },
+      (_, index) =>
+        `{ fieldId = "customfield_${index + 1}", label = "Field ${index + 1}", section = "details" }`,
+    );
+    const svc = new SettingsService();
+
+    writeFileSync(
+      userFile(),
+      ['[jira]', `customFields = [${mappings.slice(0, 40).join(', ')}]`].join(
+        '\n',
+      ),
+      'utf8',
+    );
+    svc.load({ userPath: userFile() });
+    expect(svc.get().jira.customFields).toHaveLength(40);
+
+    writeFileSync(
+      userFile(),
+      ['[jira]', `customFields = [${mappings.join(', ')}]`].join('\n'),
       'utf8',
     );
     expect(() => svc.load({ userPath: userFile() })).toThrow();

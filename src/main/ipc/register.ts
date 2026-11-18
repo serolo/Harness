@@ -3815,6 +3815,24 @@ export function registerIpc(ctx: AppContext): void {
     return ctx.jira.getIssue(req.issueKeyOrUrl);
   });
 
+  handle('jira:getDetails', async (req) => {
+    assertWorkspaceId(req.workspaceId);
+    const workspace = await ctx.workspaces.get(req.workspaceId);
+    if (!workspace) throw new AppError('not_found', 'workspace not found');
+    const project = await new ProjectsRepo(ctx.db).getById(workspace.projectId);
+    if (!project) {
+      throw new AppError('not_found', 'project not found', {
+        projectId: workspace.projectId,
+      });
+    }
+    const stored = await loadStoredProjectSettings(ctx.db, project);
+    const effective = new SettingsService().loadResult({
+      projectDir: project.repoPath,
+      projectSettings: stored.value,
+    }).settings;
+    return ctx.jira.details(req.workspaceId, effective.jira.customFields);
+  });
+
   handle('jira:attach', async (req) => {
     assertWorkspaceId(req.workspaceId);
     if (

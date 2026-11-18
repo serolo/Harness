@@ -14,6 +14,7 @@ function defaultSettings(): JiraSettings {
   return {
     projectKeys: [],
     statusColors: DEFAULT_JIRA_STATUS_COLORS.map((rule) => ({ ...rule })),
+    customFields: [],
   };
 }
 
@@ -21,6 +22,7 @@ function cloneSettings(settings: JiraSettings): JiraSettings {
   return {
     projectKeys: [...settings.projectKeys],
     statusColors: settings.statusColors.map((rule) => ({ ...rule })),
+    customFields: settings.customFields.map((rule) => ({ ...rule })),
   };
 }
 

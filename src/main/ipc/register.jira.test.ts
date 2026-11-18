@@ -81,6 +81,7 @@ describe('Jira IPC boundary', () => {
     refresh: ReturnType<typeof vi.fn>;
     comment: ReturnType<typeof vi.fn>;
     transition: ReturnType<typeof vi.fn>;
+    details: ReturnType<typeof vi.fn>;
   };
 
   beforeEach(() => {
@@ -94,9 +95,45 @@ describe('Jira IPC boundary', () => {
       refresh: vi.fn(async () => workspace),
       comment: vi.fn(async () => workspace),
       transition: vi.fn(async () => workspace),
+      details: vi.fn(async () => ({ key: 'TEAM-123' })),
+    };
+    const db = {
+      selectFrom: (table: string) => {
+        const query = {
+          selectAll: () => query,
+          select: () => query,
+          where: () => query,
+          executeTakeFirst: async () =>
+            table === 'projects'
+              ? {
+                  id: 'project-1',
+                  name: 'Project',
+                  origin_url: '',
+                  default_branch: 'main',
+                  repo_path: '/tmp/project',
+                  created_at: 1,
+                  directory_name: 'project',
+                }
+              : {
+                  settings_json: JSON.stringify({
+                    jira: {
+                      customFields: [
+                        {
+                          fieldId: 'customfield_10482',
+                          label: 'Acceptance Criteria',
+                          section: 'key-details',
+                        },
+                      ],
+                    },
+                  }),
+                },
+        };
+        return query;
+      },
     };
     registerIpc({
       jira,
+      db,
       workspaces: { get: vi.fn(async () => workspace) },
       telemetry: { capture: vi.fn() },
     } as unknown as AppContext);
@@ -114,9 +151,27 @@ describe('Jira IPC boundary', () => {
       'jira:comment',
       'jira:transition',
       'jira:openIssue',
+      'jira:getDetails',
     ]) {
       expect(capturedHandlers.has(channel), channel).toBe(true);
     }
+  });
+
+  it('resolves detail field mappings from the workspace project in main', async () => {
+    await expect(
+      call('jira:getDetails', { workspaceId: 'workspace-1' }),
+    ).resolves.toEqual({ key: 'TEAM-123' });
+    expect(jira.details).toHaveBeenCalledWith('workspace-1', [
+      {
+        fieldId: 'customfield_10482',
+        label: 'Acceptance Criteria',
+        section: 'key-details',
+      },
+    ]);
+
+    expect(await errorCode('jira:getDetails', { workspaceId: '' })).toBe(
+      'invalid_input',
+    );
   });
 
   it('narrows identifiers and bounded mutation text before service calls', async () => {

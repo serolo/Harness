@@ -8,9 +8,11 @@ vi.mock('../../process/executable', () => ({
 }));
 
 import {
+  assertJiraCustomFields,
   assertJiraProjectKeys,
   commentOnJiraIssue,
   getJiraIssue,
+  getJiraIssueDetails,
   jiraCliStatus,
   jiraIssueKeyFromInput,
   listJiraIssues,
@@ -150,6 +152,424 @@ describe('Jira ACLI boundary', () => {
       ],
       expect.objectContaining({ shell: false }),
     );
+  });
+
+  it('loads bounded rich details using only fixed fields and validated custom IDs', async () => {
+    queueAuthenticated();
+    execaMock.mockResolvedValueOnce({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        key: 'TEAM-123',
+        fields: {
+          summary: 'Fix workspace integration',
+          status: { name: 'In Progress' },
+          issuetype: { name: 'Story' },
+          priority: { name: 'High' },
+          assignee: {
+            displayName: 'Engineer',
+            emailAddress: 'must-not-cross@example.com',
+            accountId: 'secret-account-id',
+          },
+          reporter: { displayName: 'Reporter' },
+          labels: ['backend'],
+          created: '2026-11-01T10:00:00.000Z',
+          updated: '2026-11-02T10:00:00.000Z',
+          description: {
+            type: 'doc',
+            content: [
+              {
+                type: 'paragraph',
+                content: [
+                  {
+                    type: 'text',
+                    text: 'Read the design',
+                    marks: [
+                      {
+                        type: 'link',
+                        attrs: { href: 'https://example.com/design' },
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          environment: null,
+          customfield_10482: {
+            type: 'doc',
+            content: [
+              {
+                type: 'table',
+                content: [
+                  {
+                    type: 'tableRow',
+                    content: [
+                      {
+                        type: 'tableHeader',
+                        content: [
+                          {
+                            type: 'paragraph',
+                            content: [{ type: 'text', text: 'Expected' }],
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      }),
+      stderr: '',
+    });
+    execaMock.mockResolvedValueOnce({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        comments: [
+          {
+            id: '10001',
+            author: {
+              displayName: 'QA',
+              emailAddress: 'must-not-cross@example.com',
+            },
+            body: {
+              type: 'doc',
+              content: [
+                {
+                  type: 'paragraph',
+                  content: [{ type: 'text', text: 'Validated' }],
+                },
+              ],
+            },
+            created: '2026-11-03T10:00:00.000Z',
+            updated: '2026-11-03T11:00:00.000Z',
+          },
+        ],
+        total: 2,
+        isLast: false,
+      }),
+      stderr: '',
+    });
+
+    const details = await getJiraIssueDetails(
+      'TEAM-123',
+      [
+        {
+          fieldId: 'customfield_10482',
+          label: 'Acceptance Criteria',
+          section: 'key-details',
+        },
+      ],
+      'https://example.atlassian.net',
+    );
+
+    expect(details).toMatchObject({
+      key: 'TEAM-123',
+      issueType: 'Story',
+      priority: 'High',
+      assignee: { displayName: 'Engineer' },
+      customFields: [
+        {
+          fieldId: 'customfield_10482',
+          label: 'Acceptance Criteria',
+          value: { type: 'richText' },
+        },
+      ],
+      comments: {
+        total: 2,
+        truncated: true,
+        comments: [{ author: { displayName: 'QA' }, edited: true }],
+      },
+    });
+    expect(JSON.stringify(details)).not.toMatch(
+      /emailAddress|accountId|secret/,
+    );
+    expect(execaMock).toHaveBeenNthCalledWith(
+      3,
+      'acli',
+      expect.arrayContaining([
+        '--fields',
+        expect.stringContaining('customfield_10482'),
+      ]),
+      expect.objectContaining({ shell: false, maxBuffer: 1_048_576 }),
+    );
+    expect(execaMock).toHaveBeenNthCalledWith(
+      4,
+      'acli',
+      expect.arrayContaining(['--limit', '50', '--order=-created']),
+      expect.objectContaining({ shell: false }),
+    );
+  });
+
+  it('merges ACLI 1.3 comment-list strings with embedded comment metadata', async () => {
+    queueAuthenticated();
+    execaMock.mockResolvedValueOnce({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        key: 'TEAM-123',
+        fields: {
+          summary: 'Fix workspace integration',
+          status: { name: 'In Progress' },
+          issuetype: { name: 'Story' },
+          priority: null,
+          assignee: null,
+          reporter: null,
+          labels: [],
+          parent: null,
+          created: '2026-11-01T10:00:00.000Z',
+          updated: '2026-11-02T10:00:00.000Z',
+          description: null,
+          environment: null,
+          comment: {
+            comments: [
+              {
+                id: '10001',
+                author: {
+                  displayName: 'QA Engineer',
+                  emailAddress: 'must-not-cross@example.com',
+                  accountId: 'must-not-cross',
+                },
+                body: {
+                  type: 'doc',
+                  version: 1,
+                  content: [
+                    {
+                      type: 'paragraph',
+                      content: [{ type: 'text', text: 'Embedded body' }],
+                    },
+                  ],
+                },
+                created: '2026-11-03T10:00:00.000Z',
+                updated: '2026-11-03T11:00:00.000Z',
+              },
+            ],
+            total: 1,
+          },
+        },
+      }),
+      stderr: '',
+    });
+    execaMock.mockResolvedValueOnce({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        comments: [
+          {
+            id: '10001',
+            author: 'QA Engineer',
+            body: 'Plain ACLI comment body',
+            visibility: 'Public',
+          },
+          {
+            id: '10002',
+            author: 'must-not-cross@example.com',
+            body: 'Compact comment without embedded metadata',
+            created: '2026-11-04T10:00:00.000Z',
+            updated: '2026-11-04T10:00:00.000Z',
+          },
+        ],
+        total: 2,
+        isLast: true,
+      }),
+      stderr: '',
+    });
+
+    const details = await getJiraIssueDetails(
+      'TEAM-123',
+      [],
+      'https://example.atlassian.net',
+    );
+
+    expect(details.comments).toEqual({
+      comments: [
+        {
+          id: '10001',
+          author: { displayName: 'QA Engineer' },
+          body: {
+            type: 'doc',
+            content: [
+              {
+                type: 'paragraph',
+                content: [{ type: 'text', text: 'Embedded body' }],
+              },
+            ],
+          },
+          createdAt: '2026-11-03T10:00:00.000Z',
+          updatedAt: '2026-11-03T11:00:00.000Z',
+          edited: true,
+          visibility: 'Public',
+        },
+        {
+          id: '10002',
+          author: { displayName: 'Jira user' },
+          body: {
+            type: 'doc',
+            content: [
+              {
+                type: 'paragraph',
+                content: [
+                  {
+                    type: 'text',
+                    text: 'Compact comment without embedded metadata',
+                  },
+                ],
+              },
+            ],
+          },
+          createdAt: '2026-11-04T10:00:00.000Z',
+          updatedAt: '2026-11-04T10:00:00.000Z',
+          edited: false,
+        },
+      ],
+      total: 2,
+      truncated: false,
+    });
+    expect(JSON.stringify(details)).not.toMatch(
+      /emailAddress|accountId|must-not-cross/,
+    );
+  });
+
+  it('rejects a site switch immediately before issuing detail commands', async () => {
+    execaMock
+      .mockResolvedValueOnce({
+        exitCode: 0,
+        stdout: 'acli version 1.3.19-stable',
+        stderr: '',
+      })
+      .mockResolvedValueOnce({
+        exitCode: 0,
+        stdout: AUTH_OUTPUT.replace(
+          'example.atlassian.net',
+          'other.atlassian.net',
+        ),
+        stderr: '',
+      });
+
+    await expect(
+      getJiraIssueDetails('TEAM-123', [], 'https://example.atlassian.net'),
+    ).rejects.toMatchObject({ code: 'integration' });
+    expect(execaMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('omits comments without authoritative timestamps and marks the page truncated', async () => {
+    queueAuthenticated();
+    execaMock.mockResolvedValueOnce({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        key: 'TEAM-123',
+        fields: {
+          summary: 'Fix workspace integration',
+          status: { name: 'In Progress' },
+          issuetype: { name: 'Story' },
+          assignee: null,
+          reporter: null,
+          labels: [],
+          created: '2026-11-01T10:00:00.000Z',
+          updated: '2026-11-02T10:00:00.000Z',
+          description: null,
+          environment: null,
+          comment: { comments: [] },
+        },
+      }),
+      stderr: '',
+    });
+    execaMock.mockResolvedValueOnce({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        comments: [
+          {
+            id: '10001',
+            author: { displayName: 'Engineer' },
+            body: {
+              type: 'doc',
+              content: [
+                {
+                  type: 'paragraph',
+                  content: [{ type: 'text', text: 'No timestamp' }],
+                },
+              ],
+            },
+          },
+        ],
+        total: 1,
+        isLast: true,
+      }),
+      stderr: '',
+    });
+
+    const details = await getJiraIssueDetails(
+      'TEAM-123',
+      [],
+      'https://example.atlassian.net',
+    );
+    expect(details.comments).toEqual({
+      comments: [],
+      total: 1,
+      truncated: true,
+    });
+  });
+
+  it('rejects custom field selectors before invoking ACLI', () => {
+    expect(() =>
+      assertJiraCustomFields([
+        {
+          fieldId: '--json',
+          label: 'Unsafe',
+          section: 'details',
+        },
+      ] as never),
+    ).toThrow(/invalid Jira custom field/i);
+    expect(() =>
+      assertJiraCustomFields(
+        Array.from({ length: 41 }, (_, index) => ({
+          fieldId: `customfield_${index + 1}`,
+          label: `Field ${index + 1}`,
+          section: 'details' as const,
+        })),
+      ),
+    ).toThrow(/at most 40/i);
+    expect(execaMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects over-deep ADF with a content-free integration error', async () => {
+    let nested: unknown = { type: 'text', text: 'PRIVATE-CONTENT' };
+    for (let depth = 0; depth < 22; depth += 1) {
+      nested = { type: 'paragraph', content: [nested] };
+    }
+    queueAuthenticated();
+    execaMock.mockResolvedValueOnce({
+      exitCode: 0,
+      stdout: JSON.stringify({
+        key: 'TEAM-123',
+        fields: {
+          summary: 'Fix workspace integration',
+          status: { name: 'In Progress' },
+          issuetype: { name: 'Story' },
+          labels: [],
+          created: '2026-11-01T10:00:00.000Z',
+          updated: '2026-11-02T10:00:00.000Z',
+          description: { type: 'doc', content: [nested] },
+          comment: { comments: [] },
+        },
+      }),
+      stderr: '',
+    });
+    execaMock.mockResolvedValueOnce({
+      exitCode: 0,
+      stdout: JSON.stringify({ comments: [], total: 0, isLast: true }),
+      stderr: '',
+    });
+
+    const load = getJiraIssueDetails(
+      'TEAM-123',
+      [],
+      'https://example.atlassian.net',
+    );
+    await expect(load).rejects.toMatchObject({
+      code: 'integration',
+      message: 'Atlassian CLI returned invalid Jira data',
+    });
+    await expect(load).rejects.not.toThrow(/PRIVATE-CONTENT/);
   });
 
   it('passes comments and confirmed transitions as single argv values', async () => {

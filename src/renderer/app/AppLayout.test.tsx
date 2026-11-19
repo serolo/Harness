@@ -53,7 +53,7 @@ describe('AppLayout structure', () => {
     installApi();
   });
 
-  it('renders with the right workbench closed and exposes the primary tool actions', () => {
+  it('renders Open in first, distinct live and metrics actions, and keeps Tasks in More', () => {
     render(
       <Providers>
         <AppLayout />
@@ -84,15 +84,33 @@ describe('AppLayout structure', () => {
       'activity',
       'git',
       'terminal',
-      'tasks',
       'jira',
       'pull-request',
       'files',
     ]) {
       expect(screen.getByTestId(`right-tool-${tool}`)).toBeInTheDocument();
     }
+    const openIn = screen.getByTestId('open-app-menu');
+    const liveSession = screen.getByTestId('right-tool-activity');
+    const metrics = screen.getByTestId('open-workspace-metrics');
+    const actionGroup = openIn.parentElement?.parentElement;
+    expect(actionGroup?.querySelector('button')).toBe(openIn);
+    expect(
+      openIn.compareDocumentPosition(liveSession) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(liveSession.querySelector('svg')).toHaveClass('lucide-activity');
+    expect(metrics.querySelector('svg')).toHaveClass(
+      'lucide-chart-no-axes-combined',
+    );
+    expect(screen.queryByTestId('right-tool-tasks')).not.toBeInTheDocument();
     expect(screen.getByTestId('right-tool-more')).toBeInTheDocument();
     expect(screen.getByTestId('open-workspace-metrics')).toBeDisabled();
+
+    fireEvent.click(screen.getByTestId('right-tool-more'));
+    expect(
+      screen.getAllByRole('menuitem').map((item) => item.textContent),
+    ).toEqual(['Tasks', 'Agents', 'Skills', 'Knowledge']);
     expect(screen.queryByText('Context panel')).not.toBeInTheDocument();
     expect(screen.queryByTestId('ipc-health')).not.toBeInTheDocument();
   });
@@ -199,6 +217,7 @@ describe('AppLayout structure', () => {
       'max-[1199px]:right-0',
     );
 
+    fireEvent.click(screen.getByTestId('right-tool-more'));
     fireEvent.click(screen.getByTestId('right-tool-tasks'));
     expect(screen.getByTestId('right-git-pane')).toHaveClass('hidden');
     expect(screen.getByTestId('right-tasks-pane')).toHaveClass('h-full');
@@ -230,11 +249,10 @@ describe('AppLayout structure', () => {
     ).not.toBeInTheDocument();
 
     fireEvent.click(moreButton);
-    fireEvent.click(screen.getByTestId('right-tool-knowledge'));
+    fireEvent.click(screen.getByTestId('right-tool-tasks'));
 
-    expect(screen.getByTestId('right-panel-header')).toHaveTextContent(
-      'Knowledge',
-    );
+    expect(screen.getByTestId('right-panel-header')).toHaveTextContent('Tasks');
+    expect(moreButton).toHaveAttribute('aria-pressed', 'true');
     expect(
       screen.queryByTestId('right-tool-more-menu'),
     ).not.toBeInTheDocument();

@@ -20,6 +20,7 @@ import {
   Activity,
   Bot,
   BookOpen,
+  ChartNoAxesCombined,
   Folder,
   GitBranch,
   GitPullRequest,
@@ -627,11 +628,6 @@ export function AppLayout(): React.JSX.Element {
       icon: <SquareTerminal className="h-4 w-4" aria-hidden="true" />,
     },
     {
-      tool: 'tasks',
-      label: 'Tasks',
-      icon: <ListTodo className="h-4 w-4" aria-hidden="true" />,
-    },
-    {
       tool: 'jira',
       label: 'Jira',
       icon: <Ticket className="h-4 w-4" aria-hidden="true" />,
@@ -652,6 +648,11 @@ export function AppLayout(): React.JSX.Element {
     label: string;
     icon: React.JSX.Element;
   }> = [
+    {
+      tool: 'tasks',
+      label: 'Tasks',
+      icon: <ListTodo className="h-4 w-4" aria-hidden="true" />,
+    },
     {
       tool: 'agents',
       label: 'Agents',
@@ -775,6 +776,7 @@ export function AppLayout(): React.JSX.Element {
               className="ml-auto flex items-center gap-1"
               style={NO_DRAG_STYLE}
             >
+              <OpenInAppMenu workspaceId={selectedWorkspaceId} />
               {primaryTools.map(({ tool, label, icon }) => (
                 <IconButton
                   key={tool}
@@ -812,9 +814,8 @@ export function AppLayout(): React.JSX.Element {
                   selectRightTool('metrics', event.currentTarget);
                 }}
               >
-                <Activity className="h-4 w-4" aria-hidden="true" />
+                <ChartNoAxesCombined className="h-4 w-4" aria-hidden="true" />
               </IconButton>
-              <OpenInAppMenu workspaceId={selectedWorkspaceId} />
               <div className="relative" ref={moreToolsRef}>
                 <IconButton
                   label="More workspace tools"

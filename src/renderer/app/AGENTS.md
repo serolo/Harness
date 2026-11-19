@@ -2,9 +2,16 @@
 
 - The chat titlebar is the workspace-tool launcher. GitHub, Terminal, Tasks, Jira, Pull Request,
   and Files are primary actions; Agents, Skills, and Knowledge stay in the More menu.
-- Workspace Metrics is a direct titlebar action that opens a wide, workspace-scoped analytics
-  dialog. Capture the selected workspace when opening so later selection changes cannot silently
-  change the displayed scope; keep global/project Usage in the sidebar footer.
+- Workspace Metrics is a direct titlebar action and first-class right-workbench tool. While it is
+  open, follow the selected workspace and its active context: remount on workspace changes so data,
+  range, and recommendation targets never remain stale. Keep Harness-global Usage in the sidebar
+  footer.
+- Usage always represents the whole Harness scope and opens as a full-window application surface;
+  its fixed titlebar reserves the native macOS traffic-light inset while analytics scrolls inside.
+  Settings remains bounded and Workspace Metrics remains a right-workbench tool. Workspace Metrics
+  uses one captured rolling 366-day range across every tab and has no calendar-month paging. Only
+  global analytics request or display previous-period comparisons; within-scope provider/model/mode/
+  origin/effort breakdowns remain available for workspace decisions.
 - Decision analytics load the overview first and each named view only when selected. Preserve stale
   response guards across scope, date, view, and trace changes; show measured, estimated, association,
   partial, and unavailable evidence explicitly. Every chart needs a readable table or semantic-tree

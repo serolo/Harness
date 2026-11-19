@@ -58,8 +58,11 @@ function scopeKindLabel(scope: LocalAnalyticsScope): string {
   return 'Global scope';
 }
 
-function toPanelData(overview: DashboardData): LocalAnalyticsPanelData {
-  return {
+function toPanelData(
+  overview: DashboardData,
+  includePeriodComparisons: boolean,
+): LocalAnalyticsPanelData {
+  const data: LocalAnalyticsPanelData = {
     schemaVersion: overview.schemaVersion,
     scope: overview.scope,
     range: overview.range,
@@ -69,8 +72,23 @@ function toPanelData(overview: DashboardData): LocalAnalyticsPanelData {
     comparisons: [],
     associations: [],
     traces: [],
-    periodComparisons: overview.periodComparisons,
   };
+  if (includePeriodComparisons && overview.periodComparisons !== undefined) {
+    data.periodComparisons = overview.periodComparisons;
+  }
+  return data;
+}
+
+function panelDataForScope(
+  data: LocalAnalyticsPanelData,
+  includePeriodComparisons: boolean,
+): LocalAnalyticsPanelData {
+  if (includePeriodComparisons || data.periodComparisons === undefined) {
+    return data;
+  }
+  const scoped = { ...data };
+  delete scoped.periodComparisons;
+  return scoped;
 }
 
 export function AnalyticsDashboard({
@@ -78,6 +96,7 @@ export function AnalyticsDashboard({
   scopeLabel,
   startAt,
   endAt,
+  showHeader = true,
   onTryModel,
   onOpenFeature,
 }: {
@@ -85,6 +104,8 @@ export function AnalyticsDashboard({
   scopeLabel: string;
   startAt?: number;
   endAt?: number;
+  /** The compact right-workbench shell already owns scoped context and can omit this hero. */
+  showHeader?: boolean;
   onTryModel?: (
     harness: 'claude_code' | 'codex' | 'cursor',
     model: string,
@@ -99,6 +120,10 @@ export function AnalyticsDashboard({
     }),
     [endAt, fallbackRange.endAt, fallbackRange.startAt, startAt],
   );
+  const includePeriodComparisons = scope.kind === 'all';
+  const comparison = includePeriodComparisons
+    ? ('previous_period' as const)
+    : ('none' as const);
   const [overview, setOverview] = useState<DashboardData | null>(null);
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const [selectedPanel, setSelectedPanel] =
@@ -147,7 +172,7 @@ export function AnalyticsDashboard({
     void invoke('observability:dashboard', {
       scope,
       ...range,
-      comparison: 'previous_period',
+      comparison,
     })
       .then((result) => {
         if (overviewGeneration.current !== generation) return;
@@ -161,7 +186,7 @@ export function AnalyticsDashboard({
         setOverviewError(message);
         setStatus('Analytics overview failed to load');
       });
-  }, [overviewRetryKey, queryIdentity, range, scope]);
+  }, [comparison, overviewRetryKey, queryIdentity, range, scope]);
 
   const coachQuery = useMemo(
     () => ({ scope, startAt: range.startAt, endAt: range.endAt }),
@@ -206,7 +231,7 @@ export function AnalyticsDashboard({
     void invoke('observability:dashboardPanel', {
       scope,
       ...range,
-      comparison: 'previous_period',
+      comparison,
       panel: selectedPanel,
       ...(dimension ? { dimension } : {}),
       limit: 10,
@@ -228,7 +253,7 @@ export function AnalyticsDashboard({
     return () => {
       panelGeneration.current += 1;
     };
-  }, [dimension, range, retryKey, scope, selectedPanel]);
+  }, [comparison, dimension, range, retryKey, scope, selectedPanel]);
 
   async function selectTrace(traceId: string): Promise<void> {
     const generation = traceGeneration.current + 1;
@@ -281,65 +306,67 @@ export function AnalyticsDashboard({
 
   return (
     <section className="space-y-5" data-testid="analytics-dashboard">
-      <header className="border-b border-border-1 pb-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <p className="text-2xs font-semibold uppercase tracking-caps text-accent">
-              {scopeKindLabel(scope)}
-            </p>
-            <h2 className="mt-1 font-display text-xl font-semibold tracking-tight text-fg-1">
-              {scopeLabel}
-            </h2>
-            <p className="mt-1 max-w-2xl text-xs leading-relaxed text-fg-3">
-              Local evidence for mindful AI decisions. Completion is a process
-              outcome, not a quality score.
-            </p>
-          </div>
-          {scope.kind === 'all' ? (
-            <div className="max-w-xs text-right">
-              <button
-                type="button"
-                className="inline-flex items-center gap-2 border border-border-1 px-3 py-2 text-xs text-fg-2 transition-colors duration-fast hover:border-danger hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-                aria-label="Clear all local analytics"
-                onClick={() => setConfirmClear(true)}
-              >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden />
-                Clear all local analytics
-              </button>
-              <p className="mt-2 text-2xs text-fg-3">
-                This affects every project and workspace, but never deletes
-                turns or billing facts.
+      {showHeader ? (
+        <header className="border-b border-border-1 pb-4">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <p className="text-2xs font-semibold uppercase tracking-caps text-accent">
+                {scopeKindLabel(scope)}
+              </p>
+              <h2 className="mt-1 font-display text-xl font-semibold tracking-tight text-fg-1">
+                {scopeLabel}
+              </h2>
+              <p className="mt-1 max-w-2xl text-xs leading-relaxed text-fg-3">
+                Local evidence for mindful AI decisions. Completion is a process
+                outcome, not a quality score.
               </p>
             </div>
-          ) : null}
-        </div>
-        {confirmClear ? (
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-l-2 border-danger bg-danger-muted px-4 py-3 text-xs">
-            <p className="text-fg-2">
-              Confirm removal of derived instrumentation across every project
-              and workspace.
-            </p>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                className="bg-danger px-3 py-1.5 font-medium text-white"
-                disabled={clearing}
-                onClick={() => void clearAll()}
-              >
-                {clearing ? 'Clearing…' : 'Confirm global clear'}
-              </button>
-              <button
-                type="button"
-                className="border border-border-1 px-3 py-1.5 text-fg-2"
-                disabled={clearing}
-                onClick={() => setConfirmClear(false)}
-              >
-                Cancel
-              </button>
-            </div>
+            {scope.kind === 'all' ? (
+              <div className="max-w-xs text-right">
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-2 border border-border-1 px-3 py-2 text-xs text-fg-2 transition-colors duration-fast hover:border-danger hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                  aria-label="Clear all local analytics"
+                  onClick={() => setConfirmClear(true)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden />
+                  Clear all local analytics
+                </button>
+                <p className="mt-2 text-2xs text-fg-3">
+                  This affects every project and workspace, but never deletes
+                  turns or billing facts.
+                </p>
+              </div>
+            ) : null}
           </div>
-        ) : null}
-      </header>
+          {confirmClear ? (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-l-2 border-danger bg-danger-muted px-4 py-3 text-xs">
+              <p className="text-fg-2">
+                Confirm removal of derived instrumentation across every project
+                and workspace.
+              </p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  className="bg-danger px-3 py-1.5 font-medium text-white"
+                  disabled={clearing}
+                  onClick={() => void clearAll()}
+                >
+                  {clearing ? 'Clearing…' : 'Confirm global clear'}
+                </button>
+                <button
+                  type="button"
+                  className="border border-border-1 px-3 py-1.5 text-fg-2"
+                  disabled={clearing}
+                  onClick={() => setConfirmClear(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </header>
+      ) : null}
 
       <nav
         className="overflow-x-auto border-b border-border-1"
@@ -463,7 +490,7 @@ export function AnalyticsDashboard({
             />
           ) : selectedPanel === null ? (
             <AnalyticsPanels
-              data={toPanelData(overview)}
+              data={toPanelData(overview, includePeriodComparisons)}
               catalog={overview.catalog}
             />
           ) : null}
@@ -496,7 +523,7 @@ export function AnalyticsDashboard({
 
           {!coachSelected && panelData && selectedPanel !== 'traces' ? (
             <AnalyticsPanels
-              data={panelData}
+              data={panelDataForScope(panelData, includePeriodComparisons)}
               catalog={overview.catalog}
               comparisonLabel={
                 DIMENSIONS.find((option) => option.value === (dimension ?? ''))

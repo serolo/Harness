@@ -91,6 +91,38 @@ afterEach(() => {
 });
 
 describe('AnalyticsDashboard', () => {
+  it('can omit its hero when a scoped workbench already provides context', async () => {
+    const invoke = vi.fn((channel: string) =>
+      channel === 'observability:dashboard'
+        ? Promise.resolve(overview())
+        : Promise.reject(new Error(`unexpected channel: ${channel}`)),
+    );
+    installApi(invoke);
+
+    render(
+      <AnalyticsDashboard
+        scope={{ kind: 'workspace', workspaceId: 'workspace-a' }}
+        scopeLabel="Alpha workspace"
+        showHeader={false}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(
+        'observability:dashboard',
+        expect.objectContaining({
+          scope: { kind: 'workspace', workspaceId: 'workspace-a' },
+        }),
+      ),
+    );
+    expect(screen.queryByText('Workspace scope')).not.toBeInTheDocument();
+    expect(screen.queryByText('Alpha workspace')).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Local evidence for mindful AI decisions/i),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Overview' })).toBeVisible();
+  });
+
   it('keeps the captured scope visible and loads each decision view lazily', async () => {
     const invoke = vi.fn((channel: string, request?: unknown) => {
       if (channel === 'observability:dashboard')
@@ -118,7 +150,7 @@ describe('AnalyticsDashboard', () => {
       'observability:dashboard',
       expect.objectContaining({
         scope: { kind: 'workspace', workspaceId: 'workspace-a' },
-        comparison: 'previous_period',
+        comparison: 'none',
       }),
     );
     expect(invoke).not.toHaveBeenCalledWith(
@@ -132,11 +164,89 @@ describe('AnalyticsDashboard', () => {
         'observability:dashboardPanel',
         expect.objectContaining({
           scope: { kind: 'workspace', workspaceId: 'workspace-a' },
+          comparison: 'none',
           panel: 'cost_tokens',
         }),
       ),
     );
     expect(screen.getByRole('status')).toHaveTextContent(/loaded/i);
+  });
+
+  it('uses temporal comparison only globally and suppresses scoped period rows defensively', async () => {
+    const scopedOverview = {
+      ...overview(),
+      periodComparisons: [
+        {
+          metricId: 'turns.total' as const,
+          current: 2,
+          previous: 1,
+          delta: 1,
+          unit: 'count' as const,
+        },
+      ],
+    };
+    const invoke = vi.fn((channel: string, request?: unknown) => {
+      if (channel === 'observability:dashboard') {
+        return Promise.resolve(scopedOverview);
+      }
+      if (channel === 'observability:dashboardPanel') {
+        const selected = (
+          request as { panel: LocalAnalyticsPanelData['panel'] }
+        ).panel;
+        return Promise.resolve({
+          ...panel(selected, 1),
+          periodComparisons: scopedOverview.periodComparisons,
+        });
+      }
+      return Promise.reject(new Error(`unexpected channel: ${channel}`));
+    });
+    installApi(invoke);
+
+    const { unmount } = render(
+      <AnalyticsDashboard
+        scope={{ kind: 'workspace', workspaceId: 'workspace-a' }}
+        scopeLabel="Alpha workspace"
+      />,
+    );
+    await screen.findByText('Alpha workspace');
+    expect(invoke).toHaveBeenCalledWith(
+      'observability:dashboard',
+      expect.objectContaining({ comparison: 'none' }),
+    );
+    expect(
+      screen.queryByText('Previous-period comparison'),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Cost & Tokens' }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(
+        'observability:dashboardPanel',
+        expect.objectContaining({
+          scope: { kind: 'workspace', workspaceId: 'workspace-a' },
+          comparison: 'none',
+          panel: 'cost_tokens',
+        }),
+      ),
+    );
+    expect(
+      screen.queryByText('Previous-period comparison'),
+    ).not.toBeInTheDocument();
+    unmount();
+
+    const globalInvoke = vi.fn((channel: string) =>
+      channel === 'observability:dashboard'
+        ? Promise.resolve(scopedOverview)
+        : Promise.reject(new Error(`unexpected channel: ${channel}`)),
+    );
+    installApi(globalInvoke);
+    render(
+      <AnalyticsDashboard scope={{ kind: 'all' }} scopeLabel="Harness usage" />,
+    );
+    await screen.findByText('Harness usage');
+    expect(globalInvoke).toHaveBeenCalledWith(
+      'observability:dashboard',
+      expect.objectContaining({ comparison: 'previous_period' }),
+    );
+    expect(screen.getByText('Previous-period comparison')).toBeVisible();
   });
 
   it('offers bounded comparison dimensions only on metric panels and keeps dimension requests scoped and race-safe', async () => {

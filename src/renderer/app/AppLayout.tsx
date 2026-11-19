@@ -73,7 +73,7 @@ const NO_DRAG_STYLE = {
 } as unknown as CSSProperties;
 
 type SidePane = 'left' | 'right';
-type RightTool = 'git' | 'files' | WorkspaceToolTab;
+type RightTool = 'git' | 'files' | 'metrics' | WorkspaceToolTab;
 
 interface InspectFileRequest {
   id: number;
@@ -90,6 +90,7 @@ interface InspectFileRequest {
 }
 
 interface WorkspaceMetricsTarget {
+  openId: number;
   workspaceId: string;
   workspaceName: string;
   contextId?: string;
@@ -105,6 +106,7 @@ const RIGHT_TOOL_LABEL: Record<RightTool, string> = {
   agents: 'Agents',
   skills: 'Skills',
   knowledge: 'Knowledge',
+  metrics: 'Workspace Metrics',
 };
 
 const DEFAULT_PANE_WIDTH: Record<SidePane, number> = {
@@ -268,6 +270,11 @@ export function AppLayout(): React.JSX.Element {
   const selectedProjectId = useWorkspacesStore((s) => s.selectedProjectId);
   const selectWorkspace = useWorkspacesStore((s) => s.selectWorkspace);
   const setPendingModelTrial = useComposerStore((s) => s.setPendingModelTrial);
+  const selectedWorkspaceContextId = useComposerStore((s) =>
+    selectedWorkspaceId === null
+      ? undefined
+      : s.activeContextByWorkspace[selectedWorkspaceId],
+  );
   const selectedWorkspacePr = useWorkspacePr({
     workspaceId: selectedWorkspaceId,
     branch: selectedWorkspace?.branch ?? null,
@@ -280,6 +287,7 @@ export function AppLayout(): React.JSX.Element {
   const [usageOpen, setUsageOpen] = useState(false);
   const [workspaceMetricsTarget, setWorkspaceMetricsTarget] =
     useState<WorkspaceMetricsTarget | null>(null);
+  const workspaceMetricsOpenId = useRef(0);
   const [leftPaneOpen, setLeftPaneOpen] = useState(() =>
     readStoredPaneOpen('left'),
   );
@@ -320,7 +328,9 @@ export function AppLayout(): React.JSX.Element {
         return;
       }
       setRightWorkbenchMounted(true);
-      if (tool !== 'git' && tool !== 'files') setWorkspaceToolsMounted(true);
+      if (tool !== 'git' && tool !== 'files' && tool !== 'metrics') {
+        setWorkspaceToolsMounted(true);
+      }
       setActiveRightTool(tool);
       setRightPaneOpen(true);
     },
@@ -331,6 +341,42 @@ export function AppLayout(): React.JSX.Element {
     setRightPaneOpen(false);
     window.requestAnimationFrame(() => lastToolTriggerRef.current?.focus());
   }, []);
+
+  useEffect(() => {
+    if (!rightPaneOpen || activeRightTool !== 'metrics') return;
+    if (!selectedWorkspace) {
+      setWorkspaceMetricsTarget(null);
+      closeRightPane();
+      return;
+    }
+    setWorkspaceMetricsTarget((current) => {
+      if (current?.workspaceId === selectedWorkspace.id) {
+        if (
+          current.workspaceName === selectedWorkspace.name &&
+          current.contextId === selectedWorkspaceContextId
+        ) {
+          return current;
+        }
+        return {
+          ...current,
+          workspaceName: selectedWorkspace.name,
+          contextId: selectedWorkspaceContextId,
+        };
+      }
+      return {
+        openId: (workspaceMetricsOpenId.current += 1),
+        workspaceId: selectedWorkspace.id,
+        workspaceName: selectedWorkspace.name,
+        contextId: selectedWorkspaceContextId,
+      };
+    });
+  }, [
+    activeRightTool,
+    closeRightPane,
+    rightPaneOpen,
+    selectedWorkspace,
+    selectedWorkspaceContextId,
+  ]);
 
   const targetCoachWorkspace = useCallback(
     (workspaceId: string): boolean => {
@@ -358,6 +404,7 @@ export function AppLayout(): React.JSX.Element {
       if (contextId === undefined) return;
       if (!targetCoachWorkspace(workspaceId)) return;
       setPendingModelTrial(workspaceId, { harness, model, contextId });
+      setRightPaneOpen(false);
     },
     [setPendingModelTrial, targetCoachWorkspace],
   );
@@ -365,7 +412,10 @@ export function AppLayout(): React.JSX.Element {
   const openCoachFeature = useCallback(
     (workspaceId: string, feature: UsageCoachFeature): void => {
       if (!targetCoachWorkspace(workspaceId)) return;
-      if (feature === 'context') return;
+      if (feature === 'context') {
+        setRightPaneOpen(false);
+        return;
+      }
       const tool: WorkspaceToolTab =
         feature === 'knowledge'
           ? 'knowledge'
@@ -735,22 +785,25 @@ export function AppLayout(): React.JSX.Element {
                 </IconButton>
               ))}
               <IconButton
-                label="Open workspace metrics"
+                label={`${rightPaneOpen && activeRightTool === 'metrics' ? 'Close' : 'Open'} workspace metrics`}
                 size="lg"
                 disabled={selectedWorkspace === undefined}
-                active={workspaceMetricsTarget !== null}
-                aria-pressed={workspaceMetricsTarget !== null}
+                active={rightPaneOpen && activeRightTool === 'metrics'}
+                aria-pressed={rightPaneOpen && activeRightTool === 'metrics'}
                 data-testid="open-workspace-metrics"
-                onClick={() => {
+                onClick={(event) => {
+                  if (rightPaneOpen && activeRightTool === 'metrics') {
+                    selectRightTool('metrics', event.currentTarget);
+                    return;
+                  }
                   if (!selectedWorkspace) return;
                   setWorkspaceMetricsTarget({
+                    openId: (workspaceMetricsOpenId.current += 1),
                     workspaceId: selectedWorkspace.id,
                     workspaceName: selectedWorkspace.name,
-                    contextId:
-                      useComposerStore.getState().activeContextByWorkspace[
-                        selectedWorkspace.id
-                      ],
+                    contextId: selectedWorkspaceContextId,
                   });
+                  selectRightTool('metrics', event.currentTarget);
                 }}
               >
                 <Activity className="h-4 w-4" aria-hidden="true" />
@@ -865,7 +918,7 @@ export function AppLayout(): React.JSX.Element {
               </IconButton>
             </header>
             <div
-              className="relative min-h-0 flex-1"
+              className={`relative min-h-0 flex-1 ${activeRightTool === 'metrics' ? 'bg-surface-app' : ''}`}
               data-testid="right-work-area"
             >
               <section
@@ -893,7 +946,7 @@ export function AppLayout(): React.JSX.Element {
               </section>
               {workspaceToolsMounted ? (
                 <section
-                  className={`${activeRightTool === 'git' || activeRightTool === 'files' ? 'hidden' : 'h-full'}`}
+                  className={`${activeRightTool === 'git' || activeRightTool === 'files' || activeRightTool === 'metrics' ? 'hidden' : 'h-full'}`}
                   data-testid="right-tasks-pane"
                 >
                   <TasksPanel
@@ -901,7 +954,9 @@ export function AppLayout(): React.JSX.Element {
                     projectId={selectedProjectId}
                     workspacePr={selectedWorkspacePr.data ?? null}
                     requestedTab={
-                      activeRightTool === 'git' || activeRightTool === 'files'
+                      activeRightTool === 'git' ||
+                      activeRightTool === 'files' ||
+                      activeRightTool === 'metrics'
                         ? 'terminal'
                         : activeRightTool
                     }
@@ -911,6 +966,36 @@ export function AppLayout(): React.JSX.Element {
                       setSettingsProjectId(selectedProjectId);
                       setSettingsOpen(true);
                     }}
+                  />
+                </section>
+              ) : null}
+              {activeRightTool === 'metrics' &&
+              workspaceMetricsTarget?.workspaceId === selectedWorkspaceId ? (
+                <section
+                  className="h-full min-w-0 overflow-hidden"
+                  data-testid="right-metrics-pane"
+                >
+                  <WorkspaceMetricsPanel
+                    key={workspaceMetricsTarget.openId}
+                    workspaceId={workspaceMetricsTarget.workspaceId}
+                    workspaceName={workspaceMetricsTarget.workspaceName}
+                    onTryModel={
+                      workspaceMetricsTarget.contextId === undefined
+                        ? undefined
+                        : (harness, model) =>
+                            tryCoachModel(
+                              workspaceMetricsTarget.workspaceId,
+                              workspaceMetricsTarget.contextId,
+                              harness,
+                              model,
+                            )
+                    }
+                    onOpenFeature={(feature) =>
+                      openCoachFeature(
+                        workspaceMetricsTarget.workspaceId,
+                        feature,
+                      )
+                    }
                   />
                 </section>
               ) : null}
@@ -941,39 +1026,11 @@ export function AppLayout(): React.JSX.Element {
         <Dialog
           data-testid="usage-overlay"
           onClose={() => setUsageOpen(false)}
-          width={960}
+          fullScreen
+          dialogLabelledBy="usage-title"
+          contentClassName="h-full overflow-hidden p-0"
         >
-          <UsagePanel
-            projectId={selectedProjectId}
-            onClose={() => setUsageOpen(false)}
-          />
-        </Dialog>
-      ) : null}
-      {workspaceMetricsTarget ? (
-        <Dialog
-          data-testid="workspace-metrics-overlay"
-          onClose={() => setWorkspaceMetricsTarget(null)}
-          width={960}
-        >
-          <WorkspaceMetricsPanel
-            workspaceId={workspaceMetricsTarget.workspaceId}
-            workspaceName={workspaceMetricsTarget.workspaceName}
-            onTryModel={
-              workspaceMetricsTarget.contextId === undefined
-                ? undefined
-                : (harness, model) =>
-                    tryCoachModel(
-                      workspaceMetricsTarget.workspaceId,
-                      workspaceMetricsTarget.contextId,
-                      harness,
-                      model,
-                    )
-            }
-            onOpenFeature={(feature) =>
-              openCoachFeature(workspaceMetricsTarget.workspaceId, feature)
-            }
-            onClose={() => setWorkspaceMetricsTarget(null)}
-          />
+          <UsagePanel onClose={() => setUsageOpen(false)} />
         </Dialog>
       ) : null}
       <UpdateModal

@@ -18,6 +18,7 @@ import { Providers } from '@renderer/app/providers';
 import { useWorkspacesStore } from '@renderer/stores/workspaces';
 import { useNavStore } from '@renderer/stores/nav';
 import { useTerminalStore } from '@renderer/features/terminal/terminalStore';
+import { useComposerStore } from '@renderer/stores/composer';
 import type { Workspace } from '@shared/models';
 
 // AppLayout now opens a terminal as soon as a workspace is selected. Keep these shell
@@ -42,6 +43,55 @@ function emptyAnalyticsDashboard() {
     previousRange: null,
     metrics: [],
     catalog: [],
+  };
+}
+
+function contextCoachResult(workspaceId: string) {
+  return {
+    schemaVersion: 1,
+    scope: { kind: 'workspace', workspaceId },
+    range: { startAt: 1, endAt: 2 },
+    recommendations: [
+      {
+        fingerprint: 'uc-12345678123456781234567812345678',
+        ruleId: 'feature.context_reset.v1',
+        supportingRuleIds: ['feature.context_reset.v1'],
+        category: 'feature',
+        targetKey: 'feature:context',
+        title: 'Review the active context',
+        rationale: 'Measured context pressure is elevated.',
+        limitation: 'This is descriptive evidence, not a quality score.',
+        confidence: 'medium',
+        observedSamples: 6,
+        eligibleSamples: 6,
+        coverage: {
+          observed: 6,
+          eligible: 6,
+          percentage: 100,
+          status: 'complete',
+        },
+        estimatedSavingsMicros: null,
+        evidence: [],
+        actions: [
+          {
+            kind: 'try_model',
+            harness: 'codex',
+            model: 'gpt-6.2-sol',
+            label: 'Try suggested model',
+          },
+          {
+            kind: 'open_feature',
+            feature: 'context',
+            label: 'Open feature',
+          },
+          { kind: 'snooze', days: 30, label: 'Snooze 30 days' },
+          { kind: 'dismiss', label: 'Dismiss' },
+          { kind: 'explain', label: 'Explain' },
+        ],
+      },
+    ],
+    unmetRequirements: [],
+    explanationSupported: false,
   };
 }
 
@@ -117,6 +167,10 @@ afterEach(() => {
     activeTabByWorkspace: {},
     bigTerminal: false,
   });
+  useComposerStore.setState({
+    pendingModelTrialByWorkspace: {},
+    activeContextByWorkspace: {},
+  });
 });
 
 describe('AppLayout deep-link navigation', () => {
@@ -171,7 +225,133 @@ describe('AppLayout deep-link navigation', () => {
 });
 
 describe('AppLayout terminal section', () => {
-  it('opens workspace metrics for the captured workspace even after selection changes', async () => {
+  it('opens sidebar Usage with Harness-global analytics despite a selected project', async () => {
+    const { api } = installApi((channel, request) =>
+      channel === 'observability:dashboard'
+        ? {
+            ...emptyAnalyticsDashboard(),
+            scope: (request as { scope: unknown }).scope,
+          }
+        : undefined,
+    );
+    useWorkspacesStore.setState({
+      selectedWorkspaceId: null,
+      selectedProjectId: 'project-selected',
+      workspaces: [],
+    });
+
+    render(
+      <Providers>
+        <AppLayout />
+      </Providers>,
+    );
+    fireEvent.click(screen.getByTestId('open-usage'));
+
+    const usageDialog = screen.getByRole('dialog', { name: 'Usage' });
+    expect(screen.getByTestId('usage-overlay')).toContainElement(usageDialog);
+    expect(usageDialog).toHaveClass('h-full', 'w-full');
+    expect(usageDialog).not.toHaveClass('rounded-4', 'border', 'shadow-4');
+    expect(usageDialog).toHaveStyle({ width: '100%', height: '100%' });
+    expect(await screen.findByText('Harness usage')).toBeVisible();
+    expect(api.invoke).toHaveBeenCalledWith(
+      'observability:dashboard',
+      expect.objectContaining({
+        scope: { kind: 'all' },
+        comparison: 'previous_period',
+      }),
+    );
+    expect(
+      api.invoke.mock.calls.some(
+        ([channel]) =>
+          channel === 'usage:monthly' || channel === 'delegation:monthly',
+      ),
+    ).toBe(false);
+    expect(screen.queryByText('Selected project')).not.toBeInTheDocument();
+  });
+
+  it('keeps the workspace shell and active right tool mounted while Usage is open and restores them after close', async () => {
+    const workspace = {
+      id: 'ws-usage-shell',
+      projectId: 'project-usage-shell',
+      name: 'Usage shell workspace',
+      branch: 'agent/usage-shell',
+      status: 'idle',
+    } as Workspace;
+    installApi((channel, request) =>
+      channel === 'observability:dashboard'
+        ? {
+            ...emptyAnalyticsDashboard(),
+            scope: (request as { scope: unknown }).scope,
+          }
+        : undefined,
+    );
+    useWorkspacesStore.setState({
+      selectedWorkspaceId: workspace.id,
+      selectedProjectId: workspace.projectId,
+      workspaces: [workspace],
+    });
+
+    render(
+      <Providers>
+        <AppLayout />
+      </Providers>,
+    );
+
+    fireEvent.click(screen.getByTestId('right-tool-terminal'));
+    expect(await screen.findByTestId('terminal-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('right-pane')).toHaveClass('flex');
+
+    fireEvent.click(screen.getByTestId('open-usage'));
+    expect(await screen.findByTestId('usage-overlay')).toBeInTheDocument();
+    expect(screen.getByTestId('app-layout')).toBeInTheDocument();
+    expect(screen.getByTestId('right-pane')).toHaveClass('flex');
+    expect(screen.getByTestId('terminal-panel')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close usage' }));
+    await waitFor(() =>
+      expect(screen.queryByTestId('usage-overlay')).not.toBeInTheDocument(),
+    );
+    expect(screen.getByTestId('right-pane')).toHaveClass('flex');
+    expect(screen.getByTestId('terminal-panel')).toBeInTheDocument();
+    expect(useWorkspacesStore.getState().selectedWorkspaceId).toBe(
+      workspace.id,
+    );
+  });
+
+  it('uses the standard right-tool body surface behind workspace metrics', async () => {
+    const workspace = {
+      id: 'ws-metrics-surface',
+      projectId: 'project-metrics-surface',
+      name: 'Surface workspace',
+      branch: 'agent/metrics-surface',
+      status: 'idle',
+    } as Workspace;
+    installApi((channel, request) =>
+      channel === 'observability:dashboard'
+        ? {
+            ...emptyAnalyticsDashboard(),
+            scope: (request as { scope: unknown }).scope,
+          }
+        : undefined,
+    );
+    useWorkspacesStore.setState({
+      selectedWorkspaceId: workspace.id,
+      selectedProjectId: workspace.projectId,
+      workspaces: [workspace],
+    });
+
+    render(
+      <Providers>
+        <AppLayout />
+      </Providers>,
+    );
+    fireEvent.click(screen.getByTestId('open-workspace-metrics'));
+
+    expect(await screen.findByTestId('right-metrics-pane')).toBeVisible();
+    expect(screen.getByTestId('right-work-area')).toHaveClass('bg-surface-app');
+  });
+
+  it('keeps open workspace metrics synchronized with the selected workspace', async () => {
     const workspaceA = {
       id: 'ws-metrics-a',
       projectId: 'project-metrics',
@@ -186,9 +366,12 @@ describe('AppLayout terminal section', () => {
       branch: 'agent/beta',
       status: 'idle',
     } as Workspace;
-    const { api } = installApi((channel) =>
+    const { api } = installApi((channel, request) =>
       channel === 'observability:dashboard'
-        ? emptyAnalyticsDashboard()
+        ? {
+            ...emptyAnalyticsDashboard(),
+            scope: (request as { scope: unknown }).scope,
+          }
         : undefined,
     );
     useWorkspacesStore.setState({
@@ -206,9 +389,21 @@ describe('AppLayout terminal section', () => {
     const openMetrics = screen.getByTestId('open-workspace-metrics');
     expect(openMetrics).toBeEnabled();
     fireEvent.click(openMetrics);
+    expect(await screen.findByTestId('right-pane')).toHaveClass('flex');
+    expect(screen.getByTestId('right-panel-header')).toHaveTextContent(
+      'Workspace Metrics',
+    );
+    expect(screen.getByTestId('right-metrics-pane')).toHaveTextContent(
+      'Alpha workspace',
+    );
+    expect(screen.getByTestId('right-work-area')).toHaveClass('bg-surface-app');
+    expect(screen.getByTestId('center-pane')).toContainElement(
+      screen.getByTestId('chat-panel'),
+    );
     expect(
-      await screen.findByTestId('workspace-metrics-overlay'),
-    ).toHaveTextContent('Alpha workspace');
+      screen.queryByTestId('workspace-metrics-overlay'),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     await waitFor(() =>
       expect(api.invoke).toHaveBeenCalledWith(
         'observability:dashboard',
@@ -224,19 +419,298 @@ describe('AppLayout terminal section', () => {
         selectedProjectId: workspaceB.projectId,
       });
     });
-    expect(screen.getByTestId('workspace-metrics-overlay')).toHaveTextContent(
+    await waitFor(() =>
+      expect(screen.getByTestId('right-metrics-pane')).toHaveTextContent(
+        'Beta workspace',
+      ),
+    );
+    expect(screen.getByTestId('right-metrics-pane')).not.toHaveTextContent(
       'Alpha workspace',
     );
-    expect(
-      screen.getByTestId('workspace-metrics-overlay'),
-    ).not.toHaveTextContent('Beta workspace');
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith(
+        'observability:dashboard',
+        expect.objectContaining({
+          scope: { kind: 'workspace', workspaceId: workspaceB.id },
+        }),
+      ),
+    );
 
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Close workspace metrics' }),
+    fireEvent.click(openMetrics);
+    expect(screen.getByTestId('right-pane')).toHaveClass('hidden');
+
+    fireEvent.click(openMetrics);
+    expect(await screen.findByTestId('right-metrics-pane')).toHaveTextContent(
+      'Beta workspace',
+    );
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith(
+        'observability:dashboard',
+        expect.objectContaining({
+          scope: { kind: 'workspace', workspaceId: workspaceB.id },
+        }),
+      ),
+    );
+
+    fireEvent.click(screen.getByTestId('close-right-pane'));
+    expect(screen.getByTestId('right-pane')).toHaveClass('hidden');
+    await waitFor(() => expect(openMetrics).toHaveFocus());
+
+    fireEvent.click(openMetrics);
+    expect(await screen.findByTestId('right-metrics-pane')).toHaveTextContent(
+      'Beta workspace',
+    );
+    act(() => {
+      useWorkspacesStore.setState({
+        selectedWorkspaceId: null,
+        selectedProjectId: null,
+      });
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('right-pane')).toHaveClass('hidden'),
+    );
+    expect(screen.queryByTestId('right-metrics-pane')).not.toBeInTheDocument();
+    expect(openMetrics).toBeDisabled();
+
+    fireEvent.click(screen.getByTestId('right-tool-terminal'));
+    expect(screen.getByTestId('right-panel-header')).toHaveTextContent(
+      'Terminal',
+    );
+    expect(screen.queryByTestId('right-metrics-pane')).not.toBeInTheDocument();
+  });
+
+  it('captures a fresh stable analytics range each time metrics is explicitly reopened', async () => {
+    const dayMs = 24 * 60 * 60 * 1_000;
+    let fakeNow = Date.UTC(2026, 0, 15, 12);
+    vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    const workspace = {
+      id: 'ws-range',
+      projectId: 'project-range',
+      name: 'Range workspace',
+      branch: 'agent/range',
+      status: 'idle',
+    } as Workspace;
+    const { api } = installApi((channel, request) => {
+      if (channel === 'observability:dashboard') {
+        return {
+          ...emptyAnalyticsDashboard(),
+          scope: (request as { scope: unknown }).scope,
+        };
+      }
+      if (channel === 'observability:dashboardPanel') {
+        const panelRequest = request as {
+          scope: unknown;
+          startAt: number;
+          endAt: number;
+          panel: string;
+        };
+        return {
+          schemaVersion: 2,
+          scope: panelRequest.scope,
+          range: {
+            startAt: panelRequest.startAt,
+            endAt: panelRequest.endAt,
+          },
+          panel: panelRequest.panel,
+          metrics: [],
+          trends: [],
+          comparisons: [],
+          associations: [],
+          traces: [],
+        };
+      }
+      return undefined;
+    });
+    useWorkspacesStore.setState({
+      selectedWorkspaceId: workspace.id,
+      selectedProjectId: workspace.projectId,
+      workspaces: [workspace],
+    });
+
+    render(
+      <Providers>
+        <AppLayout />
+      </Providers>,
+    );
+
+    const openMetrics = screen.getByTestId('open-workspace-metrics');
+    fireEvent.click(openMetrics);
+    await waitFor(() =>
+      expect(
+        api.invoke.mock.calls.filter(
+          ([channel]) => channel === 'observability:dashboard',
+        ),
+      ).toHaveLength(1),
+    );
+    const firstOverviewRequest = api.invoke.mock.calls.find(
+      ([channel]) => channel === 'observability:dashboard',
+    )?.[1] as { startAt: number; endAt: number };
+    expect(firstOverviewRequest).toEqual(
+      expect.objectContaining({
+        startAt: fakeNow - 366 * dayMs,
+        endAt: fakeNow,
+      }),
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Cost & Tokens' }));
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith(
+        'observability:dashboardPanel',
+        expect.objectContaining({
+          startAt: firstOverviewRequest.startAt,
+          endAt: firstOverviewRequest.endAt,
+          panel: 'cost_tokens',
+        }),
+      ),
+    );
+
+    fireEvent.click(openMetrics);
+    expect(screen.getByTestId('right-pane')).toHaveClass('hidden');
+    fakeNow += 7 * dayMs;
+    fireEvent.click(openMetrics);
+    await waitFor(() => {
+      const overviewRequests = api.invoke.mock.calls
+        .filter(([channel]) => channel === 'observability:dashboard')
+        .map(([, request]) => request as { startAt: number; endAt: number });
+      expect(
+        overviewRequests.some((request) => request.endAt === fakeNow),
+      ).toBe(true);
+    });
+    const secondOverviewRequest = api.invoke.mock.calls
+      .filter(([channel]) => channel === 'observability:dashboard')
+      .map(([, request]) => request as { startAt: number; endAt: number })
+      .find((request) => request.endAt === fakeNow);
+    expect(secondOverviewRequest).toBeDefined();
+    if (!secondOverviewRequest) throw new Error('missing reopened range');
+    expect(secondOverviewRequest).toEqual(
+      expect.objectContaining({
+        startAt: fakeNow - 366 * dayMs,
+        endAt: fakeNow,
+      }),
+    );
+    expect(secondOverviewRequest.endAt).not.toBe(firstOverviewRequest.endAt);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Cost & Tokens' }));
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith(
+        'observability:dashboardPanel',
+        expect.objectContaining({
+          startAt: secondOverviewRequest.startAt,
+          endAt: secondOverviewRequest.endAt,
+          panel: 'cost_tokens',
+        }),
+      ),
+    );
+  });
+
+  it('retargets recommendation actions to the newly selected workspace and context', async () => {
+    const workspaceA = {
+      id: 'ws-context-a',
+      projectId: 'project-context',
+      name: 'Context source',
+      branch: 'agent/context-a',
+      status: 'idle',
+    } as Workspace;
+    const workspaceB = {
+      id: 'ws-context-b',
+      projectId: 'project-context',
+      name: 'Later selection',
+      branch: 'agent/context-b',
+      status: 'idle',
+    } as Workspace;
+    const { api } = installApi((channel, request) => {
+      if (channel === 'observability:dashboard') {
+        return {
+          ...emptyAnalyticsDashboard(),
+          scope: (request as { scope: unknown }).scope,
+        };
+      }
+      if (channel === 'usageCoach:list') {
+        const workspaceId = (
+          request as {
+            scope: { kind: 'workspace'; workspaceId: string };
+          }
+        ).scope.workspaceId;
+        return contextCoachResult(workspaceId);
+      }
+      return undefined;
+    });
+    useWorkspacesStore.setState({
+      selectedWorkspaceId: workspaceA.id,
+      selectedProjectId: workspaceA.projectId,
+      workspaces: [workspaceA, workspaceB],
+    });
+    useComposerStore.setState({
+      activeContextByWorkspace: {
+        [workspaceA.id]: 'context-a',
+        [workspaceB.id]: 'context-b',
+      },
+    });
+
+    render(
+      <Providers>
+        <AppLayout />
+      </Providers>,
+    );
+
+    fireEvent.click(screen.getByTestId('open-workspace-metrics'));
+    expect(await screen.findByTestId('right-metrics-pane')).toHaveTextContent(
+      'Context source',
+    );
+    act(() => {
+      useWorkspacesStore.setState({
+        selectedWorkspaceId: workspaceB.id,
+        selectedProjectId: workspaceB.projectId,
+      });
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId('right-metrics-pane')).toHaveTextContent(
+        'Later selection',
+      ),
+    );
+    act(() => {
+      useComposerStore.getState().setActiveContext(workspaceB.id, 'context-b');
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Recommendations' }));
+    const tryModel = await screen.findByRole('button', {
+      name: 'Try suggested model',
+    });
+    await waitFor(() => expect(tryModel).toBeEnabled());
+    fireEvent.click(tryModel);
+
+    await waitFor(() =>
+      expect(useWorkspacesStore.getState().selectedWorkspaceId).toBe(
+        workspaceB.id,
+      ),
     );
     expect(
-      screen.queryByTestId('workspace-metrics-overlay'),
-    ).not.toBeInTheDocument();
+      useComposerStore.getState().pendingModelTrialByWorkspace[workspaceB.id],
+    ).toEqual({
+      harness: 'codex',
+      model: 'gpt-6.2-sol',
+      contextId: 'context-b',
+    });
+    expect(
+      useComposerStore.getState().pendingModelTrialByWorkspace[workspaceA.id],
+    ).toBeUndefined();
+    expect(screen.getByTestId('right-pane')).toHaveClass('hidden');
+    expect(screen.queryByTestId('right-metrics-pane')).not.toBeInTheDocument();
+    expect(screen.getByTestId('open-workspace-metrics')).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith(
+        'usageCoach:recordAction',
+        expect.objectContaining({
+          scope: { kind: 'workspace', workspaceId: workspaceB.id },
+          fingerprint: 'uc-12345678123456781234567812345678',
+          action: 'tried',
+        }),
+      ),
+    );
   });
 
   it('routes the selected workspace open PR into the workspace tools', async () => {

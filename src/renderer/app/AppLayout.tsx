@@ -13,6 +13,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
+import type { HarnessId } from '@shared/harness';
+import type { UsageCoachFeature } from '@shared/usageCoach';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
@@ -41,7 +43,10 @@ import {
 } from '@renderer/features/tasks/TasksPanel';
 import { useSchedulerTurnEvents } from '@renderer/features/tasks/useSchedulerTurnEvents';
 import { SettingsPanel } from '@renderer/features/settings/SettingsPanel';
-import { UsagePanel } from '@renderer/features/usage/UsagePanel';
+import {
+  UsagePanel,
+  WorkspaceMetricsPanel,
+} from '@renderer/features/usage/UsagePanel';
 import { UpdateModal } from '@renderer/features/update/UpdateModal';
 import { useAppUpdate } from '@renderer/features/update/useAppUpdate';
 import { OpenInAppMenu } from '@renderer/features/workspace/OpenInAppMenu';
@@ -56,6 +61,7 @@ import {
 import { useWorkspacesStore } from '@renderer/stores/workspaces';
 import { useNavStore } from '@renderer/stores/nav';
 import { useUiStore } from '@renderer/stores/ui';
+import { useComposerStore } from '@renderer/stores/composer';
 
 // `-webkit-app-region` is a WebKit/Electron-only CSS property with no Tailwind utility —
 // the one sanctioned inline-style use. The installed `csstype` doesn't type it, hence the
@@ -81,6 +87,12 @@ interface InspectFileRequest {
       | { kind: 'uncommitted' }
       | { kind: 'commit'; sha: string };
   };
+}
+
+interface WorkspaceMetricsTarget {
+  workspaceId: string;
+  workspaceName: string;
+  contextId?: string;
 }
 
 const RIGHT_TOOL_LABEL: Record<RightTool, string> = {
@@ -255,6 +267,7 @@ export function AppLayout(): React.JSX.Element {
   );
   const selectedProjectId = useWorkspacesStore((s) => s.selectedProjectId);
   const selectWorkspace = useWorkspacesStore((s) => s.selectWorkspace);
+  const setPendingModelTrial = useComposerStore((s) => s.setPendingModelTrial);
   const selectedWorkspacePr = useWorkspacePr({
     workspaceId: selectedWorkspaceId,
     branch: selectedWorkspace?.branch ?? null,
@@ -265,6 +278,8 @@ export function AppLayout(): React.JSX.Element {
     null,
   );
   const [usageOpen, setUsageOpen] = useState(false);
+  const [workspaceMetricsTarget, setWorkspaceMetricsTarget] =
+    useState<WorkspaceMetricsTarget | null>(null);
   const [leftPaneOpen, setLeftPaneOpen] = useState(() =>
     readStoredPaneOpen('left'),
   );
@@ -316,6 +331,53 @@ export function AppLayout(): React.JSX.Element {
     setRightPaneOpen(false);
     window.requestAnimationFrame(() => lastToolTriggerRef.current?.focus());
   }, []);
+
+  const targetCoachWorkspace = useCallback(
+    (workspaceId: string): boolean => {
+      const workspace = useWorkspacesStore
+        .getState()
+        .workspaces.find(
+          (candidate) =>
+            candidate.id === workspaceId && candidate.status !== 'archived',
+        );
+      if (!workspace) return false;
+      selectWorkspace(workspaceId);
+      setWorkspaceMetricsTarget(null);
+      return true;
+    },
+    [selectWorkspace],
+  );
+
+  const tryCoachModel = useCallback(
+    (
+      workspaceId: string,
+      contextId: string | undefined,
+      harness: HarnessId,
+      model: string,
+    ): void => {
+      if (contextId === undefined) return;
+      if (!targetCoachWorkspace(workspaceId)) return;
+      setPendingModelTrial(workspaceId, { harness, model, contextId });
+    },
+    [setPendingModelTrial, targetCoachWorkspace],
+  );
+
+  const openCoachFeature = useCallback(
+    (workspaceId: string, feature: UsageCoachFeature): void => {
+      if (!targetCoachWorkspace(workspaceId)) return;
+      if (feature === 'context') return;
+      const tool: WorkspaceToolTab =
+        feature === 'knowledge'
+          ? 'knowledge'
+          : feature === 'skills'
+            ? 'skills'
+            : feature === 'agents'
+              ? 'agents'
+              : 'tasks';
+      selectRightTool(tool);
+    },
+    [selectRightTool, targetCoachWorkspace],
+  );
 
   useEffect(() => {
     if (!moreToolsOpen) return;
@@ -672,6 +734,27 @@ export function AppLayout(): React.JSX.Element {
                   {icon}
                 </IconButton>
               ))}
+              <IconButton
+                label="Open workspace metrics"
+                size="lg"
+                disabled={selectedWorkspace === undefined}
+                active={workspaceMetricsTarget !== null}
+                aria-pressed={workspaceMetricsTarget !== null}
+                data-testid="open-workspace-metrics"
+                onClick={() => {
+                  if (!selectedWorkspace) return;
+                  setWorkspaceMetricsTarget({
+                    workspaceId: selectedWorkspace.id,
+                    workspaceName: selectedWorkspace.name,
+                    contextId:
+                      useComposerStore.getState().activeContextByWorkspace[
+                        selectedWorkspace.id
+                      ],
+                  });
+                }}
+              >
+                <Activity className="h-4 w-4" aria-hidden="true" />
+              </IconButton>
               <OpenInAppMenu workspaceId={selectedWorkspaceId} />
               <div className="relative" ref={moreToolsRef}>
                 <IconButton
@@ -863,6 +946,33 @@ export function AppLayout(): React.JSX.Element {
           <UsagePanel
             projectId={selectedProjectId}
             onClose={() => setUsageOpen(false)}
+          />
+        </Dialog>
+      ) : null}
+      {workspaceMetricsTarget ? (
+        <Dialog
+          data-testid="workspace-metrics-overlay"
+          onClose={() => setWorkspaceMetricsTarget(null)}
+          width={960}
+        >
+          <WorkspaceMetricsPanel
+            workspaceId={workspaceMetricsTarget.workspaceId}
+            workspaceName={workspaceMetricsTarget.workspaceName}
+            onTryModel={
+              workspaceMetricsTarget.contextId === undefined
+                ? undefined
+                : (harness, model) =>
+                    tryCoachModel(
+                      workspaceMetricsTarget.workspaceId,
+                      workspaceMetricsTarget.contextId,
+                      harness,
+                      model,
+                    )
+            }
+            onOpenFeature={(feature) =>
+              openCoachFeature(workspaceMetricsTarget.workspaceId, feature)
+            }
+            onClose={() => setWorkspaceMetricsTarget(null)}
           />
         </Dialog>
       ) : null}

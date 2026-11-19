@@ -67,6 +67,11 @@ import type {
   StartTurnOpts,
 } from '@shared/harness';
 import type { SlashCommand } from '@shared/slash';
+import type {
+  LocalAnalyticsDimension,
+  LocalAnalyticsPanel,
+  LocalAnalyticsScope,
+} from '@shared/observability';
 import { MODEL_PATTERN } from '@shared/tasks';
 import type { TaskOrigin, TaskState } from '@shared/tasks';
 import type { AppContext } from '../context';
@@ -81,6 +86,8 @@ import { ChatContextsRepo } from '../db/repos/chatContexts';
 import { TurnsRepo } from '../db/repos/turns';
 import { UsageRepo } from '../db/repos/usage';
 import { WorkerInvocationsRepo } from '../db/repos/workerInvocations';
+import { ObservabilityAnalyticsRepo } from '../db/repos/observabilityAnalytics';
+import { STORAGE_LIMITS } from '../observability/catalog';
 import { GithubClient, parseOwnerName } from '../integrations/github/client';
 import {
   githubCliAuthStatus,
@@ -236,6 +243,25 @@ const RUNNABLE_TASK_STATES = new Set<TaskState>([
   'error',
 ]);
 const CHAT_FILE_PREVIEW_MAX_BYTES = 512 * 1024;
+const ANALYTICS_MAX_RANGE_MS = 366 * 24 * 60 * 60 * 1_000;
+const ANALYTICS_SCOPE_ID_MAX_LENGTH = 128;
+const ANALYTICS_TOP_N_MAX = 10;
+const ANALYTICS_PANELS = new Set<LocalAnalyticsPanel>([
+  'cost_tokens',
+  'speed_reliability',
+  'interactions_context',
+  'knowledge_delegation',
+  'automation_agents',
+  'data_trust',
+  'traces',
+]);
+const ANALYTICS_DIMENSIONS = new Set<LocalAnalyticsDimension>([
+  'provider',
+  'model',
+  'mode',
+  'origin',
+  'effort',
+]);
 let developmentResetRequested = false;
 
 /** Consumed by the main-process shutdown path after all DB/process handles are closed. */
@@ -255,6 +281,210 @@ function assertWorkspaceId(
 ): asserts workspaceId is string {
   if (typeof workspaceId !== 'string' || workspaceId === '') {
     throw new AppError('invalid_input', 'workspaceId is required');
+  }
+}
+
+function assertAnalyticsRange(startAt: unknown, endAt: unknown): void {
+  if (
+    typeof startAt !== 'number' ||
+    !Number.isFinite(startAt) ||
+    !Number.isSafeInteger(startAt) ||
+    typeof endAt !== 'number' ||
+    !Number.isFinite(endAt) ||
+    !Number.isSafeInteger(endAt) ||
+    startAt < 0 ||
+    startAt >= endAt ||
+    endAt - startAt > ANALYTICS_MAX_RANGE_MS
+  ) {
+    throw new AppError('invalid_input', 'invalid analytics range');
+  }
+}
+
+function assertAnalyticsWorkspaceId(
+  workspaceId: unknown,
+): asserts workspaceId is string {
+  if (
+    typeof workspaceId !== 'string' ||
+    workspaceId.length === 0 ||
+    workspaceId.length > ANALYTICS_SCOPE_ID_MAX_LENGTH ||
+    workspaceId.trim() !== workspaceId ||
+    [...workspaceId].some((character) => {
+      const codePoint = character.codePointAt(0) ?? 0;
+      return codePoint <= 31 || codePoint === 127;
+    })
+  ) {
+    throw new AppError('invalid_input', 'invalid analytics workspace');
+  }
+}
+
+function assertAnalyticsProjectId(
+  projectId: unknown,
+): asserts projectId is string {
+  if (
+    typeof projectId !== 'string' ||
+    projectId.length === 0 ||
+    projectId.length > ANALYTICS_SCOPE_ID_MAX_LENGTH ||
+    projectId.trim() !== projectId ||
+    [...projectId].some((character) => {
+      const codePoint = character.codePointAt(0) ?? 0;
+      return codePoint <= 31 || codePoint === 127;
+    })
+  ) {
+    throw new AppError('invalid_input', 'invalid analytics project');
+  }
+}
+
+function assertAnalyticsTraceId(traceId: unknown): asserts traceId is string {
+  if (typeof traceId !== 'string' || !/^[0-9a-f]{32}$/.test(traceId)) {
+    throw new AppError('invalid_input', 'invalid local trace id');
+  }
+}
+
+function parseAnalyticsScope(scope: unknown): LocalAnalyticsScope {
+  if (scope === null || typeof scope !== 'object' || Array.isArray(scope)) {
+    throw new AppError('invalid_input', 'invalid analytics scope');
+  }
+  const candidate = scope as Record<string, unknown>;
+  if (candidate['kind'] === 'all') return { kind: 'all' };
+  if (candidate['kind'] === 'project') {
+    assertAnalyticsProjectId(candidate['projectId']);
+    return { kind: 'project', projectId: candidate['projectId'] };
+  }
+  if (candidate['kind'] === 'workspace') {
+    assertAnalyticsWorkspaceId(candidate['workspaceId']);
+    return { kind: 'workspace', workspaceId: candidate['workspaceId'] };
+  }
+  throw new AppError('invalid_input', 'invalid analytics scope');
+}
+
+async function assertAnalyticsScopeExists(
+  ctx: AppContext,
+  scope: LocalAnalyticsScope,
+): Promise<void> {
+  if (
+    scope.kind === 'project' &&
+    (await new ProjectsRepo(ctx.db).getById(scope.projectId)) === null
+  ) {
+    throw new AppError('not_found', 'project not found', {
+      projectId: scope.projectId,
+    });
+  }
+  if (
+    scope.kind === 'workspace' &&
+    (await new WorkspacesRepo(ctx.db).getById(scope.workspaceId)) === null
+  ) {
+    throw new AppError('not_found', 'workspace not found', {
+      workspaceId: scope.workspaceId,
+    });
+  }
+}
+
+function assertAnalyticsComparison(
+  comparison: unknown,
+): asserts comparison is 'none' | 'previous_period' {
+  if (comparison !== 'none' && comparison !== 'previous_period') {
+    throw new AppError('invalid_input', 'invalid analytics comparison');
+  }
+}
+
+function assertAnalyticsPanel(
+  panel: unknown,
+): asserts panel is LocalAnalyticsPanel {
+  if (
+    typeof panel !== 'string' ||
+    !ANALYTICS_PANELS.has(panel as LocalAnalyticsPanel)
+  ) {
+    throw new AppError('invalid_input', 'invalid analytics panel');
+  }
+}
+
+function assertAnalyticsDimension(
+  dimension: unknown,
+): asserts dimension is LocalAnalyticsDimension | undefined {
+  if (
+    dimension !== undefined &&
+    (typeof dimension !== 'string' ||
+      !ANALYTICS_DIMENSIONS.has(dimension as LocalAnalyticsDimension))
+  ) {
+    throw new AppError('invalid_input', 'invalid analytics dimension');
+  }
+}
+
+function assertAnalyticsLimit(
+  limit: unknown,
+): asserts limit is number | undefined {
+  if (
+    limit !== undefined &&
+    (typeof limit !== 'number' ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      limit > ANALYTICS_TOP_N_MAX)
+  ) {
+    throw new AppError('invalid_input', 'invalid analytics row limit');
+  }
+}
+
+function assertUsageCoachFingerprint(
+  fingerprint: unknown,
+): asserts fingerprint is string {
+  if (
+    typeof fingerprint !== 'string' ||
+    !/^uc-[0-9a-f]{32}$/.test(fingerprint)
+  ) {
+    throw new AppError('invalid_input', 'invalid recommendation fingerprint');
+  }
+}
+
+function assertUsageCoachDisposition(
+  disposition: unknown,
+): asserts disposition is 'active' | 'dismissed' | 'snoozed' {
+  if (
+    disposition !== 'active' &&
+    disposition !== 'dismissed' &&
+    disposition !== 'snoozed'
+  ) {
+    throw new AppError('invalid_input', 'invalid recommendation disposition');
+  }
+}
+
+function assertUsageCoachAction(
+  action: unknown,
+): asserts action is 'tried' | 'feature_opened' {
+  if (action !== 'tried' && action !== 'feature_opened') {
+    throw new AppError('invalid_input', 'invalid recommendation action');
+  }
+}
+
+async function createObservabilityAnalyticsRepo(
+  ctx: AppContext,
+): Promise<ObservabilityAnalyticsRepo> {
+  try {
+    const retainedRows = await ctx.observability.repo.retainedRowCount();
+    const snapshot = ctx.observability.health.snapshot({
+      retainedRows,
+      maxRows: STORAGE_LIMITS.maxRows,
+    });
+    return new ObservabilityAnalyticsRepo(ctx.db, {
+      healthSnapshot: () => ({
+        exportAttempts: snapshot.exportAttempts,
+        exportSuccesses: snapshot.exportedSpans,
+        exportFailures: Object.values(snapshot.exportFailures).reduce(
+          (total, count) => total + count,
+          0,
+        ),
+        rejectedSpans: snapshot.rejectedSpans,
+        truncatedSpans: snapshot.truncatedSpans,
+        prunedSpans: snapshot.prunedExpiredSpans + snapshot.prunedOverflowSpans,
+        retentionPressurePercentage: snapshot.retentionPercentage,
+        lastSuccessfulExportAt: snapshot.lastSuccessfulExportAt,
+        // Expiry is expected retention, whereas rejection and overflow are
+        // evidence that a span was dropped before the user could inspect it.
+        droppedSpans: snapshot.rejectedSpans + snapshot.prunedOverflowSpans,
+      }),
+    });
+  } catch {
+    // Health is deliberately fail-open and never prevents analytics from loading.
+    return new ObservabilityAnalyticsRepo(ctx.db);
   }
 }
 
@@ -2558,21 +2788,12 @@ export function registerIpc(ctx: AppContext): void {
   });
 
   handle('observability:summary', async (req) => {
-    const maximumRangeMs = 366 * 24 * 60 * 60 * 1_000;
+    assertAnalyticsRange(req.startAt, req.endAt);
     if (
-      typeof req.startAt !== 'number' ||
-      !Number.isFinite(req.startAt) ||
-      !Number.isSafeInteger(req.startAt) ||
-      typeof req.endAt !== 'number' ||
-      !Number.isFinite(req.endAt) ||
-      !Number.isSafeInteger(req.endAt) ||
-      req.startAt < 0 ||
-      req.startAt >= req.endAt ||
-      req.endAt - req.startAt > maximumRangeMs ||
-      (req.projectId !== undefined &&
-        (typeof req.projectId !== 'string' ||
-          req.projectId.length === 0 ||
-          req.projectId.length > 128))
+      req.projectId !== undefined &&
+      (typeof req.projectId !== 'string' ||
+        req.projectId.length === 0 ||
+        req.projectId.length > ANALYTICS_SCOPE_ID_MAX_LENGTH)
     ) {
       throw new AppError('invalid_input', 'invalid analytics range');
     }
@@ -2588,19 +2809,141 @@ export function registerIpc(ctx: AppContext): void {
   });
 
   handle('observability:trace', async (req) => {
-    if (
-      typeof req.traceId !== 'string' ||
-      !/^[0-9a-f]{32}$/.test(req.traceId)
-    ) {
-      throw new AppError('invalid_input', 'invalid local trace id');
+    assertAnalyticsTraceId(req.traceId);
+    // Legacy callers supplied no owning project/workspace, so this capability
+    // cannot authorize a trace read. Preserve the append-only channel shape but
+    // require current renderers to use observability:scopedTrace.
+    return null;
+  });
+
+  handle('observability:workspaceSummary', async (req) => {
+    assertAnalyticsRange(req.startAt, req.endAt);
+    assertAnalyticsWorkspaceId(req.workspaceId);
+    if ((await new WorkspacesRepo(ctx.db).getById(req.workspaceId)) === null) {
+      throw new AppError('not_found', 'workspace not found', {
+        workspaceId: req.workspaceId,
+      });
     }
-    return ctx.observability.repo.traceDetail(req.traceId);
+    return ctx.observability.repo.summaryForWorkspace(req);
+  });
+
+  handle('observability:workspaceTrace', async (req) => {
+    assertAnalyticsWorkspaceId(req.workspaceId);
+    assertAnalyticsTraceId(req.traceId);
+    if ((await new WorkspacesRepo(ctx.db).getById(req.workspaceId)) === null) {
+      throw new AppError('not_found', 'workspace not found', {
+        workspaceId: req.workspaceId,
+      });
+    }
+    return ctx.observability.repo.traceDetailForWorkspace(
+      req.traceId,
+      req.workspaceId,
+    );
+  });
+
+  handle('observability:dashboard', async (req) => {
+    assertAnalyticsRange(req.startAt, req.endAt);
+    assertAnalyticsComparison(req.comparison);
+    const scope = parseAnalyticsScope(req.scope);
+    await assertAnalyticsScopeExists(ctx, scope);
+    return (await createObservabilityAnalyticsRepo(ctx)).dashboard({
+      scope,
+      startAt: req.startAt,
+      endAt: req.endAt,
+      comparison: req.comparison,
+    });
+  });
+
+  handle('observability:dashboardPanel', async (req) => {
+    assertAnalyticsRange(req.startAt, req.endAt);
+    assertAnalyticsComparison(req.comparison);
+    assertAnalyticsPanel(req.panel);
+    assertAnalyticsDimension(req.dimension);
+    assertAnalyticsLimit(req.limit);
+    const scope = parseAnalyticsScope(req.scope);
+    await assertAnalyticsScopeExists(ctx, scope);
+    return (await createObservabilityAnalyticsRepo(ctx)).panel({
+      scope,
+      startAt: req.startAt,
+      endAt: req.endAt,
+      comparison: req.comparison,
+      panel: req.panel,
+      ...(req.dimension === undefined ? {} : { dimension: req.dimension }),
+      ...(req.limit === undefined ? {} : { limit: req.limit }),
+    });
+  });
+
+  handle('observability:scopedTrace', async (req) => {
+    assertAnalyticsTraceId(req.traceId);
+    const scope = parseAnalyticsScope(req.scope);
+    await assertAnalyticsScopeExists(ctx, scope);
+    return new ObservabilityAnalyticsRepo(ctx.db).traceDetail({
+      scope,
+      traceId: req.traceId,
+    });
+  });
+
+  handle('usageCoach:list', async (req) => {
+    assertAnalyticsRange(req.startAt, req.endAt);
+    const scope = parseAnalyticsScope(req.scope);
+    await assertAnalyticsScopeExists(ctx, scope);
+    return ctx.usageCoach.list({
+      scope,
+      startAt: req.startAt,
+      endAt: req.endAt,
+    });
+  });
+
+  handle('usageCoach:setDisposition', async (req) => {
+    assertAnalyticsRange(req.startAt, req.endAt);
+    assertUsageCoachFingerprint(req.fingerprint);
+    assertUsageCoachDisposition(req.disposition);
+    const scope = parseAnalyticsScope(req.scope);
+    await assertAnalyticsScopeExists(ctx, scope);
+    return ctx.usageCoach.setDisposition({
+      scope,
+      startAt: req.startAt,
+      endAt: req.endAt,
+      fingerprint: req.fingerprint,
+      disposition: req.disposition,
+    });
+  });
+
+  handle('usageCoach:explain', async (req) => {
+    assertAnalyticsRange(req.startAt, req.endAt);
+    assertUsageCoachFingerprint(req.fingerprint);
+    const scope = parseAnalyticsScope(req.scope);
+    await assertAnalyticsScopeExists(ctx, scope);
+    return ctx.usageCoach.explain({
+      scope,
+      startAt: req.startAt,
+      endAt: req.endAt,
+      fingerprint: req.fingerprint,
+    });
+  });
+
+  handle('usageCoach:recordAction', async (req) => {
+    assertAnalyticsRange(req.startAt, req.endAt);
+    assertUsageCoachFingerprint(req.fingerprint);
+    assertUsageCoachAction(req.action);
+    const scope = parseAnalyticsScope(req.scope);
+    await assertAnalyticsScopeExists(ctx, scope);
+    await ctx.usageCoach.recordAction({
+      scope,
+      startAt: req.startAt,
+      endAt: req.endAt,
+      fingerprint: req.fingerprint,
+      action: req.action,
+    });
   });
 
   handle('observability:clearLocalData', async () => {
     // Establish a clear boundary: queued completed spans must be persisted before
     // deletion so the batch processor cannot repopulate rows immediately afterward.
     await ctx.observability.forceFlush();
+    // Compatibility for narrow test/legacy contexts: coach cache invalidation is
+    // best-effort and never turns a derived-analytics clear into a user-facing failure.
+    await ctx.usageCoach?.clearDerivedExplanations();
     return { deletedCount: await ctx.observability.repo.clear() };
   });
 

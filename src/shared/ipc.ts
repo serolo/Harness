@@ -113,10 +113,25 @@ import type {
   AgentMemoryProvider,
 } from './knowledge';
 import type {
+  LocalAnalyticsDashboard,
+  LocalAnalyticsDashboardQuery,
+  LocalAnalyticsPanelData,
+  LocalAnalyticsPanelQuery,
   LocalAnalyticsQuery,
+  LocalAnalyticsTraceDetailV2,
   LocalAnalyticsSummary,
   LocalAnalyticsTraceDetail,
+  ScopedAnalyticsTraceQuery,
+  WorkspaceAnalyticsQuery,
 } from './observability';
+import type {
+  UsageCoachDispositionRequest,
+  UsageCoachExplainRequest,
+  UsageCoachListQuery,
+  UsageCoachListResult,
+  UsageCoachRecordActionRequest,
+  UsageCoachRecommendation,
+} from './usageCoach';
 
 /**
  * Main-side push handle produced by the stream helper `createStream()`
@@ -1010,6 +1025,51 @@ export interface Commands {
   'jira:getDetails': {
     req: { workspaceId: string };
     res: JiraIssueDetails;
+  };
+  /** Read bounded analytics for exactly one authoritative workspace. APPEND-ONLY. */
+  'observability:workspaceSummary': {
+    req: WorkspaceAnalyticsQuery;
+    res: LocalAnalyticsSummary;
+  };
+  /** Read a trace only when its authoritative turn belongs to the workspace. APPEND-ONLY. */
+  'observability:workspaceTrace': {
+    req: { workspaceId: string; traceId: string };
+    res: LocalAnalyticsTraceDetail | null;
+  };
+  /** Read the evidence-aware overview for one fixed local scope. APPEND-ONLY. */
+  'observability:dashboard': {
+    req: LocalAnalyticsDashboardQuery;
+    res: LocalAnalyticsDashboard;
+  };
+  /** Lazily read one bounded decision panel for one fixed local scope. APPEND-ONLY. */
+  'observability:dashboardPanel': {
+    req: LocalAnalyticsPanelQuery;
+    res: LocalAnalyticsPanelData;
+  };
+  /** Read a trace only when its authoritative turn belongs to the requested scope. APPEND-ONLY. */
+  'observability:scopedTrace': {
+    req: ScopedAnalyticsTraceQuery;
+    res: LocalAnalyticsTraceDetailV2 | null;
+  };
+  /** Read deterministic, bounded local coaching for one exact scope. APPEND-ONLY. */
+  'usageCoach:list': {
+    req: UsageCoachListQuery;
+    res: UsageCoachListResult;
+  };
+  /** Persist a closed disposition for one current recommendation fingerprint. APPEND-ONLY. */
+  'usageCoach:setDisposition': {
+    req: UsageCoachDispositionRequest;
+    res: UsageCoachListResult;
+  };
+  /** Explicitly explain one current recommendation from main-owned evidence. APPEND-ONLY. */
+  'usageCoach:explain': {
+    req: UsageCoachExplainRequest;
+    res: UsageCoachRecommendation;
+  };
+  /** Record a content-free user action after main revalidates the fingerprint. APPEND-ONLY. */
+  'usageCoach:recordAction': {
+    req: UsageCoachRecordActionRequest;
+    res: void;
   };
 }
 

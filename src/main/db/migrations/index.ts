@@ -35,6 +35,9 @@ import { migration0021WorkerDelegation } from './0021_worker_delegation';
 import { migration0022ChatContextFork } from './0022_chat_context_fork';
 import { migration0023ObservabilitySpans } from './0023_observability_spans';
 import { migration0024ProjectArchival } from './0024_project_archival';
+import { migration0025WorkspaceWorkerMetrics } from './0025_workspace_worker_metrics';
+import { migration0026ObservabilityAnalyticsIndexes } from './0026_observability_analytics_indexes';
+import { migration0027UsageCoach } from './0027_usage_coach';
 
 /**
  * One numbered migration. `up` receives the raw better-sqlite3 handle and runs
@@ -79,6 +82,9 @@ const migrations: readonly Migration[] = [
   migration0022ChatContextFork,
   migration0023ObservabilitySpans,
   migration0024ProjectArchival,
+  migration0025WorkspaceWorkerMetrics,
+  migration0026ObservabilityAnalyticsIndexes,
+  migration0027UsageCoach,
 ];
 
 /** Read the current schema version from `PRAGMA user_version`. */

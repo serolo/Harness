@@ -672,6 +672,7 @@ export function Composer({
   const [mentionDismissed, setMentionDismissed] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
   const [modelSwitchNotice, setModelSwitchNotice] = useState(false);
+  const [coachTrialNotice, setCoachTrialNotice] = useState<string | null>(null);
   const [effortOpen, setEffortOpen] = useState(false);
   const [effort, setEffort] = useState<EffortOption>(CLAUDE_EFFORT_OPTIONS[2]);
   const [plusOpen, setPlusOpen] = useState(false);
@@ -754,13 +755,28 @@ export function Composer({
   const takePendingPromptForContext = useComposerStore(
     (s) => s.takePendingPromptForContext,
   );
+  const takePendingModelTrial = useComposerStore(
+    (s) => s.takePendingModelTrial,
+  );
+  const setActiveComposerContext = useComposerStore((s) => s.setActiveContext);
   const pendingPrompt = useComposerStore((state) =>
     selectedWorkspaceId === null
       ? undefined
       : state.pendingPromptByWorkspace[selectedWorkspaceId],
   );
+  const pendingModelTrial = useComposerStore((state) =>
+    selectedWorkspaceId === null
+      ? undefined
+      : state.pendingModelTrialByWorkspace[selectedWorkspaceId],
+  );
   const loadHarnesses = useHarnessStore((s) => s.load);
   const harnessInfoById = useHarnessStore((s) => s.infoById);
+
+  useEffect(() => {
+    if (selectedWorkspaceId === null) return;
+    setActiveComposerContext(selectedWorkspaceId, contextId);
+    return () => setActiveComposerContext(selectedWorkspaceId, undefined);
+  }, [contextId, selectedWorkspaceId, setActiveComposerContext]);
 
   // Persist edits against the workspace that supplied the currently displayed draft.
   // This effect intentionally runs before the workspace-switch effect below: during a
@@ -877,6 +893,7 @@ export function Composer({
 
   useEffect(() => {
     setModelSwitchNotice(false);
+    setCoachTrialNotice(null);
   }, [contextId, selectedWorkspaceId]);
 
   useEffect(() => {
@@ -1054,6 +1071,56 @@ export function Composer({
         ],
       })),
   );
+
+  useEffect(() => {
+    if (
+      pendingModelTrial === undefined ||
+      selectedWorkspaceId === null ||
+      contextId === undefined ||
+      pendingModelTrial.contextId !== contextId ||
+      isBusy ||
+      modelSelectionLocked ||
+      text.trim() !== '' ||
+      attachments.length > 0
+    ) {
+      return;
+    }
+    const option = PROVIDER_MODEL_GROUPS.flatMap((group) => group.options).find(
+      (candidate) =>
+        candidate.harness === pendingModelTrial.harness &&
+        (candidate.id === pendingModelTrial.model ||
+          candidate.model === pendingModelTrial.model),
+    );
+    const harness = harnessInfoById[pendingModelTrial.harness];
+    if (
+      option === undefined ||
+      harness === undefined ||
+      !harness.detect.installed ||
+      !harness.detect.authenticated
+    ) {
+      return;
+    }
+    const trial = takePendingModelTrial(selectedWorkspaceId);
+    if (trial === undefined) return;
+    setSelectedHarness(trial.harness);
+    setSelectedProviderModel(option.id);
+    setCoachTrialNotice(
+      `${option.label} is selected for this next unsent turn only. Saved defaults are unchanged.`,
+    );
+    window.requestAnimationFrame(() =>
+      composerRef.current?.querySelector('textarea')?.focus(),
+    );
+  }, [
+    attachments.length,
+    contextId,
+    harnessInfoById,
+    isBusy,
+    modelSelectionLocked,
+    pendingModelTrial,
+    selectedWorkspaceId,
+    takePendingModelTrial,
+    text,
+  ]);
   const selectedProviderModelOption = modelGroups
     .flatMap((group) => group.options)
     .find((option) => option.id === selectedProviderModel);
@@ -1486,6 +1553,24 @@ export function Composer({
       onDrop={handleDrop}
     >
       <div className="relative mx-auto w-full max-w-[1120px]">
+        {coachTrialNotice ? (
+          <div
+            className="mb-3 flex items-start gap-3 border-l-2 border-accent bg-accent-muted px-4 py-3 text-sm text-fg-1"
+            data-testid="composer-coach-trial-notice"
+            role="status"
+          >
+            <Zap className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden />
+            <p className="min-w-0 flex-1 leading-5">{coachTrialNotice}</p>
+            <button
+              type="button"
+              className="rounded-1 p-1 text-fg-3 hover:bg-bg-3 hover:text-fg-1"
+              aria-label="Dismiss model trial notice"
+              onClick={() => setCoachTrialNotice(null)}
+            >
+              <X className="h-4 w-4" aria-hidden />
+            </button>
+          </div>
+        ) : null}
         {modelSwitchNotice ? (
           <div
             className="mb-3 flex items-start gap-3 rounded-4 border border-border-2 bg-surface-panel px-4 py-3 text-sm text-fg-1 shadow-3"

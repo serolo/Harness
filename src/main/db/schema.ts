@@ -337,6 +337,37 @@ export interface ObservabilitySpansTable {
   created_at: number;
 }
 
+/** Local-only Usage Coach disposition; derived recommendations are never stored. */
+export interface UsageCoachPreferencesTable {
+  fingerprint: string;
+  scope_kind: 'all' | 'project' | 'workspace';
+  scope_id: string;
+  rule_id: string;
+  target_key: string;
+  evidence_digest: string | null;
+  pricing_version: string | null;
+  disposition: 'dismissed' | 'snoozed';
+  snoozed_until: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+/** Bounded sanitized generated copy; never contains the analysis prompt or raw evidence. */
+export interface UsageCoachExplanationsTable {
+  fingerprint: string;
+  summary: string;
+  caveat: string;
+  provider: HarnessId;
+  model: string | null;
+  evidence_digest: string | null;
+  pricing_version: string | null;
+  status: 'succeeded' | 'failed' | 'cancelled' | 'timed_out';
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cost_micros: number | null;
+  generated_at: number;
+}
+
 /**
  * The Kysely database interface. One key per table. Later phases APPEND their
  * tables here (turns, events, checkpoints, …) alongside their new migration —
@@ -359,4 +390,6 @@ export interface Database {
   chat_contexts: ChatContextsTable;
   worker_invocations: WorkerInvocationsTable;
   observability_spans: ObservabilitySpansTable;
+  usage_coach_preferences: UsageCoachPreferencesTable;
+  usage_coach_explanations: UsageCoachExplanationsTable;
 }

@@ -34,6 +34,17 @@ interface ApiStub {
   stream: ReturnType<typeof vi.fn>;
 }
 
+function emptyAnalyticsDashboard() {
+  return {
+    schemaVersion: 2,
+    scope: { kind: 'workspace', workspaceId: 'ws-metrics-a' },
+    range: { startAt: 1, endAt: 2 },
+    previousRange: null,
+    metrics: [],
+    catalog: [],
+  };
+}
+
 /** Install a stubbed api, capturing event listeners so tests can fire broadcasts. */
 function installApi(
   override?: (channel: string, request: unknown) => unknown,
@@ -160,6 +171,74 @@ describe('AppLayout deep-link navigation', () => {
 });
 
 describe('AppLayout terminal section', () => {
+  it('opens workspace metrics for the captured workspace even after selection changes', async () => {
+    const workspaceA = {
+      id: 'ws-metrics-a',
+      projectId: 'project-metrics',
+      name: 'Alpha workspace',
+      branch: 'agent/alpha',
+      status: 'idle',
+    } as Workspace;
+    const workspaceB = {
+      id: 'ws-metrics-b',
+      projectId: 'project-metrics',
+      name: 'Beta workspace',
+      branch: 'agent/beta',
+      status: 'idle',
+    } as Workspace;
+    const { api } = installApi((channel) =>
+      channel === 'observability:dashboard'
+        ? emptyAnalyticsDashboard()
+        : undefined,
+    );
+    useWorkspacesStore.setState({
+      selectedWorkspaceId: workspaceA.id,
+      selectedProjectId: workspaceA.projectId,
+      workspaces: [workspaceA, workspaceB],
+    });
+
+    render(
+      <Providers>
+        <AppLayout />
+      </Providers>,
+    );
+
+    const openMetrics = screen.getByTestId('open-workspace-metrics');
+    expect(openMetrics).toBeEnabled();
+    fireEvent.click(openMetrics);
+    expect(
+      await screen.findByTestId('workspace-metrics-overlay'),
+    ).toHaveTextContent('Alpha workspace');
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith(
+        'observability:dashboard',
+        expect.objectContaining({
+          scope: { kind: 'workspace', workspaceId: workspaceA.id },
+        }),
+      ),
+    );
+
+    act(() => {
+      useWorkspacesStore.setState({
+        selectedWorkspaceId: workspaceB.id,
+        selectedProjectId: workspaceB.projectId,
+      });
+    });
+    expect(screen.getByTestId('workspace-metrics-overlay')).toHaveTextContent(
+      'Alpha workspace',
+    );
+    expect(
+      screen.getByTestId('workspace-metrics-overlay'),
+    ).not.toHaveTextContent('Beta workspace');
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Close workspace metrics' }),
+    );
+    expect(
+      screen.queryByTestId('workspace-metrics-overlay'),
+    ).not.toBeInTheDocument();
+  });
+
   it('routes the selected workspace open PR into the workspace tools', async () => {
     const workspace = {
       id: 'ws-pr',

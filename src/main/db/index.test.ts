@@ -7,7 +7,7 @@
 // Electron-ABI test runner is wired correctly.
 //
 // Behavior under test (from the plan's Validation Gate + Acceptance Criteria):
-//   - Fresh DB: all migrations apply, user_version → latest (9), projects/workspaces + indexes exist.
+//   - Fresh DB: all migrations apply through v27, projects/workspaces + indexes exist.
 //   - Idempotent: re-opening the same file does not re-apply / error.
 //   - CRUD: insert+read a Project and a Workspace via the repos; fields + id/timestamp shape.
 //   - Constraints: unique (project_id, name) rejects duplicates; FK rejects a bogus project_id.
@@ -79,7 +79,7 @@ const UUID_V7 =
   /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 describe('migration runner (fresh temp DB)', () => {
-  it('applies all migrations: user_version becomes 24 and additive columns exist', () => {
+  it('applies all migrations: user_version becomes 27 and additive columns exist', () => {
     db = openDb(dbFile);
     expect(existsSync(dbFile)).toBe(true);
 
@@ -88,7 +88,7 @@ describe('migration runner (fresh temp DB)', () => {
     try {
       // A fresh database applies every registered migration through 0021.
       const version = raw.pragma('user_version', { simple: true });
-      expect(version).toBe(24);
+      expect(version).toBe(27);
 
       const tables = raw
         .prepare(
@@ -113,6 +113,11 @@ describe('migration runner (fresh temp DB)', () => {
           'idx_observability_spans_time',
           'idx_observability_spans_trace',
           'idx_observability_spans_entity_time',
+          'idx_worker_invocations_workspace_created',
+          'idx_turns_workspace_started',
+          'idx_scheduled_tasks_workspace_updated',
+          'idx_agent_runs_source_workspace_created',
+          'idx_agent_dispatches_created_run',
         ]),
       );
       const taskColumns = (
@@ -166,7 +171,7 @@ describe('migration runner (fresh temp DB)', () => {
 
     const raw = new BetterSqlite3(dbFile, { readonly: true });
     try {
-      expect(raw.pragma('user_version', { simple: true })).toBe(24);
+      expect(raw.pragma('user_version', { simple: true })).toBe(27);
       // Exactly one projects table — a double-apply would have thrown "table already exists".
       const count = raw
         .prepare(

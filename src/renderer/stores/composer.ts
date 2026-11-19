@@ -8,12 +8,23 @@
 // `stores/chat.ts` / `stores/diff.ts`.
 
 import { create } from 'zustand';
+import type { HarnessId } from '@shared/harness';
+
+export interface PendingModelTrial {
+  harness: HarnessId;
+  model: string;
+  contextId: string;
+}
 
 export interface ComposerState {
   /** One-time prompt to seed the composer with, keyed by workspace id. */
   pendingPromptByWorkspace: Record<string, string>;
   /** One-time prompt to seed a specific persisted chat context. */
   pendingPromptByContext: Record<string, string>;
+  /** One-time coach model trial, scoped to an exact workspace. */
+  pendingModelTrialByWorkspace: Record<string, PendingModelTrial>;
+  /** Currently mounted chat context per workspace, used to capture exact action ownership. */
+  activeContextByWorkspace: Record<string, string>;
 
   /** Stash a one-time prompt for a workspace (overwrites any un-consumed value). */
   setPendingPrompt: (workspaceId: string, text: string) => void;
@@ -26,11 +37,19 @@ export interface ComposerState {
   takePendingPrompt: (workspaceId: string) => string | undefined;
   /** Return and clear the pending prompt for an exact chat context. */
   takePendingPromptForContext: (contextId: string) => string | undefined;
+  setPendingModelTrial: (workspaceId: string, trial: PendingModelTrial) => void;
+  takePendingModelTrial: (workspaceId: string) => PendingModelTrial | undefined;
+  setActiveContext: (
+    workspaceId: string,
+    contextId: string | undefined,
+  ) => void;
 }
 
 export const useComposerStore = create<ComposerState>((set, get) => ({
   pendingPromptByWorkspace: {},
   pendingPromptByContext: {},
+  pendingModelTrialByWorkspace: {},
+  activeContextByWorkspace: {},
 
   setPendingPrompt: (workspaceId, text) =>
     set((state) => ({
@@ -70,4 +89,31 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
     });
     return text;
   },
+
+  setPendingModelTrial: (workspaceId, trial) =>
+    set((state) => ({
+      pendingModelTrialByWorkspace: {
+        ...state.pendingModelTrialByWorkspace,
+        [workspaceId]: trial,
+      },
+    })),
+
+  takePendingModelTrial: (workspaceId) => {
+    const trial = get().pendingModelTrialByWorkspace[workspaceId];
+    if (trial === undefined) return undefined;
+    set((state) => {
+      const next = { ...state.pendingModelTrialByWorkspace };
+      delete next[workspaceId];
+      return { pendingModelTrialByWorkspace: next };
+    });
+    return trial;
+  },
+
+  setActiveContext: (workspaceId, contextId) =>
+    set((state) => {
+      const next = { ...state.activeContextByWorkspace };
+      if (contextId === undefined) delete next[workspaceId];
+      else next[workspaceId] = contextId;
+      return { activeContextByWorkspace: next };
+    }),
 }));

@@ -494,6 +494,52 @@ describe('SessionActivityMap', () => {
     );
   });
 
+  it('animates directional multi-particle traffic and active station feedback', () => {
+    render(
+      <SessionActivityMap
+        now={NOW}
+        events={[
+          activity('skill', 'skills', 'running', {
+            action: 'skill_invocation',
+          }),
+          activity('file', 'files', 'completed', {
+            action: 'file_read',
+          }),
+        ]}
+      />,
+    );
+
+    const routes = screen.getAllByTestId('activity-route');
+    const outbound = routes.find(
+      (route) => route.getAttribute('data-direction') === 'outbound',
+    );
+    const returning = routes.find(
+      (route) => route.getAttribute('data-direction') === 'return',
+    );
+    expect(outbound).toBeDefined();
+    expect(returning).toBeDefined();
+    expect(
+      within(outbound as unknown as HTMLElement).getAllByTestId(
+        'activity-route-particle',
+      ),
+    ).toHaveLength(3);
+    expect(outbound?.querySelector('animateMotion')).toHaveAttribute(
+      'path',
+      'M 210 215 L 34 160',
+    );
+    expect(returning?.querySelector('animateMotion')).toHaveAttribute(
+      'path',
+      'M 386 270 L 210 215',
+    );
+    expect(
+      screen.getByTestId('activity-station-signal-skills'),
+    ).toHaveAttribute('data-active', 'true');
+    expect(screen.getByTestId('session-core-signal')).toHaveAttribute(
+      'data-active',
+      'true',
+    );
+  });
+
   it('removes route motion under the reduced-motion preference', async () => {
     const original = window.matchMedia;
     window.matchMedia = (() => ({
@@ -514,6 +560,15 @@ describe('SessionActivityMap', () => {
     );
     await waitFor(() =>
       expect(container.querySelector('animateMotion')).toBeNull(),
+    );
+    expect(container.querySelector('animate')).toBeNull();
+    expect(screen.getByTestId('activity-route-particle')).toHaveAttribute(
+      'cx',
+      '319',
+    );
+    expect(screen.getByTestId('activity-route-particle')).toHaveAttribute(
+      'cy',
+      '361',
     );
     window.matchMedia = original;
   });

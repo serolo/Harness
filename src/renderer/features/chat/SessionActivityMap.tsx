@@ -521,6 +521,15 @@ export const SessionActivityMap = memo(function SessionActivityMap({
                 })}
                 {board.routes.map((route) => {
                   const target = POSITIONS[route.station];
+                  const start =
+                    route.direction === 'outbound' ? CENTER : target;
+                  const end = route.direction === 'outbound' ? target : CENTER;
+                  const motionPath = `M ${start.x} ${start.y} L ${end.x} ${end.y}`;
+                  const particleCount = reducedMotion
+                    ? 1
+                    : route.active
+                      ? 3
+                      : 1;
                   return (
                     <g
                       key={`${route.operationId}:${route.status}`}
@@ -528,14 +537,28 @@ export const SessionActivityMap = memo(function SessionActivityMap({
                       data-status={route.status}
                       data-direction={route.direction}
                       style={{ opacity: route.opacity }}
+                      aria-hidden="true"
                     >
+                      {route.active ? (
+                        <line
+                          x1={start.x}
+                          y1={start.y}
+                          x2={end.x}
+                          y2={end.y}
+                          stroke="currentColor"
+                          strokeWidth="8"
+                          strokeLinecap="round"
+                          className="text-accent opacity-10"
+                        />
+                      ) : null}
                       <line
-                        x1={CENTER.x}
-                        y1={CENTER.y}
-                        x2={target.x}
-                        y2={target.y}
+                        x1={start.x}
+                        y1={start.y}
+                        x2={end.x}
+                        y2={end.y}
                         stroke="currentColor"
                         strokeWidth={route.active ? 2.5 : 1.5}
+                        strokeLinecap="round"
                         strokeDasharray={route.background ? '4 5' : undefined}
                         className={
                           route.status === 'failed' ||
@@ -546,37 +569,69 @@ export const SessionActivityMap = memo(function SessionActivityMap({
                               : 'text-fg-3'
                         }
                       />
-                      <circle
-                        r="3.5"
-                        fill="currentColor"
-                        className={`${route.active ? 'motion-safe:animate-pulse' : ''} ${
-                          route.status === 'failed' ||
-                          route.status === 'blocked'
-                            ? 'text-danger'
-                            : 'text-accent'
-                        }`}
-                      >
-                        {!reducedMotion ? (
-                          <animateMotion
-                            dur="1.4s"
-                            repeatCount={route.active ? 'indefinite' : '1'}
-                            path={`M ${
-                              route.direction === 'outbound'
-                                ? CENTER.x
-                                : target.x
-                            } ${route.direction === 'outbound' ? CENTER.y : target.y} L ${
-                              route.direction === 'outbound'
-                                ? target.x
-                                : CENTER.x
-                            } ${route.direction === 'outbound' ? target.y : CENTER.y}`}
-                          />
-                        ) : null}
-                      </circle>
+                      {Array.from({ length: particleCount }, (_, index) => (
+                        <circle
+                          key={index}
+                          r={index === 0 ? 4 : 2.75}
+                          cx={reducedMotion ? end.x : undefined}
+                          cy={reducedMotion ? end.y : undefined}
+                          fill="currentColor"
+                          data-testid="activity-route-particle"
+                          className={
+                            route.status === 'failed' ||
+                            route.status === 'blocked'
+                              ? 'text-danger'
+                              : 'text-accent'
+                          }
+                          opacity={index === 0 ? 1 : 0.55}
+                        >
+                          {!reducedMotion ? (
+                            <animateMotion
+                              dur={route.active ? '1.8s' : '1.1s'}
+                              begin={`${index * 0.45}s`}
+                              repeatCount={route.active ? 'indefinite' : '1'}
+                              path={motionPath}
+                            />
+                          ) : null}
+                        </circle>
+                      ))}
                     </g>
                   );
                 })}
 
                 <g data-testid="session-core">
+                  <circle
+                    cx={CENTER.x}
+                    cy={CENTER.y}
+                    r="68"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    className="text-accent"
+                    opacity={
+                      board.routes.some((route) => route.active) ? 0.3 : 0
+                    }
+                    data-testid="session-core-signal"
+                    data-active={board.routes.some((route) => route.active)}
+                  >
+                    {!reducedMotion &&
+                    board.routes.some((route) => route.active) ? (
+                      <>
+                        <animate
+                          attributeName="r"
+                          values="62;78"
+                          dur="1.8s"
+                          repeatCount="indefinite"
+                        />
+                        <animate
+                          attributeName="opacity"
+                          values="0.35;0"
+                          dur="1.8s"
+                          repeatCount="indefinite"
+                        />
+                      </>
+                    ) : null}
+                  </circle>
                   <circle
                     cx={CENTER.x}
                     cy={CENTER.y}
@@ -664,13 +719,41 @@ export const SessionActivityMap = memo(function SessionActivityMap({
                         strokeWidth="1.5"
                       />
                       {station.status !== 'idle' ? (
-                        <circle
-                          r="33"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth={station.status === 'running' ? 8 : 5}
-                          className={`${statusColor(station.status)} opacity-20`}
-                        />
+                        <g
+                          data-testid={`activity-station-signal-${station.station}`}
+                          data-active={station.count > 0}
+                        >
+                          <circle
+                            r="33"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth={station.status === 'running' ? 8 : 5}
+                            className={`${statusColor(station.status)} opacity-20`}
+                          />
+                          {!reducedMotion && station.count > 0 ? (
+                            <circle
+                              r="33"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2"
+                              className={statusColor(station.status)}
+                              opacity="0.28"
+                            >
+                              <animate
+                                attributeName="r"
+                                values="33;42"
+                                dur="1.8s"
+                                repeatCount="indefinite"
+                              />
+                              <animate
+                                attributeName="opacity"
+                                values="0.28;0"
+                                dur="1.8s"
+                                repeatCount="indefinite"
+                              />
+                            </circle>
+                          ) : null}
+                        </g>
                       ) : null}
                       <circle
                         r="21"

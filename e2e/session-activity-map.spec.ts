@@ -82,10 +82,11 @@ test('structured activity streams, persists, and reconstructs in the selected ch
       .click();
     await page.getByTestId('composer-input').fill('show activity');
     await page.getByTestId('composer-send').click();
-    await expect(page.getByTestId('workspace-tab-activity')).toHaveAttribute(
-      'aria-selected',
-      'true',
-    );
+    const liveSessionButton = page.getByTestId('right-tool-activity');
+    if ((await liveSessionButton.getAttribute('aria-pressed')) !== 'true') {
+      await liveSessionButton.click();
+    }
+    await expect(liveSessionButton).toHaveAttribute('aria-pressed', 'true');
     await expect(
       page.getByTestId('session-activity-agent-tab-main'),
     ).toHaveAttribute('aria-selected', 'true');
@@ -207,8 +208,14 @@ test('structured activity streams, persists, and reconstructs in the selected ch
       )
       .click();
     await page.getByTestId('chat-tab').getByRole('button').first().click();
-    await expect(page.getByTestId('workspace-tab-activity')).toHaveAttribute(
-      'aria-selected',
+    const restoredLiveSessionButton = page.getByTestId('right-tool-activity');
+    if (
+      (await restoredLiveSessionButton.getAttribute('aria-pressed')) !== 'true'
+    ) {
+      await restoredLiveSessionButton.click();
+    }
+    await expect(restoredLiveSessionButton).toHaveAttribute(
+      'aria-pressed',
       'true',
     );
     expect(

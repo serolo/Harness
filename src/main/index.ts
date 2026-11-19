@@ -113,7 +113,13 @@ import { initLogging } from './logging';
 import { sanitizeErrorMessage } from './security/sanitize-error';
 import { bootstrapCrashReporting, TelemetryService } from './telemetry';
 import { ObservabilityService } from './observability';
+import { SPAN_NAMES } from './observability/catalog';
+import { OperationInstrumentation } from './observability/operationInstrumentation';
 import { TurnInstrumentation } from './observability/turnInstrumentation';
+import { ObservabilityAnalyticsRepo } from './db/repos/observabilityAnalytics';
+import { UsageCoachRepo } from './db/repos/usageCoach';
+import { UsageCoachService } from './usage-coach/service';
+import { EphemeralAnalysisService } from './harness/ephemeralAnalysis';
 
 ensureStandardFileDescriptors();
 
@@ -312,6 +318,9 @@ async function createAppContext(): Promise<AppContext> {
     log: (message) => logger.warn(message),
   });
   const turnInstrumentation = new TurnInstrumentation(observability.tracer);
+  const operationInstrumentation = new OperationInstrumentation(
+    observability.tracer,
+  );
 
   const pricing = new PricingService({
     cachePath: pricingCatalogPath(),
@@ -556,13 +565,37 @@ async function createAppContext(): Promise<AppContext> {
       // Fire-and-forget with its own error handling inside the scheduler.
       scheduler?.onWorkspaceTurnEnd(workspaceId);
       void (async () => {
+        const completedTurnContext =
+          turnInstrumentation.takeCompletedContext(turnId);
+        const startOperation = (
+          name:
+            | typeof SPAN_NAMES.checkpoint
+            | typeof SPAN_NAMES.diff
+            | typeof SPAN_NAMES.checks
+            | typeof SPAN_NAMES.knowledge,
+        ) =>
+          completedTurnContext === undefined
+            ? undefined
+            : operationInstrumentation.start({
+                name,
+                turnId,
+                parent: completedTurnContext,
+              });
         const baseline = turnBaselines.get(turnId);
         turnBaselines.delete(turnId);
         let checkpointSha: string | undefined;
+        const checkpointSpan = startOperation(SPAN_NAMES.checkpoint);
         // Snapshot the worktree under refs/checkpoints/<ws>/<idx> (best-effort).
         try {
           checkpointSha = (await checkpoint.snapshot(workspaceId, turnId)).sha;
+          operationInstrumentation.end(checkpointSpan, {
+            outcome: 'completed',
+          });
         } catch (err) {
+          operationInstrumentation.end(checkpointSpan, {
+            outcome: 'error',
+            errorType: 'application',
+          });
           logger.error(
             `[turn-end] checkpoint snapshot for ${workspaceId} failed: ${String(err)}`,
           );
@@ -570,9 +603,15 @@ async function createAppContext(): Promise<AppContext> {
         // Recompute the diff + notify the renderer, then reconcile sent comments.
         diff.invalidate(workspaceId);
         emit('diff:changed', { workspaceId });
+        const diffSpan = startOperation(SPAN_NAMES.diff);
         try {
           await diff.reconcileComments(workspaceId);
+          operationInstrumentation.end(diffSpan, { outcome: 'completed' });
         } catch (err) {
+          operationInstrumentation.end(diffSpan, {
+            outcome: 'error',
+            errorType: 'application',
+          });
           logger.error(
             `[turn-end] comment reconcile for ${workspaceId} failed: ${String(err)}`,
           );
@@ -580,16 +619,24 @@ async function createAppContext(): Promise<AppContext> {
         // Phase 5: recompute merge-readiness checks now the tree/diff changed (the same
         // trigger point as `diff:changed`). Best-effort — a checks failure (e.g. no
         // GitHub account) must never wedge the turn-end hook.
+        const checksSpan = startOperation(SPAN_NAMES.checks);
         try {
           await checks.refresh(workspaceId);
+          operationInstrumentation.end(checksSpan, { outcome: 'completed' });
         } catch (err) {
+          operationInstrumentation.end(checksSpan, {
+            outcome: 'error',
+            errorType: 'application',
+          });
           logger.error(
             `[turn-end] checks refresh for ${workspaceId} failed: ${String(err)}`,
           );
         }
+        let extractionEvidence: KnowledgeExtractionEvent | undefined;
         const reportExtraction = async (
           event: KnowledgeExtractionEvent,
         ): Promise<void> => {
+          extractionEvidence = event;
           await recorder.record(turnId, event);
           emit('knowledge:extractionCompleted', { workspaceId, turnId, event });
         };
@@ -604,6 +651,7 @@ async function createAppContext(): Promise<AppContext> {
             proposalCount: 0,
             rejectedCount: 0,
           });
+        const knowledgeSpan = startOperation(SPAN_NAMES.knowledge);
         try {
           const workspace = await workspaces.get(workspaceId);
           const turns = await recorder.history(workspaceId);
@@ -691,6 +739,28 @@ async function createAppContext(): Promise<AppContext> {
               '[turn-end] knowledge extraction outcome could not be persisted',
             );
           });
+        } finally {
+          const evidence = extractionEvidence;
+          const failed = evidence?.status === 'failed';
+          operationInstrumentation.end(knowledgeSpan, {
+            outcome: failed ? 'error' : 'completed',
+            ...(failed ? { errorType: 'application' as const } : {}),
+            ...(evidence === undefined
+              ? {}
+              : {
+                  attributes: {
+                    'harness.knowledge.extraction.status': evidence.status,
+                    ...(evidence.reason === undefined
+                      ? {}
+                      : {
+                          'harness.knowledge.extraction.reason':
+                            evidence.reason,
+                        }),
+                    'harness.knowledge.proposal_count': evidence.proposalCount,
+                    'harness.knowledge.rejected_count': evidence.rejectedCount,
+                  },
+                }),
+          });
         }
       })();
     },
@@ -751,6 +821,15 @@ async function createAppContext(): Promise<AppContext> {
     harness.register(new CursorHarness(rawPtySpawner));
     logger.info('[startup] harness registered: codex, cursor (Phase 7)');
   }
+
+  // Explanations fail closed until a provider adapter proves native no-tools and
+  // no-workspace isolation. Deterministic recommendations remain fully available.
+  const usageCoach = new UsageCoachService({
+    analytics: async () => new ObservabilityAnalyticsRepo(db),
+    repo: new UsageCoachRepo(db),
+    harness,
+    analysis: new EphemeralAnalysisService(),
+  });
 
   const agentRuns = new AgentRunsRepo(db);
   const agentDispatches = new AgentDispatchesRepo(db);
@@ -867,6 +946,7 @@ async function createAppContext(): Promise<AppContext> {
     jira,
     workerDelegation,
     observability,
+    usageCoach,
   };
 
   return ctx;
@@ -1231,6 +1311,12 @@ if (!gotSingleInstanceLock) {
       .catch((err) =>
         logger.error(
           `[shutdown] observability teardown failed: ${sanitizeErrorMessage(err)}`,
+        ),
+      )
+      .then(() => ctx.usageCoach.shutdown())
+      .catch((err) =>
+        logger.error(
+          `[shutdown] usage coach teardown failed: ${sanitizeErrorMessage(err)}`,
         ),
       )
       .then(() => ctx.telemetry.shutdown())

@@ -198,6 +198,77 @@ describe('SqliteSpanExporter', () => {
     expect(JSON.stringify(log.mock.calls)).not.toContain('/private');
   });
 
+  it('reports expired and overflow pruning performed by routine exports', async () => {
+    const uniqueSpan = (
+      id: string,
+      startMs: number,
+      endMs: number,
+    ): ReadableSpan =>
+      readableSpan({
+        spanContext: () => ({
+          traceId: id.repeat(32),
+          spanId: id.repeat(16),
+          traceFlags: 1,
+        }),
+        startTime: [Math.floor(startMs / 1_000), (startMs % 1_000) * 1_000_000],
+        endTime: [Math.floor(endMs / 1_000), (endMs % 1_000) * 1_000_000],
+        duration: [0, (endMs - startMs) * 1_000_000],
+      });
+    const seedExporter = new SqliteSpanExporter(
+      new ObservabilityRepo(db, {
+        retentionMs: 100_000,
+        maxRows: 10,
+        now: () => 10_000,
+      }),
+    );
+    await expect(
+      exportSpans(seedExporter, [
+        uniqueSpan('1', 900, 1_000),
+        uniqueSpan('2', 8_901, 9_001),
+        uniqueSpan('3', 8_902, 9_002),
+      ]),
+    ).resolves.toEqual({ code: 0 });
+
+    const onPrune = vi.fn();
+    const exporter = new SqliteSpanExporter(
+      new ObservabilityRepo(db, {
+        retentionMs: 1_000,
+        maxRows: 2,
+        now: () => 10_000,
+        onPrune,
+      }),
+    );
+    await expect(
+      exportSpans(exporter, [uniqueSpan('4', 9_400, 9_500)]),
+    ).resolves.toEqual({ code: 0 });
+
+    expect(onPrune).toHaveBeenCalledWith({ expired: 1, overflow: 1 });
+    await expect(
+      db
+        .selectFrom('observability_spans')
+        .select(({ fn }) => fn.countAll<number>().as('count'))
+        .executeTakeFirstOrThrow(),
+    ).resolves.toMatchObject({ count: 2 });
+  });
+
+  it('keeps storage fail-open when prune health accounting throws', async () => {
+    const exporter = new SqliteSpanExporter(
+      new ObservabilityRepo(db, {
+        now: () => 1_002_000,
+        onPrune: () => {
+          throw new Error('health recorder unavailable');
+        },
+      }),
+    );
+
+    await expect(exportSpans(exporter, [readableSpan()])).resolves.toEqual({
+      code: 0,
+    });
+    await expect(
+      db.selectFrom('observability_spans').select('span_id').execute(),
+    ).resolves.toHaveLength(1);
+  });
+
   it('shutdown is idempotent and rejects no subsequent lifecycle call', async () => {
     const exporter = new SqliteSpanExporter(new ObservabilityRepo(db));
     await expect(exporter.shutdown()).resolves.toBeUndefined();

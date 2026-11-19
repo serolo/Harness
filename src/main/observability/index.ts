@@ -12,6 +12,7 @@ import {
   RESOURCE_KEYS,
   STORAGE_LIMITS,
 } from './catalog';
+import { ObservabilityHealth } from './health';
 import {
   SqliteSpanExporter,
   type SanitizedSpanSink,
@@ -30,6 +31,7 @@ export interface CreateObservabilityServiceOptions {
 export class ObservabilityService {
   readonly tracer: Tracer;
   readonly repo: ObservabilityRepo;
+  readonly health: ObservabilityHealth;
 
   private shutdownPromise: Promise<void> | undefined;
 
@@ -37,23 +39,32 @@ export class ObservabilityService {
     private readonly provider: BasicTracerProvider,
     repo: ObservabilityRepo,
     tracer: Tracer,
+    health: ObservabilityHealth,
     private readonly log: (message: string) => void,
   ) {
     this.repo = repo;
     this.tracer = tracer;
+    this.health = health;
   }
 
   static async create(
     options: CreateObservabilityServiceOptions,
   ): Promise<ObservabilityService> {
     const log = options.log ?? (() => undefined);
-    const repo = new ObservabilityRepo(options.db);
-    await repo.prune().catch(() => {
-      log('[observability] local retention sweep failed');
+    const health = new ObservabilityHealth();
+    const repo = new ObservabilityRepo(options.db, {
+      onPrune: (result) => health.recordPrune(result),
     });
+    await repo
+      .prune()
+      .then((result) => health.recordPrune(result))
+      .catch(() => {
+        log('[observability] local retention sweep failed');
+      });
     const exporter = new SqliteSpanExporter(repo, {
       log,
       sanitizedSinks: options.sanitizedSinks,
+      health,
     });
     const processor = new BatchSpanProcessor(exporter, {
       maxExportBatchSize: STORAGE_LIMITS.maxBatchSize,
@@ -72,7 +83,9 @@ export class ObservabilityService {
       resource,
       spanProcessors: [processor],
       spanLimits: {
-        attributeCountLimit: 32,
+        // Exact closed category rollups live on the turn span so they cannot be
+        // displaced by the bounded event stream. This remains a fixed ceiling.
+        attributeCountLimit: 96,
         attributeValueLengthLimit: 256,
         eventCountLimit: 32,
         attributePerEventCountLimit: 12,
@@ -82,6 +95,7 @@ export class ObservabilityService {
       provider,
       repo,
       provider.getTracer(OBSERVABILITY_SCOPE_NAME, OBSERVABILITY_SCOPE_VERSION),
+      health,
       log,
     );
   }
@@ -89,6 +103,7 @@ export class ObservabilityService {
   async forceFlush(): Promise<void> {
     if (this.shutdownPromise) return;
     await this.provider.forceFlush().catch(() => {
+      this.health.recordExportFailure('unknown');
       this.log('[observability] local span flush failed');
     });
   }
@@ -96,6 +111,7 @@ export class ObservabilityService {
   shutdown(): Promise<void> {
     if (!this.shutdownPromise) {
       this.shutdownPromise = this.provider.shutdown().catch(() => {
+        this.health.recordExportFailure('unknown');
         this.log('[observability] local span shutdown failed');
       });
     }

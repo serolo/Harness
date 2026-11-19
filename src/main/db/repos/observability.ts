@@ -4,6 +4,7 @@ import type {
   LocalAnalyticsQuery,
   LocalAnalyticsSummary,
   LocalAnalyticsTraceDetail,
+  WorkspaceAnalyticsQuery,
 } from '@shared/observability';
 import {
   STORAGE_LIMITS,
@@ -40,6 +41,15 @@ export interface ObservabilityRepoOptions {
   retentionMs?: number;
   maxRows?: number;
   now?: () => number;
+  /** Out-of-band health hook; failures never affect span persistence. */
+  onPrune?: (result: { expired: number; overflow: number }) => void;
+}
+
+interface AnalyticsScopeQuery {
+  startAt: number;
+  endAt: number;
+  projectId?: string;
+  workspaceId?: string;
 }
 
 function changedRows(value: bigint | number | undefined): number {
@@ -194,6 +204,7 @@ export class ObservabilityRepo {
   private readonly retentionMs: number;
   private readonly maxRows: number;
   private readonly now: () => number;
+  private readonly onPrune: ObservabilityRepoOptions['onPrune'];
 
   constructor(
     private readonly db: AppDatabase,
@@ -202,24 +213,27 @@ export class ObservabilityRepo {
     this.retentionMs = options.retentionMs ?? STORAGE_LIMITS.retentionMs;
     this.maxRows = options.maxRows ?? STORAGE_LIMITS.maxRows;
     this.now = options.now ?? Date.now;
+    this.onPrune = options.onPrune;
   }
 
   async insertBatch(rows: readonly ObservabilitySpanInsert[]): Promise<number> {
     if (rows.length === 0) return 0;
     const batch = rows.slice(0, STORAGE_LIMITS.maxBatchSize).map(toRow);
-    return this.db.transaction().execute(async (transaction) => {
-      const result = await transaction
-        .insertInto('observability_spans')
-        .values(batch)
-        .onConflict((conflict) =>
-          conflict.columns(['trace_id', 'span_id']).doNothing(),
-        )
-        .executeTakeFirst();
-      await transaction
-        .deleteFrom('observability_spans')
-        .where('created_at', '<', this.now() - this.retentionMs)
-        .execute();
-      await sql`
+    const committed = await this.db
+      .transaction()
+      .execute(async (transaction) => {
+        const result = await transaction
+          .insertInto('observability_spans')
+          .values(batch)
+          .onConflict((conflict) =>
+            conflict.columns(['trace_id', 'span_id']).doNothing(),
+          )
+          .executeTakeFirst();
+        const expiredResult = await transaction
+          .deleteFrom('observability_spans')
+          .where('created_at', '<', this.now() - this.retentionMs)
+          .executeTakeFirst();
+        const overflowResult = await sql`
         DELETE FROM observability_spans
         WHERE rowid IN (
           SELECT rowid FROM observability_spans
@@ -227,8 +241,31 @@ export class ObservabilityRepo {
           LIMIT -1 OFFSET ${this.maxRows}
         )
       `.execute(transaction);
-      return changedRows(result.numInsertedOrUpdatedRows);
-    });
+        return {
+          inserted: changedRows(result.numInsertedOrUpdatedRows),
+          prune: {
+            expired: changedRows(expiredResult.numDeletedRows),
+            overflow: changedRows(overflowResult.numAffectedRows),
+          },
+        };
+      });
+    try {
+      this.onPrune?.(committed.prune);
+    } catch {
+      // Health accounting is deliberately outside the write transaction.
+    }
+    return committed.inserted;
+  }
+
+  /** Count retained sanitized spans for the out-of-band process health projection. */
+  async retainedRowCount(): Promise<number> {
+    const row = await this.db
+      .selectFrom('observability_spans')
+      .select((expression) =>
+        expression.fn.countAll<number>().as('retainedRows'),
+      )
+      .executeTakeFirst();
+    return row?.retainedRows ?? 0;
   }
 
   async listByTrace(
@@ -253,6 +290,19 @@ export class ObservabilityRepo {
    * The IPC boundary caps the range; the repository repeats no content-bearing reads.
    */
   async summary(query: LocalAnalyticsQuery): Promise<LocalAnalyticsSummary> {
+    return this.summaryForScope(query);
+  }
+
+  /** Workspace scope never falls back to its project or includes unowned worker evidence. */
+  async summaryForWorkspace(
+    query: WorkspaceAnalyticsQuery,
+  ): Promise<LocalAnalyticsSummary> {
+    return this.summaryForScope(query);
+  }
+
+  private async summaryForScope(
+    query: AnalyticsScopeQuery,
+  ): Promise<LocalAnalyticsSummary> {
     if (
       !Number.isSafeInteger(query.startAt) ||
       !Number.isSafeInteger(query.endAt) ||
@@ -287,6 +337,9 @@ export class ObservabilityRepo {
       .$if(query.projectId !== undefined, (builder) =>
         builder.where('workspaces.project_id', '=', query.projectId!),
       )
+      .$if(query.workspaceId !== undefined, (builder) =>
+        builder.where('turns.workspace_id', '=', query.workspaceId!),
+      )
       .orderBy('turns.started_at', 'asc')
       .execute();
 
@@ -311,6 +364,9 @@ export class ObservabilityRepo {
       .$if(query.projectId !== undefined, (builder) =>
         builder.where('workspaces.project_id', '=', query.projectId!),
       )
+      .$if(query.workspaceId !== undefined, (builder) =>
+        builder.where('turns.workspace_id', '=', query.workspaceId!),
+      )
       .orderBy('observability_spans.start_time', 'desc')
       .execute();
 
@@ -324,6 +380,9 @@ export class ObservabilityRepo {
       .$if(query.projectId !== undefined, (builder) =>
         builder.where('workspaces.project_id', '=', query.projectId!),
       )
+      .$if(query.workspaceId !== undefined, (builder) =>
+        builder.where('turns.workspace_id', '=', query.workspaceId!),
+      )
       .execute();
     const metaRows = await this.db
       .selectFrom('agent_dispatches')
@@ -334,6 +393,9 @@ export class ObservabilityRepo {
       .where('turns.started_at', '<', query.endAt)
       .$if(query.projectId !== undefined, (builder) =>
         builder.where('workspaces.project_id', '=', query.projectId!),
+      )
+      .$if(query.workspaceId !== undefined, (builder) =>
+        builder.where('turns.workspace_id', '=', query.workspaceId!),
       )
       .execute();
     const scheduledTurnIds = new Set(scheduledRows.map((row) => row.turnId));
@@ -352,6 +414,9 @@ export class ObservabilityRepo {
       .where('created_at', '<', query.endAt)
       .$if(query.projectId !== undefined, (builder) =>
         builder.where('project_id', '=', query.projectId!),
+      )
+      .$if(query.workspaceId !== undefined, (builder) =>
+        builder.where('workspace_id', '=', query.workspaceId!),
       )
       .execute();
 
@@ -694,6 +759,23 @@ export class ObservabilityRepo {
         .sort((left, right) => left.offsetMs - right.offsetMs)
         .slice(0, 200),
     };
+  }
+
+  async traceDetailForWorkspace(
+    traceId: string,
+    workspaceId: string,
+  ): Promise<LocalAnalyticsTraceDetail | null> {
+    const ownedTurn = await this.db
+      .selectFrom('observability_spans')
+      .innerJoin('turns', 'turns.id', 'observability_spans.local_entity_id')
+      .select('observability_spans.span_id')
+      .where('observability_spans.trace_id', '=', traceId)
+      .where('observability_spans.local_entity_type', '=', 'turn')
+      .where('observability_spans.name', '=', 'harness.agent.turn')
+      .where('turns.workspace_id', '=', workspaceId)
+      .executeTakeFirst();
+    if (ownedTurn === undefined) return null;
+    return this.traceDetail(traceId);
   }
 
   async prune(

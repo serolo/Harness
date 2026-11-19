@@ -23,6 +23,8 @@ export interface DialogProps extends Omit<
   height?: number;
   /** Fill the entire application viewport instead of rendering a centered dialog. */
   fullScreen?: boolean;
+  /** ID of a heading rendered by the dialog body when `title` is omitted. */
+  dialogLabelledBy?: string;
   onClose: () => void;
   footer?: ReactNode;
   children: ReactNode;
@@ -37,6 +39,7 @@ export function Dialog({
   width = 460,
   height,
   fullScreen = false,
+  dialogLabelledBy,
   onClose,
   footer,
   children,
@@ -101,7 +104,7 @@ export function Dialog({
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
-        aria-labelledby={title ? titleId : undefined}
+        aria-labelledby={title ? titleId : dialogLabelledBy}
         aria-describedby={description ? descriptionId : undefined}
         onClick={(e) => e.stopPropagation()}
         style={

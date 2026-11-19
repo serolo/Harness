@@ -364,6 +364,13 @@ export class HarnessSupervisor {
       harness: harnessId,
       mode: opts.mode,
       model: opts.model,
+      effort: opts.effort,
+      sessionKind:
+        opts.forkSession === true
+          ? 'fork'
+          : opts.sessionId === undefined
+            ? 'fresh'
+            : 'resume',
       origin:
         opts.metaRunId !== undefined
           ? 'meta'

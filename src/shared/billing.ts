@@ -292,6 +292,11 @@ export function installPricingCatalog(
   refreshedCatalog = catalog;
 }
 
+/** Version currently used for new estimates and recommendation fingerprints. */
+export function activePricingVersion(): string {
+  return refreshedCatalog?.version ?? PRICING_VERSION;
+}
+
 export function calculateTurnBilling(
   harness: HarnessId,
   model: string | undefined,
@@ -326,6 +331,31 @@ export function calculateTurnBilling(
     model,
     pricingKey: `${refreshedRate ? refreshedCatalog?.version : PRICING_VERSION}:${rate.key}`,
     costMicros,
+  };
+}
+
+/**
+ * Replay the same provider-reported token mix against two models in one harness.
+ * This is a list-price counterfactual only; it says nothing about model quality or
+ * whether the target would have produced the same token mix.
+ */
+export function calculateCounterfactualBilling(
+  harness: HarnessId,
+  currentModel: string,
+  targetModel: string,
+  usage: Usage | undefined,
+): {
+  current: TurnBilling;
+  target: TurnBilling;
+  estimatedSavingsMicros: number;
+} | null {
+  const current = calculateTurnBilling(harness, currentModel, usage);
+  const target = calculateTurnBilling(harness, targetModel, usage);
+  if (current === null || target === null) return null;
+  return {
+    current,
+    target,
+    estimatedSavingsMicros: Math.max(0, current.costMicros - target.costMicros),
   };
 }
 

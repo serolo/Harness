@@ -5,6 +5,7 @@ import {
   STORAGE_LIMITS,
   type LocalEntityRef,
   type ObservabilitySpanName,
+  type ToolCategory,
 } from './catalog';
 
 type SafeScalar = string | number | boolean;
@@ -40,12 +41,15 @@ const TURN_ATTRIBUTES = new Set([
   'gen_ai.operation.name',
   'gen_ai.provider.name',
   'gen_ai.request.model',
+  'gen_ai.response.model',
   'gen_ai.usage.input_tokens',
   'gen_ai.usage.output_tokens',
   'gen_ai.usage.cache_read.input_tokens',
   'gen_ai.usage.cache_creation.input_tokens',
   'harness.agent.provider',
   'harness.agent.mode',
+  'harness.agent.effort',
+  'harness.turn.session_kind',
   'harness.turn.origin',
   'harness.turn.outcome',
   'harness.turn.cost_usd_micros',
@@ -58,6 +62,43 @@ const TURN_ATTRIBUTES = new Set([
   'harness.count.knowledge_searches',
   'harness.count.knowledge_reads',
   'harness.count.delegated_workers',
+  'harness.count.todo_updates',
+  'harness.count.context_snapshots',
+  'harness.context.latest_input_tokens',
+  'harness.context.latest_output_tokens',
+  'harness.context.latest_cached_input_tokens',
+  'harness.compaction.total_duration_ms',
+  'harness.compaction.total_reduction_tokens',
+  'harness.count.skills_available',
+  'harness.count.skills_accessed',
+  'harness.tool.count.read',
+  'harness.tool.count.write',
+  'harness.tool.count.edit',
+  'harness.tool.count.search',
+  'harness.tool.count.shell',
+  'harness.tool.count.web',
+  'harness.tool.count.mcp',
+  'harness.tool.count.agent',
+  'harness.tool.count.skill',
+  'harness.tool.count.todo',
+  'harness.tool.count.other',
+  'harness.permission.count.read',
+  'harness.permission.count.write',
+  'harness.permission.count.edit',
+  'harness.permission.count.search',
+  'harness.permission.count.shell',
+  'harness.permission.count.web',
+  'harness.permission.count.mcp',
+  'harness.permission.count.agent',
+  'harness.permission.count.skill',
+  'harness.permission.count.todo',
+  'harness.permission.count.other',
+  'harness.file_edit.count.create',
+  'harness.file_edit.count.modify',
+  'harness.file_edit.count.delete',
+  'harness.compaction.count.auto',
+  'harness.compaction.count.manual',
+  'harness.compaction.count.unknown',
   'error.type',
 ]);
 
@@ -82,6 +123,14 @@ const POST_TURN_ATTRIBUTES = new Set([
   'error.type',
 ]);
 
+const KNOWLEDGE_POST_TURN_ATTRIBUTES = new Set([
+  ...POST_TURN_ATTRIBUTES,
+  'harness.knowledge.extraction.status',
+  'harness.knowledge.extraction.reason',
+  'harness.knowledge.proposal_count',
+  'harness.knowledge.rejected_count',
+]);
+
 const RESOURCE_ATTRIBUTES = new Set(Object.values(RESOURCE_KEYS));
 
 const EVENT_ATTRIBUTES: Readonly<Record<string, ReadonlySet<string>>> = {
@@ -89,6 +138,42 @@ const EVENT_ATTRIBUTES: Readonly<Record<string, ReadonlySet<string>>> = {
   'harness.agent.tool_used': new Set(['harness.tool.category']),
   'harness.agent.question_requested': new Set(['harness.question.count']),
   'harness.agent.permission_requested': new Set(['harness.tool.category']),
+  'harness.agent.tool_summary': new Set([
+    'harness.tool.count.read',
+    'harness.tool.count.write',
+    'harness.tool.count.edit',
+    'harness.tool.count.search',
+    'harness.tool.count.shell',
+    'harness.tool.count.web',
+    'harness.tool.count.mcp',
+    'harness.tool.count.agent',
+    'harness.tool.count.skill',
+    'harness.tool.count.todo',
+    'harness.tool.count.other',
+  ]),
+  'harness.agent.permission_summary': new Set([
+    'harness.permission.count.read',
+    'harness.permission.count.write',
+    'harness.permission.count.edit',
+    'harness.permission.count.search',
+    'harness.permission.count.shell',
+    'harness.permission.count.web',
+    'harness.permission.count.mcp',
+    'harness.permission.count.agent',
+    'harness.permission.count.skill',
+    'harness.permission.count.todo',
+    'harness.permission.count.other',
+  ]),
+  'harness.agent.file_edit_summary': new Set([
+    'harness.file_edit.count.create',
+    'harness.file_edit.count.modify',
+    'harness.file_edit.count.delete',
+  ]),
+  'harness.agent.compaction_summary': new Set([
+    'harness.compaction.count.auto',
+    'harness.compaction.count.manual',
+    'harness.compaction.count.unknown',
+  ]),
   'harness.agent.context_compacted': new Set([
     'harness.compaction.pre_tokens',
     'harness.compaction.post_tokens',
@@ -111,6 +196,8 @@ const SAFE_ENUMS: Readonly<Record<string, ReadonlySet<string>>> = {
   'gen_ai.operation.name': new Set(['invoke_agent']),
   'harness.agent.provider': new Set(['claude_code', 'codex', 'cursor']),
   'harness.agent.mode': new Set(['plan', 'default', 'auto_accept']),
+  'harness.agent.effort': new Set(['low', 'medium', 'high', 'xhigh', 'max']),
+  'harness.turn.session_kind': new Set(['fresh', 'resume', 'fork']),
   'harness.turn.origin': new Set(['manual', 'scheduled', 'meta', 'unknown']),
   'harness.turn.outcome': new Set([
     'completed',
@@ -178,11 +265,25 @@ const SAFE_ENUMS: Readonly<Record<string, ReadonlySet<string>>> = {
     'gateway',
     'unused',
   ]),
+  'harness.knowledge.extraction.status': new Set([
+    'disabled',
+    'skipped',
+    'no_proposals',
+    'proposed',
+    'failed',
+  ]),
+  'harness.knowledge.extraction.reason': new Set([
+    'plan',
+    'no_changes',
+    'snapshot',
+    'processing',
+  ]),
 };
 
 const IDENTIFIER_ATTRIBUTES = new Set([
   'gen_ai.provider.name',
   'gen_ai.request.model',
+  'gen_ai.response.model',
 ]);
 
 function isSpanName(value: string): value is ObservabilitySpanName {
@@ -192,6 +293,7 @@ function isSpanName(value: string): value is ObservabilitySpanName {
 function allowedAttributes(name: ObservabilitySpanName): ReadonlySet<string> {
   if (name === SPAN_NAMES.turn) return TURN_ATTRIBUTES;
   if (name === SPAN_NAMES.worker) return WORKER_ATTRIBUTES;
+  if (name === SPAN_NAMES.knowledge) return KNOWLEDGE_POST_TURN_ATTRIBUTES;
   return POST_TURN_ATTRIBUTES;
 }
 
@@ -311,7 +413,7 @@ export function sanitizeSpan(input: SpanPolicyInput): SanitizedSpanData | null {
 }
 
 /** Reduce arbitrary provider tool names to a closed, content-free category. */
-export function normalizeToolCategory(name: string | undefined): string {
+export function normalizeToolCategory(name: string | undefined): ToolCategory {
   const value = name?.toLowerCase() ?? '';
   if (/read|cat|view/.test(value)) return 'read';
   if (/write|create/.test(value)) return 'write';

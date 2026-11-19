@@ -3,16 +3,24 @@ import {
   SpanStatusCode,
   trace,
   type Span,
+  type SpanContext,
   type Tracer,
 } from '@opentelemetry/api';
 
 import { calculateTurnBilling } from '@shared/billing';
 import type { WorkerDelegationEvidence } from '@shared/delegation';
-import type { AgentEvent, AgentMode, HarnessId, Usage } from '@shared/harness';
+import type {
+  AgentEvent,
+  AgentMode,
+  HarnessId,
+  ReasoningEffort,
+  Usage,
+} from '@shared/harness';
 import {
   INTERNAL_ATTRIBUTE_KEYS,
   SPAN_NAMES,
   type SafeErrorType,
+  type ToolCategory,
   type TurnOrigin,
   type TurnOutcome,
 } from './catalog';
@@ -27,12 +35,24 @@ interface TurnCounters {
   knowledgeSearches: number;
   knowledgeReads: number;
   delegatedWorkers: number;
+  todoUpdates: number;
+  contextSnapshots: number;
+  compactionDurationMs: number;
+  compactionReductionTokens: number;
+  skillsAvailable: number;
+  skillsAccessed: number;
+  toolCategories: Record<ToolCategory, number>;
+  permissionCategories: Record<ToolCategory, number>;
+  fileEditsByOperation: Record<'create' | 'modify' | 'delete', number>;
+  compactionsByTrigger: Record<'auto' | 'manual' | 'unknown', number>;
 }
 
 interface ActiveTurn {
   span: Span;
   harness: HarnessId;
-  model?: string;
+  requestedModel?: string;
+  resolvedModel?: string;
+  latestContextUsage?: Usage;
   startedAt: number;
   firstOutputSeen: boolean;
   ended: boolean;
@@ -44,6 +64,8 @@ export interface StartTurnSpanInput {
   harness: HarnessId;
   mode?: AgentMode;
   model?: string;
+  effort?: ReasoningEffort;
+  sessionKind?: 'fresh' | 'resume' | 'fork';
   origin: TurnOrigin;
 }
 
@@ -63,8 +85,10 @@ export interface WorkerSpanHandle {
  * fail-open: instrumentation can never change the underlying Harness operation.
  */
 export class TurnInstrumentation {
+  private static readonly MAX_COMPLETED_CONTEXTS = 256;
   private readonly turns = new Map<string, ActiveTurn>();
   private readonly workers = new Set<WorkerSpanHandle>();
+  private readonly completedContexts = new Map<string, SpanContext>();
 
   constructor(
     private readonly tracer: Tracer,
@@ -76,6 +100,7 @@ export class TurnInstrumentation {
       outcome: 'error',
       errorType: 'application',
     });
+    this.completedContexts.delete(input.turnId);
     try {
       const span = this.tracer.startSpan(SPAN_NAMES.turn, {
         attributes: {
@@ -85,6 +110,12 @@ export class TurnInstrumentation {
           'gen_ai.provider.name': input.harness,
           'harness.agent.provider': input.harness,
           'harness.agent.mode': input.mode ?? 'default',
+          ...(input.effort === undefined
+            ? {}
+            : { 'harness.agent.effort': input.effort }),
+          ...(input.sessionKind === undefined
+            ? {}
+            : { 'harness.turn.session_kind': input.sessionKind }),
           'harness.turn.origin': input.origin,
           ...(input.model === undefined
             ? {}
@@ -94,7 +125,7 @@ export class TurnInstrumentation {
       this.turns.set(input.turnId, {
         span,
         harness: input.harness,
-        model: input.model,
+        requestedModel: input.model,
         startedAt: this.now(),
         firstOutputSeen: false,
         ended: false,
@@ -107,6 +138,16 @@ export class TurnInstrumentation {
           knowledgeSearches: 0,
           knowledgeReads: 0,
           delegatedWorkers: 0,
+          todoUpdates: 0,
+          contextSnapshots: 0,
+          compactionDurationMs: 0,
+          compactionReductionTokens: 0,
+          skillsAvailable: 0,
+          skillsAccessed: 0,
+          toolCategories: emptyCategoryCounts(),
+          permissionCategories: emptyCategoryCounts(),
+          fileEditsByOperation: { create: 0, modify: 0, delete: 0 },
+          compactionsByTrigger: { auto: 0, manual: 0, unknown: 0 },
         },
       });
     } catch {
@@ -119,8 +160,14 @@ export class TurnInstrumentation {
     if (!active || active.ended) return;
     try {
       if (event.kind === 'model_info') {
-        active.model = event.model;
-        active.span.setAttribute('gen_ai.request.model', event.model);
+        active.resolvedModel = event.model;
+        active.span.setAttribute('gen_ai.response.model', event.model);
+        // With no explicit override the provider's selected default is also the
+        // effective requested model; an explicit request is never overwritten.
+        if (active.requestedModel === undefined) {
+          active.requestedModel = event.model;
+          active.span.setAttribute('gen_ai.request.model', event.model);
+        }
         return;
       }
 
@@ -136,6 +183,8 @@ export class TurnInstrumentation {
       switch (event.kind) {
         case 'tool_use': {
           active.counters.toolUses += 1;
+          active.counters.toolCategories[normalizeToolCategory(event.name)] +=
+            1;
           active.span.addEvent('harness.agent.tool_used', {
             'harness.tool.category': normalizeToolCategory(event.name),
           });
@@ -143,6 +192,14 @@ export class TurnInstrumentation {
         }
         case 'file_edit':
           active.counters.fileEdits += 1;
+          active.counters.fileEditsByOperation[event.op] += 1;
+          break;
+        case 'todo_update':
+          active.counters.todoUpdates += 1;
+          break;
+        case 'context_usage':
+          active.counters.contextSnapshots += 1;
+          active.latestContextUsage = event.usage;
           break;
         case 'question_request':
           active.counters.questions += event.questions.length;
@@ -152,12 +209,30 @@ export class TurnInstrumentation {
           break;
         case 'permission_request':
           active.counters.permissionRequests += 1;
+          active.counters.permissionCategories[
+            normalizeToolCategory(event.toolName)
+          ] += 1;
           active.span.addEvent('harness.agent.permission_requested', {
             'harness.tool.category': normalizeToolCategory(event.toolName),
           });
           break;
         case 'context_compaction':
           active.counters.compactions += 1;
+          active.counters.compactionDurationMs = boundedAdd(
+            active.counters.compactionDurationMs,
+            safeNonNegative(event.durationMs),
+          );
+          active.counters.compactionReductionTokens = boundedAdd(
+            active.counters.compactionReductionTokens,
+            Math.max(
+              0,
+              safeNonNegative(event.preTokens) -
+                safeNonNegative(event.postTokens),
+            ),
+          );
+          active.counters.compactionsByTrigger[
+            normalizeCompactionTrigger(event.trigger)
+          ] += 1;
           active.span.addEvent('harness.agent.context_compacted', {
             'harness.compaction.pre_tokens': event.preTokens,
             'harness.compaction.post_tokens': event.postTokens,
@@ -193,6 +268,12 @@ export class TurnInstrumentation {
         case 'worker_delegation':
           active.counters.delegatedWorkers += 1;
           break;
+        case 'meta_skill_access':
+          // The event is emitted only after the exact revision set is injected. It is
+          // therefore both availability and deterministic access evidence.
+          active.counters.skillsAvailable += event.skills.length;
+          active.counters.skillsAccessed += event.skills.length;
+          break;
       }
     } catch {
       // Observability is strictly best-effort.
@@ -206,6 +287,7 @@ export class TurnInstrumentation {
     this.turns.delete(turnId);
     try {
       const { counters, span } = active;
+      this.rememberCompletedContext(turnId, span);
       span.setAttributes({
         'harness.turn.outcome': input.outcome,
         'harness.count.tool_uses': counters.toolUses,
@@ -216,13 +298,23 @@ export class TurnInstrumentation {
         'harness.count.knowledge_searches': counters.knowledgeSearches,
         'harness.count.knowledge_reads': counters.knowledgeReads,
         'harness.count.delegated_workers': counters.delegatedWorkers,
+        'harness.count.todo_updates': counters.todoUpdates,
+        'harness.count.context_snapshots': counters.contextSnapshots,
+        'harness.compaction.total_duration_ms': counters.compactionDurationMs,
+        'harness.compaction.total_reduction_tokens':
+          counters.compactionReductionTokens,
+        'harness.count.skills_available': counters.skillsAvailable,
+        'harness.count.skills_accessed': counters.skillsAccessed,
       });
+      setLatestContextUsage(span, active.latestContextUsage);
+      addCategorySummaries(span, counters);
       if (input.usage) {
         setUsage(span, input.usage);
-        if (active.model) {
+        const billingModel = active.resolvedModel ?? active.requestedModel;
+        if (billingModel) {
           const billing = calculateTurnBilling(
             active.harness,
-            active.model,
+            billingModel,
             input.usage,
           );
           if (billing) {
@@ -249,6 +341,13 @@ export class TurnInstrumentation {
       }
     }
     return true;
+  }
+
+  /** One-shot retrieval keeps detached post-turn work correlated without retaining IDs. */
+  takeCompletedContext(turnId: string): SpanContext | undefined {
+    const completed = this.completedContexts.get(turnId);
+    this.completedContexts.delete(turnId);
+    return completed;
   }
 
   endAll(outcome: TurnOutcome = 'interrupted'): void {
@@ -369,6 +468,22 @@ export class TurnInstrumentation {
       }
     }
   }
+
+  private rememberCompletedContext(turnId: string, span: Span): void {
+    try {
+      this.completedContexts.set(turnId, span.spanContext());
+      while (
+        this.completedContexts.size > TurnInstrumentation.MAX_COMPLETED_CONTEXTS
+      ) {
+        const oldest = this.completedContexts.keys().next().value as
+          string | undefined;
+        if (oldest === undefined) break;
+        this.completedContexts.delete(oldest);
+      }
+    } catch {
+      // Some test/no-op spans do not expose usable context; turn completion still wins.
+    }
+  }
 }
 
 function setUsage(span: Span, usage: Usage): void {
@@ -390,6 +505,90 @@ function setUsage(span: Span, usage: Usage): void {
       usage.cacheWriteInputTokens,
     );
   }
+}
+
+function setLatestContextUsage(span: Span, usage: Usage | undefined): void {
+  if (usage?.inputTokens !== undefined) {
+    span.setAttribute('harness.context.latest_input_tokens', usage.inputTokens);
+  }
+  if (usage?.outputTokens !== undefined) {
+    span.setAttribute(
+      'harness.context.latest_output_tokens',
+      usage.outputTokens,
+    );
+  }
+  if (usage?.cachedInputTokens !== undefined) {
+    span.setAttribute(
+      'harness.context.latest_cached_input_tokens',
+      usage.cachedInputTokens,
+    );
+  }
+}
+
+function emptyCategoryCounts(): Record<ToolCategory, number> {
+  return {
+    read: 0,
+    write: 0,
+    edit: 0,
+    search: 0,
+    shell: 0,
+    web: 0,
+    mcp: 0,
+    agent: 0,
+    skill: 0,
+    todo: 0,
+    other: 0,
+  };
+}
+
+function addCategorySummaries(span: Span, counters: TurnCounters): void {
+  // These totals must survive the SDK's bounded event history. Keeping them on
+  // the turn span makes the closed rollups exact even after individual events
+  // reach the event-count limit.
+  span.setAttributes({
+    ...prefixCategoryCounts('harness.tool.count', counters.toolCategories),
+    ...prefixCategoryCounts(
+      'harness.permission.count',
+      counters.permissionCategories,
+    ),
+    'harness.file_edit.count.create': counters.fileEditsByOperation.create,
+    'harness.file_edit.count.modify': counters.fileEditsByOperation.modify,
+    'harness.file_edit.count.delete': counters.fileEditsByOperation.delete,
+    'harness.compaction.count.auto': counters.compactionsByTrigger.auto,
+    'harness.compaction.count.manual': counters.compactionsByTrigger.manual,
+    'harness.compaction.count.unknown': counters.compactionsByTrigger.unknown,
+  });
+}
+
+function prefixCategoryCounts(
+  prefix: 'harness.tool.count' | 'harness.permission.count',
+  counts: Record<ToolCategory, number>,
+): Record<string, number> {
+  return Object.fromEntries(
+    Object.entries(counts).map(([category, count]) => [
+      `${prefix}.${category}`,
+      count,
+    ]),
+  );
+}
+
+function normalizeCompactionTrigger(
+  trigger: string,
+): 'auto' | 'manual' | 'unknown' {
+  const normalized = trigger.toLowerCase();
+  if (normalized === 'auto' || normalized === 'automatic') return 'auto';
+  if (normalized === 'manual' || normalized === 'user') return 'manual';
+  return 'unknown';
+}
+
+function safeNonNegative(value: number | undefined): number {
+  return value !== undefined && Number.isFinite(value) && value > 0
+    ? Math.min(value, Number.MAX_SAFE_INTEGER)
+    : 0;
+}
+
+function boundedAdd(left: number, right: number): number {
+  return Math.min(left + right, Number.MAX_SAFE_INTEGER);
 }
 
 function isProviderOutput(event: AgentEvent): boolean {

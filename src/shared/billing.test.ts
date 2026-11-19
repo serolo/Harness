@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  calculateCounterfactualBilling,
   calculateTurnBilling,
   formatTokenCount,
   formatUsdMicros,
@@ -84,5 +85,61 @@ describe('calculateTurnBilling', () => {
   it('formats an exact zero cost without decimal places', () => {
     expect(formatUsdMicros(0)).toBe('$0');
     expect(formatUsdMicros(123_400)).toBe('$0.1234');
+  });
+});
+
+describe('calculateCounterfactualBilling', () => {
+  it('replays the identical reported token mix through both models', () => {
+    const result = calculateCounterfactualBilling(
+      'claude_code',
+      'claude-sonnet-5-5',
+      'claude-haiku-5-5',
+      {
+        inputTokens: 80_000,
+        cachedInputTokens: 30_000,
+        cacheWriteInputTokens: 10_000,
+        outputTokens: 4_000,
+      },
+    );
+
+    expect(result).not.toBeNull();
+    expect(result?.current.costMicros).toBeGreaterThan(
+      result?.target.costMicros ?? Number.POSITIVE_INFINITY,
+    );
+    expect(result?.estimatedSavingsMicros).toBe(
+      (result?.current.costMicros ?? 0) - (result?.target.costMicros ?? 0),
+    );
+    expect(result?.current.pricingKey).toContain('claude-sonnet-5.5');
+    expect(result?.target.pricingKey).toContain('claude-haiku-5.5');
+  });
+
+  it('returns unavailable rather than zero for unknown usage or pricing', () => {
+    expect(
+      calculateCounterfactualBilling(
+        'claude_code',
+        'claude-sonnet-5-5',
+        'unknown-model',
+        { inputTokens: 1_000 },
+      ),
+    ).toBeNull();
+    expect(
+      calculateCounterfactualBilling(
+        'claude_code',
+        'claude-sonnet-5-5',
+        'claude-haiku-5-5',
+        undefined,
+      ),
+    ).toBeNull();
+  });
+
+  it('never reports negative savings for a more expensive target', () => {
+    expect(
+      calculateCounterfactualBilling(
+        'claude_code',
+        'claude-haiku-5-5',
+        'claude-opus-5-5',
+        { inputTokens: 10_000, outputTokens: 2_000 },
+      )?.estimatedSavingsMicros,
+    ).toBe(0);
   });
 });

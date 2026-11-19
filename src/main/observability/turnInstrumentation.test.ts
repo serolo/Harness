@@ -13,7 +13,10 @@ interface CapturedSpan {
   parentProvided: boolean;
 }
 
-function capturingTracer(): { tracer: Tracer; spans: CapturedSpan[] } {
+function capturingTracer(eventLimit = Number.POSITIVE_INFINITY): {
+  tracer: Tracer;
+  spans: CapturedSpan[];
+} {
   const spans: CapturedSpan[] = [];
   const tracer = {
     startSpan: vi.fn(
@@ -40,7 +43,9 @@ function capturingTracer(): { tracer: Tracer; spans: CapturedSpan[] } {
             return span;
           },
           addEvent(name: string, attributes?: Record<string, unknown>) {
-            captured.events.push({ name, attributes });
+            if (captured.events.length < eventLimit) {
+              captured.events.push({ name, attributes });
+            }
             return span;
           },
           setStatus(status: { code: SpanStatusCode }) {
@@ -198,6 +203,166 @@ describe('TurnInstrumentation', () => {
     });
     expect(JSON.stringify(workerSpan)).not.toContain('private/source.ts');
     expect(JSON.stringify(workerSpan)).not.toContain('/private/bin');
+  });
+
+  it('keeps requested and resolved models distinct and emits bounded turn summaries', () => {
+    const capture = capturingTracer();
+    const instrumentation = new TurnInstrumentation(capture.tracer);
+    const turnId = '019abcde-0000-7000-8000-000000000005';
+    instrumentation.startTurn({
+      turnId,
+      harness: 'codex',
+      model: 'requested-model',
+      mode: 'plan',
+      effort: 'xhigh',
+      sessionKind: 'fork',
+      origin: 'manual',
+    });
+    instrumentation.observe(turnId, {
+      kind: 'model_info',
+      model: 'resolved-model',
+    });
+    instrumentation.observe(turnId, {
+      kind: 'context_usage',
+      usage: {
+        inputTokens: 700,
+        outputTokens: 20,
+        cachedInputTokens: 300,
+      },
+    });
+    instrumentation.observe(turnId, {
+      kind: 'tool_use',
+      name: 'ReadSecretFile',
+      input: { path: '/Users/private/source.ts' },
+    });
+    instrumentation.observe(turnId, {
+      kind: 'tool_use',
+      name: 'Bash',
+      input: { command: 'private-command' },
+    });
+    instrumentation.observe(turnId, {
+      kind: 'permission_request',
+      toolName: 'Bash',
+      description: 'private permission detail',
+    });
+    instrumentation.observe(turnId, {
+      kind: 'file_edit',
+      path: '/Users/private/source.ts',
+      op: 'create',
+    });
+    instrumentation.observe(turnId, {
+      kind: 'todo_update',
+      todos: [
+        {
+          id: 'private-todo-id',
+          body: 'private task',
+          done: false,
+          source: 'agent',
+        },
+      ],
+    });
+    instrumentation.observe(turnId, {
+      kind: 'meta_skill_access',
+      skills: [
+        { slug: 'private-skill-one', digest: 'a'.repeat(64) },
+        { slug: 'private-skill-two', digest: 'b'.repeat(64) },
+      ],
+    });
+
+    expect(
+      instrumentation.endTurn(turnId, {
+        outcome: 'completed',
+        usage: {
+          inputTokens: 1_000,
+          outputTokens: 100,
+          cachedInputTokens: 400,
+          cacheWriteInputTokens: 80,
+        },
+      }),
+    ).toBe(true);
+
+    const turn = capture.spans[0];
+    expect(turn?.attributes).toMatchObject({
+      'gen_ai.request.model': 'requested-model',
+      'gen_ai.response.model': 'resolved-model',
+      'harness.agent.effort': 'xhigh',
+      'harness.turn.session_kind': 'fork',
+      'harness.count.todo_updates': 1,
+      'harness.count.context_snapshots': 1,
+      'harness.count.skills_available': 2,
+      'harness.count.skills_accessed': 2,
+      'harness.context.latest_input_tokens': 700,
+      'harness.context.latest_output_tokens': 20,
+      'harness.context.latest_cached_input_tokens': 300,
+      'gen_ai.usage.cache_creation.input_tokens': 80,
+      'harness.tool.count.read': 1,
+      'harness.tool.count.shell': 1,
+      'harness.permission.count.shell': 1,
+      'harness.file_edit.count.create': 1,
+    });
+    expect(instrumentation.takeCompletedContext(turnId)).toMatchObject({
+      traceId: 'a'.repeat(32),
+      spanId: 'b'.repeat(16),
+    });
+    expect(instrumentation.takeCompletedContext(turnId)).toBeUndefined();
+
+    const serialized = JSON.stringify(turn);
+    expect(serialized).not.toContain('/Users/private');
+    expect(serialized).not.toContain('private-command');
+    expect(serialized).not.toContain('private permission detail');
+    expect(serialized).not.toContain('private-skill');
+    expect(serialized).not.toContain('private task');
+  });
+
+  it('keeps exact closed rollups when ordinary span events exceed the SDK cap', () => {
+    const capture = capturingTracer(32);
+    const instrumentation = new TurnInstrumentation(capture.tracer);
+    const turnId = '019abcde-0000-7000-8000-000000000006';
+    instrumentation.startTurn({
+      turnId,
+      harness: 'codex',
+      origin: 'manual',
+    });
+
+    for (let index = 0; index < 40; index += 1) {
+      instrumentation.observe(turnId, {
+        kind: 'tool_use',
+        name: 'Read',
+        input: { path: `/private/${index}` },
+      });
+    }
+    instrumentation.observe(turnId, {
+      kind: 'permission_request',
+      toolName: 'Bash',
+      description: 'private permission detail',
+    });
+    instrumentation.observe(turnId, {
+      kind: 'file_edit',
+      path: '/private/source.ts',
+      op: 'modify',
+    });
+    instrumentation.observe(turnId, {
+      kind: 'context_compaction',
+      trigger: 'auto',
+      preTokens: 900,
+      postTokens: 300,
+      cumulativeDroppedTokens: 600,
+      durationMs: 25,
+    });
+
+    expect(instrumentation.endTurn(turnId, { outcome: 'completed' })).toBe(
+      true,
+    );
+    expect(capture.spans[0]?.events).toHaveLength(32);
+    expect(capture.spans[0]?.attributes).toMatchObject({
+      'harness.count.tool_uses': 40,
+      'harness.tool.count.read': 40,
+      'harness.permission.count.shell': 1,
+      'harness.file_edit.count.modify': 1,
+      'harness.compaction.count.auto': 1,
+      'harness.compaction.total_duration_ms': 25,
+      'harness.compaction.total_reduction_tokens': 600,
+    });
   });
 
   it('ends all active turns as interrupted without throwing', () => {

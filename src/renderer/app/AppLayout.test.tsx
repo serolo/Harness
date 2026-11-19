@@ -92,6 +92,7 @@ describe('AppLayout structure', () => {
       expect(screen.getByTestId(`right-tool-${tool}`)).toBeInTheDocument();
     }
     expect(screen.getByTestId('right-tool-more')).toBeInTheDocument();
+    expect(screen.getByTestId('open-workspace-metrics')).toBeDisabled();
     expect(screen.queryByText('Context panel')).not.toBeInTheDocument();
     expect(screen.queryByTestId('ipc-health')).not.toBeInTheDocument();
   });

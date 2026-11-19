@@ -329,6 +329,8 @@ beforeEach(() => {
   useComposerStore.setState({
     pendingPromptByWorkspace: {},
     pendingPromptByContext: {},
+    pendingModelTrialByWorkspace: {},
+    activeContextByWorkspace: {},
   });
   useWorkspacesStore.setState({
     projects: [],
@@ -5790,6 +5792,56 @@ describe('ChatPanel streaming', () => {
     expect(
       screen.queryByTestId('composer-model-opencode'),
     ).not.toBeInTheDocument();
+  });
+
+  it('completes the coach Try once flow only in its captured context without sending or changing defaults', async () => {
+    writeModelPreferences({
+      ...DEFAULT_MODEL_PREFERENCES,
+      defaultModel: 'claude-fable-5-2',
+    });
+    const savedPreferences = window.localStorage.getItem(
+      'harness:model-preferences',
+    );
+    const api = installApi({});
+    useComposerStore.getState().setPendingModelTrial('ws1', {
+      harness: 'claude_code',
+      model: 'claude-haiku-5-5',
+      contextId: 'another-context',
+    });
+
+    render(<ChatPanel workspaceId="ws1" />);
+    expect(await screen.findByTestId('composer-model')).not.toHaveTextContent(
+      'Haiku 5.5',
+    );
+    expect(
+      useComposerStore.getState().pendingModelTrialByWorkspace['ws1'],
+    ).toMatchObject({ contextId: 'another-context' });
+
+    act(() => {
+      useComposerStore.getState().setPendingModelTrial('ws1', {
+        harness: 'claude_code',
+        model: 'claude-haiku-5-5',
+        contextId: 'ctx-ws1-1',
+      });
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId('composer-model')).toHaveTextContent(
+        'Haiku 5.5',
+      ),
+    );
+    expect(screen.getByText(/next unsent turn only/i)).toBeVisible();
+    expect(
+      useComposerStore.getState().pendingModelTrialByWorkspace['ws1'],
+    ).toBeUndefined();
+    expect(
+      useComposerStore.getState().takePendingModelTrial('ws1'),
+    ).toBeUndefined();
+    expect(screen.getByTestId('composer-input')).toHaveValue('');
+    expect(api.stream).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem('harness:model-preferences')).toBe(
+      savedPreferences,
+    );
   });
 
   it('sends the exact Claude version selected in the catalogue', async () => {

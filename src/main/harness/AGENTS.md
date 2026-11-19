@@ -64,7 +64,9 @@
   turn ID exists, observe only closed counts/categories, and end it exactly once on completion,
   error, interruption, watchdog, startup failure, status-write failure, stream failure, or app quit.
   Instrumentation is fail-open and must never receive prompts, output, tool payloads, paths, session
-  IDs, or raw errors.
+  IDs, or raw errors. Preserve the completed span context only until the detached turn-end hook
+  claims it; checkpoint, diff, checks, and knowledge spans must use that explicit parent without
+  exporting the durable turn ID.
 - Claude-in-Chrome is user-owned browser authority: default it off, read the opt-in only from the
   global user settings snapshot, and pass `--chrome` only to manual Claude Code turns. Project layers,
   scheduled tasks, meta agents, Codex, and Cursor must never activate it.
@@ -90,3 +92,10 @@
   compaction, and model reroutes. Cursor/raw-terminal reports none. Never infer missing lifecycle
   from text or terminal bytes. Activity uses the existing opaque event/history path, so no schema
   migration is required; rollback removes the writer/UI while old builds retain or ignore rows.
+- A usage-coach explanation is never a `HarnessSupervisor` turn. Its provider capability defaults to
+  unavailable and may be enabled only by a focused current-CLI contract test proving no tools, no user
+  workspace access, no persistent session, and no MCP. Read-only or plan mode alone is insufficient.
+- Ephemeral coach analysis accepts only a fixed main-generated aggregate envelope, runs in a private
+  disposable directory, and enforces time/output/schema/event bounds plus shutdown cleanup. Any tool,
+  file, question, permission, or session event aborts it. It has no recorder, turn instrumentation,
+  billing, knowledge, delegation, scheduler, meta-agent, Chrome, resume, attachment, or post-turn hook.

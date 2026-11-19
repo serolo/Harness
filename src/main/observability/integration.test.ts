@@ -7,6 +7,10 @@ import type { AgentEvent, StartTurnOpts } from '@shared/harness';
 import type { StreamSink } from '@shared/ipc';
 import { openDb, type AppDatabase } from '../db';
 import { EventsRepo } from '../db/repos/events';
+import {
+  ObservabilityAnalyticsRepo,
+  type ObservabilityAnalyticsHealthSnapshot,
+} from '../db/repos/observabilityAnalytics';
 import { ProjectsRepo } from '../db/repos/projects';
 import { TurnsRepo } from '../db/repos/turns';
 import { WorkspacesRepo } from '../db/repos/workspaces';
@@ -92,6 +96,13 @@ describe('local observability behaviour', () => {
       db,
       serviceVersion: 'test',
       environment: 'test',
+      sanitizedSinks: [
+        {
+          export: async () => {
+            throw new Error('simulated future portal outage');
+          },
+        },
+      ],
     });
     const supervisor = new HarnessSupervisor({
       recorder,
@@ -183,6 +194,75 @@ describe('local observability behaviour', () => {
     expect(serialized).not.toContain('secret');
     expect(fetch).not.toHaveBeenCalled();
 
+    const healthSnapshot = (): ObservabilityAnalyticsHealthSnapshot => {
+      const snapshot = observability.health.snapshot({
+        retainedRows: summary.recentTraces.length,
+        maxRows: 50_000,
+      });
+      return {
+        exportAttempts: snapshot.exportAttempts,
+        exportSuccesses: snapshot.exportedSpans,
+        exportFailures: Object.values(snapshot.exportFailures).reduce(
+          (total, count) => total + count,
+          0,
+        ),
+        rejectedSpans: snapshot.rejectedSpans,
+        truncatedSpans: snapshot.truncatedSpans,
+        prunedSpans: snapshot.prunedExpiredSpans + snapshot.prunedOverflowSpans,
+        retentionPressurePercentage: snapshot.retentionPercentage,
+        lastSuccessfulExportAt: snapshot.lastSuccessfulExportAt,
+        droppedSpans: snapshot.rejectedSpans + snapshot.prunedOverflowSpans,
+      };
+    };
+    const analytics = new ObservabilityAnalyticsRepo(db, { healthSnapshot });
+    const dashboard = await analytics.dashboard({
+      scope: { kind: 'workspace', workspaceId: workspace.id },
+      startAt: now - 60_000,
+      endAt: now + 60_000,
+      comparison: 'previous_period',
+    });
+    expect(dashboard.schemaVersion).toBe(2);
+    expect(
+      dashboard.metrics.find((metric) => metric.metricId === 'turns.total'),
+    ).toMatchObject({ value: 2, evidence: 'measured' });
+    expect(
+      dashboard.metrics.find((metric) => metric.metricId === 'cost.estimated'),
+    ).toMatchObject({ evidence: 'estimated' });
+    const trust = await analytics.panel({
+      scope: { kind: 'workspace', workspaceId: workspace.id },
+      startAt: now - 60_000,
+      endAt: now + 60_000,
+      comparison: 'none',
+      panel: 'data_trust',
+      limit: 10,
+    });
+    expect(
+      trust.metrics.find(
+        (metric) => metric.metricId === 'health.export_failures',
+      ),
+    ).toMatchObject({ value: expect.any(Number), evidence: 'measured' });
+    expect(
+      trust.metrics.find(
+        (metric) => metric.metricId === 'health.export_failures',
+      )?.value,
+    ).toBeGreaterThan(0);
+    expect((await recorder.history(workspace.id))[0]?.status).toBe('completed');
+
+    const scopedTrace = await analytics.traceDetail({
+      scope: { kind: 'workspace', workspaceId: workspace.id },
+      traceId: summary.recentTraces[0]!.traceId,
+    });
+    expect(scopedTrace?.scope).toEqual({
+      kind: 'workspace',
+      workspaceId: workspace.id,
+    });
+    expect(
+      await analytics.traceDetail({
+        scope: { kind: 'workspace', workspaceId: 'sibling-workspace' },
+        traceId: summary.recentTraces[0]!.traceId,
+      }),
+    ).toBeNull();
+
     await observability.forceFlush();
     await expect(observability.repo.clear()).resolves.toBe(2);
     const history = await recorder.history(workspace.id);
@@ -205,6 +285,20 @@ describe('local observability behaviour', () => {
       coverage: { eligibleTurns: 2, instrumentedTurns: 0, percentage: 0 },
       overview: { turns: 2, completed: 1, error: 1 },
     });
+    const v2AfterClear = await analytics.dashboard({
+      scope: { kind: 'workspace', workspaceId: workspace.id },
+      startAt: now - 60_000,
+      endAt: now + 60_000,
+      comparison: 'none',
+    });
+    expect(
+      v2AfterClear.metrics.find((metric) => metric.metricId === 'turns.total'),
+    ).toMatchObject({ value: 2, evidence: 'measured' });
+    expect(
+      v2AfterClear.metrics.find(
+        (metric) => metric.metricId === 'coverage.turn_spans',
+      ),
+    ).toMatchObject({ value: 0, evidence: 'measured' });
     await observability.shutdown();
   });
 });

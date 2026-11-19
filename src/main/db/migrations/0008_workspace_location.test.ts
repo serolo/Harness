@@ -12,7 +12,32 @@ let db: BetterSqlite3.Database;
 beforeEach(() => {
   tmpDir = mkdtempSync(join(tmpdir(), 'harness-location-migration-'));
   db = new BetterSqlite3(join(tmpDir, 'test.db'));
-  db.exec('CREATE TABLE workspaces (id TEXT PRIMARY KEY);');
+  // A database marked v8 must contain the tables introduced through v8. Keep the
+  // fixture minimal but structurally honest so later schema-probed migrations can
+  // add their columns and access paths while this test isolates location repair.
+  db.exec(`
+    CREATE TABLE workspaces (id TEXT PRIMARY KEY);
+    CREATE TABLE turns (
+      id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL,
+      started_at INTEGER NOT NULL,
+      reverted_at INTEGER
+    );
+    CREATE TABLE scheduled_tasks (
+      id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL,
+      prompt TEXT NOT NULL,
+      model TEXT,
+      mode TEXT,
+      scheduled_at INTEGER,
+      state TEXT NOT NULL,
+      origin TEXT NOT NULL,
+      turn_id TEXT,
+      error_message TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+  `);
 });
 
 afterEach(() => {
@@ -33,7 +58,7 @@ describe('migration 0008 workspace location repair', () => {
     runMigrations(db);
 
     expect(workspaceColumns()).toContain('location');
-    expect(db.pragma('user_version', { simple: true })).toBe(24);
+    expect(db.pragma('user_version', { simple: true })).toBe(27);
     expect(() => runMigrations(db)).not.toThrow();
   });
 
@@ -43,6 +68,6 @@ describe('migration 0008 workspace location repair', () => {
     runMigrations(db);
 
     expect(workspaceColumns()).toContain('location');
-    expect(db.pragma('user_version', { simple: true })).toBe(24);
+    expect(db.pragma('user_version', { simple: true })).toBe(27);
   });
 });

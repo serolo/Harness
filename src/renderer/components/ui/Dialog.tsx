@@ -2,7 +2,13 @@
 // `<div>` overlay pattern already used by SettingsPanel/NewWorkspaceDialog (this repo has
 // no @radix-ui/react-dialog dependency; don't add one).
 
-import { useId, type HTMLAttributes, type ReactNode } from 'react';
+import {
+  useEffect,
+  useId,
+  useRef,
+  type HTMLAttributes,
+  type ReactNode,
+} from 'react';
 import { createPortal } from 'react-dom';
 
 export interface DialogProps extends Omit<
@@ -10,6 +16,7 @@ export interface DialogProps extends Omit<
   'title'
 > {
   title?: ReactNode;
+  description?: ReactNode;
   /** Panel width in px. Defaults to the design system's 460px dialog width. */
   width?: number;
   /** Optional fixed panel height, still bounded by the application viewport. */
@@ -26,6 +33,7 @@ export interface DialogProps extends Omit<
 /** Fixed scrim + centered panel. radius-4, shadow-4, fade+rise entrance. */
 export function Dialog({
   title,
+  description,
   width = 460,
   height,
   fullScreen = false,
@@ -37,17 +45,64 @@ export function Dialog({
   ...rest
 }: DialogProps): React.JSX.Element {
   const titleId = useId();
+  const descriptionId = useId();
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const returnTarget = document.activeElement;
+    const focusable = panelRef.current?.querySelector<HTMLElement>(
+      '[data-dialog-initial-focus], button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+    );
+    focusable?.focus();
+    return () => {
+      if (returnTarget instanceof HTMLElement && returnTarget.isConnected) {
+        returnTarget.focus();
+      }
+    };
+  }, []);
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      onClose();
+      return;
+    }
+    if (event.key !== 'Tab' || !panelRef.current) return;
+    const focusable = Array.from(
+      panelRef.current.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    );
+    if (focusable.length === 0) {
+      event.preventDefault();
+      panelRef.current.focus();
+      return;
+    }
+    const first = focusable[0]!;
+    const last = focusable.at(-1)!;
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
 
   return createPortal(
     <div
       className={`fixed inset-0 z-[100] flex animate-[hn-fade_180ms_var(--ease-out)] items-center justify-center bg-scrim ${className}`}
       onClick={onClose}
+      onKeyDown={handleKeyDown}
       {...rest}
     >
       <div
+        ref={panelRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby={title ? titleId : undefined}
+        aria-describedby={description ? descriptionId : undefined}
         onClick={(e) => e.stopPropagation()}
         style={
           fullScreen
@@ -71,6 +126,11 @@ export function Dialog({
             className="px-4 pt-3.5 text-md font-semibold text-fg-1"
           >
             {title}
+          </div>
+        ) : null}
+        {description ? (
+          <div id={descriptionId} className="sr-only">
+            {description}
           </div>
         ) : null}
         <div

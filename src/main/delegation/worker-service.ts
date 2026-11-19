@@ -51,6 +51,10 @@ export interface WorkerCallContext {
   workspaceDir: string;
   privateDir: string;
   signal: AbortSignal;
+  /** Broker-owned correlation id shared by lifecycle and durable evidence. */
+  invocationId?: string;
+  /** Broker-owned start time so queued/provider work uses one authoritative clock. */
+  startedAt?: number;
 }
 
 export interface WorkerCallResult {
@@ -188,7 +192,8 @@ export class WorkerService {
     request: BulkReadRequest,
     context: WorkerCallContext,
   ): Promise<WorkerCallResult> {
-    const startedAt = Date.now();
+    const startedAt = context.startedAt ?? Date.now();
+    const invocationId = context.invocationId ?? uuidv7();
     const question = boundedText(request.question, 'question', 16_384);
     if (
       !Array.isArray(request.paths) ||
@@ -272,7 +277,7 @@ export class WorkerService {
       answer: result.text,
       fileCount: files.length,
       evidence: {
-        invocationId: uuidv7(),
+        invocationId,
         operation: 'bulk_read',
         provider: context.provider,
         model: result.model ?? context.model,
@@ -296,7 +301,8 @@ export class WorkerService {
     request: CodeWriteRequest,
     context: WorkerCallContext,
   ): Promise<WorkerCallResult> {
-    const startedAt = Date.now();
+    const startedAt = context.startedAt ?? Date.now();
+    const invocationId = context.invocationId ?? uuidv7();
     if (process.platform === 'win32') {
       throw new AppError(
         'harness',
@@ -339,7 +345,7 @@ export class WorkerService {
     return {
       fileCount: 1,
       evidence: {
-        invocationId: uuidv7(),
+        invocationId,
         operation: 'code_write',
         provider: context.provider,
         model: result.model ?? context.model,

@@ -51,6 +51,18 @@ export const CURSOR_BIN = 'cursor-agent';
  * versions WARN (not hard-block), mirroring the other adapters. Value is ASSUMED.
  */
 const MIN_CURSOR_VERSION = '0.1.0';
+const UNAVAILABLE_ACTIVITY_STATIONS = [
+  'you',
+  'model',
+  'memory',
+  'files',
+  'shell',
+  'network',
+  'browser',
+  'agents',
+  'skills',
+  'hooks',
+] as const;
 
 export class CursorHarness implements Harness {
   readonly id = 'cursor' as const;
@@ -86,6 +98,11 @@ export class CursorHarness implements Harness {
       supportsReadOnlyMode: false,
       supportsReadOnlyMcp: false,
       supportsScopedWriteMode: false,
+      activityFidelity: {
+        level: 'none',
+        protocol: 'raw-terminal',
+        unavailable: [...UNAVAILABLE_ACTIVITY_STATIONS],
+      },
     };
   }
 

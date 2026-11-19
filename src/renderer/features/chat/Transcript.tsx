@@ -693,6 +693,8 @@ function renderEvent(
       );
     case 'turn_end':
       return null; // represented by the TurnDivider
+    case 'session_activity':
+      return null; // private map protocol; never transcript/search/copy content
     default:
       return null;
   }
@@ -1117,7 +1119,11 @@ function isToolActivity(event: AgentEvent): boolean {
  * context snapshot or model identity between tool calls.
  */
 function isActivityMetadata(event: AgentEvent): boolean {
-  return event.kind === 'context_usage' || event.kind === 'model_info';
+  return (
+    event.kind === 'context_usage' ||
+    event.kind === 'model_info' ||
+    event.kind === 'session_activity'
+  );
 }
 
 /**

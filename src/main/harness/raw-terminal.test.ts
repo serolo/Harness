@@ -139,6 +139,9 @@ describe('RawTerminalTranscript', () => {
         { kind: 'text', delta: 'hello ' },
         { kind: 'text', delta: 'world' },
       ]);
+      expect(events.some((event) => event.kind === 'session_activity')).toBe(
+        false,
+      );
     } finally {
       vi.useRealTimers();
     }

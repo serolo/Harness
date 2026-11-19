@@ -713,6 +713,7 @@ async function createAppContext(): Promise<AppContext> {
   // The shared PTY service; also adapts to raw-terminal harness spawners.
   const pty = new PtyService(processRegistry);
   const rawPtySpawner: RawPtySpawner = {
+    bidirectional: true,
     spawn: (options) => pty.spawnRaw(options),
   };
 

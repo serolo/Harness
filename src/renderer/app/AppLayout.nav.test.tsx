@@ -318,7 +318,7 @@ describe('AppLayout terminal section', () => {
     );
   });
 
-  it('hosts terminal content in the first workspace-tools tab', async () => {
+  it('opens Live session from the header and keeps terminal content separately addressable', async () => {
     const { listeners } = installApi();
     render(
       <Providers>
@@ -330,12 +330,20 @@ describe('AppLayout terminal section', () => {
       listeners['nav:deepLink']?.forEach((cb) => cb({ workspaceId: 'ws-4' }));
     });
 
-    fireEvent.click(screen.getByTestId('right-tool-terminal'));
-    expect(screen.getByTestId('right-tool-terminal')).toHaveAttribute(
+    fireEvent.click(screen.getByTestId('right-tool-activity'));
+    expect(screen.getByTestId('right-tool-activity')).toHaveAttribute(
       'aria-pressed',
       'true',
     );
+    expect(screen.getByTestId('right-panel-header')).toHaveTextContent(
+      'Live session',
+    );
+    expect(screen.getByTestId('right-tasks-pane')).toContainElement(
+      screen.getByTestId('workspace-activity-content'),
+    );
+    expect(screen.queryByTestId('terminal-panel')).not.toBeInTheDocument();
 
+    fireEvent.click(screen.getByTestId('right-tool-terminal'));
     expect(await screen.findByTestId('terminal-panel')).toBeInTheDocument();
     expect(screen.getByTestId('right-tasks-pane')).toContainElement(
       screen.getByTestId('terminal-panel'),

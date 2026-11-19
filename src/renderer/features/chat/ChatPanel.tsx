@@ -538,6 +538,7 @@ export function ChatPanel({
   const [defaultModeRevision, setDefaultModeRevision] = useState(0);
   const [editingContextId, setEditingContextId] = useState<string | null>(null);
   const [contextNameDraft, setContextNameDraft] = useState('');
+  const setActivityContext = useChatStore((state) => state.setActivityContext);
   const streamingTurnIds = new Set(
     turns
       .filter((turn) => turn.status === 'streaming')
@@ -1058,6 +1059,36 @@ export function ChatPanel({
       : activeContext.id.startsWith('task:')
         ? turns.filter((turn) => activeTurnIds.has(turn.turnId))
         : turns.filter((turn) => turn.contextId === activeContext.id);
+  const taskActivityTurnIds = activeContext?.id.startsWith('task:')
+    ? activeContext.turnIds
+    : undefined;
+  const taskActivityTurnKey = taskActivityTurnIds?.join('\u0000');
+  useEffect(() => {
+    if (!workspaceId) return;
+    if (activeFile || !activeContext) {
+      setActivityContext(workspaceId, undefined);
+      return;
+    }
+    setActivityContext(workspaceId, {
+      contextId: activeContext.id,
+      label: activeContext.label,
+      ...(taskActivityTurnIds === undefined
+        ? {}
+        : { taskTurnIds: taskActivityTurnIds }),
+      ...(activeContext.initialHarness === null ||
+      activeContext.initialHarness === undefined
+        ? {}
+        : { initialHarness: activeContext.initialHarness }),
+    });
+  }, [
+    activeContext?.id,
+    activeContext?.initialHarness,
+    activeContext?.label,
+    activeFile,
+    setActivityContext,
+    taskActivityTurnKey,
+    workspaceId,
+  ]);
   // `initialSessionId` seeds a newly forked tab only. Once that tab has turns, the
   // latest turn is authoritative; falling back to the seed after a missing id would
   // resume stale provider state and skip the transcript-recovery path below.

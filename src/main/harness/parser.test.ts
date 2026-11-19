@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
 import type { AgentEvent } from '@shared/harness';
 import {
+  createClaudeStreamNormalizer,
   createJsonLineSplitter,
   extractSessionId,
   normalize,
@@ -37,6 +38,23 @@ function run(raw: string): { events: AgentEvent[]; sessionIds: string[] } {
   const splitter = createJsonLineSplitter();
   const objects = [...splitter.push(raw), ...splitter.flush()];
   return collect(objects);
+}
+
+function runCorrelated(raw: string): {
+  events: AgentEvent[];
+  sessionIds: string[];
+} {
+  const splitter = createJsonLineSplitter();
+  const normalizer = createClaudeStreamNormalizer();
+  const objects = [...splitter.push(raw), ...splitter.flush()];
+  const events: AgentEvent[] = [];
+  const sessionIds: string[] = [];
+  for (const object of objects) {
+    for (const result of normalizer.normalize(object)) {
+      applyResult(result, events, sessionIds);
+    }
+  }
+  return { events, sessionIds };
 }
 
 function collect(objects: unknown[]): {
@@ -66,6 +84,10 @@ function applyResult(
   } else {
     events.push(result.event);
   }
+}
+
+function withoutActivity(events: AgentEvent[]): AgentEvent[] {
+  return events.filter((event) => event.kind !== 'session_activity');
 }
 
 describe('createJsonLineSplitter', () => {
@@ -135,7 +157,7 @@ describe('normalize — normalization table', () => {
   it('captures the session id from the system/init event (text fixture)', () => {
     const { events, sessionIds } = run(readFixture('text.jsonl'));
     expect(sessionIds).toEqual(['sess-text-001']);
-    expect(events).toEqual([
+    expect(withoutActivity(events)).toEqual([
       { kind: 'model_info', model: 'claude-opus-4' },
       { kind: 'text', delta: 'Hello, ' },
       { kind: 'text', delta: 'world.' },
@@ -146,7 +168,7 @@ describe('normalize — normalization table', () => {
   it('maps a tool_use + tool_result + success result', () => {
     const { events, sessionIds } = run(readFixture('tool_use.jsonl'));
     expect(sessionIds).toEqual(['sess-tool-001']);
-    expect(events).toEqual([
+    expect(withoutActivity(events)).toEqual([
       { kind: 'model_info', model: 'claude-opus-4' },
       {
         kind: 'tool_use',
@@ -158,6 +180,33 @@ describe('normalize — normalization table', () => {
         output: 'total 0\ndrwxr-xr-x  2 user staff 64 file.txt',
       },
       { kind: 'turn_end', usage: { inputTokens: 200, outputTokens: 30 } },
+    ]);
+  });
+
+  it('retains the shell classification when a tool_result completes its tool_use', () => {
+    const { events } = runCorrelated(readFixture('tool_use.jsonl'));
+    expect(
+      events.filter(
+        (event) =>
+          event.kind === 'session_activity' && event.operationId === 'toolu_01',
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        kind: 'session_activity',
+        operationId: 'toolu_01',
+        station: 'shell',
+        status: 'running',
+        action: 'shell_command',
+        commandSummary: 'ls -la',
+      }),
+      expect.objectContaining({
+        kind: 'session_activity',
+        operationId: 'toolu_01',
+        station: 'shell',
+        status: 'completed',
+        action: 'shell_command',
+        commandSummary: 'ls -la',
+      }),
     ]);
   });
 
@@ -176,7 +225,7 @@ describe('normalize — normalization table', () => {
 
   it('maps Write→create and Edit→modify file_edit events (not raw tool_use)', () => {
     const { events } = run(readFixture('file_edit.jsonl'));
-    expect(events).toEqual([
+    expect(withoutActivity(events)).toEqual([
       { kind: 'model_info', model: 'claude-opus-4' },
       { kind: 'file_edit', path: '/repo/src/new.ts', op: 'create' },
       { kind: 'file_edit', path: '/repo/src/existing.ts', op: 'modify' },
@@ -186,7 +235,7 @@ describe('normalize — normalization table', () => {
 
   it('maps a result with is_error:true to an error event carrying only a message', () => {
     const { events } = run(readFixture('error.jsonl'));
-    expect(events).toEqual([
+    expect(withoutActivity(events)).toEqual([
       { kind: 'model_info', model: 'claude-opus-4' },
       { kind: 'error', message: 'The agent hit an unrecoverable error.' },
     ]);
@@ -195,7 +244,7 @@ describe('normalize — normalization table', () => {
   it('captures session on resume and maps TodoWrite to a todo_update', () => {
     const { events, sessionIds } = run(readFixture('resume.jsonl'));
     expect(sessionIds).toEqual(['sess-resume-abc']);
-    expect(events).toEqual([
+    expect(withoutActivity(events)).toEqual([
       { kind: 'model_info', model: 'claude-opus-4' },
       { kind: 'text', delta: 'Resuming where we left off.' },
       {
@@ -317,7 +366,10 @@ describe('normalize — normalization table', () => {
             output_tokens: 400,
           },
         },
-      }),
+      }).filter(
+        (result) =>
+          result?.type !== 'event' || result.event.kind !== 'session_activity',
+      ),
     ).toEqual([
       { type: 'event', event: { kind: 'text', delta: 'Done' } },
       {
@@ -356,7 +408,10 @@ describe('normalize — normalization table', () => {
             output_tokens: 8,
           },
         },
-      }),
+      }).filter(
+        (result) =>
+          result?.type !== 'event' || result.event.kind !== 'session_activity',
+      ),
     ).toEqual([
       {
         type: 'event',
@@ -465,7 +520,10 @@ describe('normalize — normalization table', () => {
             },
           ],
         },
-      }),
+      }).filter(
+        (result) =>
+          result?.type !== 'event' || result.event.kind !== 'session_activity',
+      ),
     ).toEqual([
       {
         type: 'event',

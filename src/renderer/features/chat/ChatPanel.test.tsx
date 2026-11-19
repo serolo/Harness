@@ -6282,3 +6282,82 @@ describe('ChatPanel streaming', () => {
     );
   });
 });
+
+describe('ChatPanel session activity map', () => {
+  it('publishes selected-context activity without retaining the old toolbar dialog', async () => {
+    installApi({
+      history: {
+        turns: [
+          {
+            id: 'turn-activity-1',
+            workspaceId: 'ws1',
+            idx: 0,
+            status: 'completed',
+            sessionId: 'session-activity-1',
+            mode: 'default',
+            startedAt: 1,
+            endedAt: 2,
+            inputTokens: null,
+            outputTokens: null,
+            cachedInputTokens: null,
+            harness: 'claude_code',
+            model: null,
+            costMicros: null,
+            contextId: 'ctx-ws1-1',
+            pricingKey: null,
+            events: [
+              {
+                id: 'activity-1',
+                turnId: 'turn-activity-1',
+                kind: 'session_activity',
+                ts: 2,
+                event: {
+                  kind: 'session_activity',
+                  operationId: 'shell-1',
+                  station: 'shell',
+                  status: 'running',
+                  at: Date.now(),
+                  label: 'Shell operation',
+                  source: 'harness',
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    render(<ChatPanel workspaceId="ws1" />);
+
+    const tabs = await screen.findByTestId('center-tabs');
+    expect(
+      within(tabs).getByRole('button', { name: 'New chat' }),
+    ).toBeVisible();
+    expect(
+      within(tabs).getByRole('button', { name: 'Chat history' }),
+    ).toBeVisible();
+    expect(
+      within(tabs).queryByRole('button', { name: 'Session activity map' }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText('Shell operation')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('dialog', { name: /Session activity/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('does not reintroduce the activity dialog while a file tab is selected', async () => {
+    installApi({ files: { 'src/app.ts': 'export {};' } });
+    render(
+      <ChatPanel
+        workspaceId="ws1"
+        inspectFileRequest={{ id: 900, workspaceId: 'ws1', path: 'src/app.ts' }}
+      />,
+    );
+    await screen.findByTestId('chat-file-viewer');
+    expect(
+      screen.queryByRole('button', { name: 'Session activity map' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('dialog', { name: /Session activity/ }),
+    ).not.toBeInTheDocument();
+  });
+});

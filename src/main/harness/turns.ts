@@ -148,7 +148,13 @@ export class TurnRecorder {
 
     // Non-text: flush any buffered text FIRST so ordering is preserved, then write.
     await this.flushText(turnId, st);
-    await this.events.append({ turnId, event });
+    await this.events.append({
+      turnId,
+      event,
+      // Activity history uses its structured observer clock. Keeping the row envelope aligned
+      // also preserves stable ordering for consumers which still inspect TurnEventRecord.ts.
+      ...(event.kind === 'session_activity' ? { ts: event.at } : {}),
+    });
   }
 
   /**

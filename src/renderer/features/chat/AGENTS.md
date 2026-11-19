@@ -58,3 +58,19 @@
   the composer with the source provider/model and lock model selection. The first send carries the
   one-shot fork marker and immediately consumes the renderer's local seed mirror, even if provider
   startup fails. Subsequent sends may resume only a newly captured child session, never the source.
+- The session activity map consumes only `session_activity` events from the selected context's
+  `contextTurns`; task tabs own turns by scheduled turn id and manual tabs by `contextId`. ChatPanel
+  mirrors only that selection into the renderer store for the embedded Workspace Tools Activity tab;
+  file tabs clear it. Never read workspace-wide activity into the map. Map events stay hidden from
+  transcript grouping, search, copy, and cards. Keep all route retention, clocks, concurrency, faults,
+  pulses, context thresholds, and feed bounds in the pure reducer; the SVG is only a deterministic
+  projection. Provider fidelity banners must expose degraded/unavailable tracing. Feed detail may
+  use only closed classifications, sanitized metadata, and the bounded main-sanitized command
+  summary — never raw tool or user content. Agent tabs are derived only from sanitized ownership;
+  Main remains the default and an agent tab must filter by exact agent id. Project the feed once per
+  operation, calculate live duration from its first observation, and freeze duration at its terminal
+  observation. Per-row dollars are the owning turn's API estimate and must say “Turn est.” because
+  providers do not report trustworthy tool-level cost. Hover/focus detail remains sanitized.
+- Keep the radial topology entirely on semantic color tokens (`surface-*`, `fg-*`, `border-*`,
+  accent, and status colors). Do not hard-code the dark reference palette: the same routes, rings,
+  icons, labels, and core must retain contrast under both root dark tokens and `data-theme=light`.

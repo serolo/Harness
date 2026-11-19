@@ -84,6 +84,8 @@ describe('WorkerService', () => {
         workspaceDir,
         privateDir,
         signal: new AbortController().signal,
+        invocationId: 'broker-invocation-1',
+        startedAt: 1_700_000_000_000,
       },
     );
 
@@ -97,12 +99,14 @@ describe('WorkerService', () => {
       answer: 'The module exports numbered constants [src/large.ts].',
       fileCount: 1,
       evidence: {
+        invocationId: 'broker-invocation-1',
         operation: 'bulk_read',
         provider: 'kimi',
         model: 'kimi-k2.5',
         status: 'completed',
         paths: ['src/large.ts'],
         usage: { inputTokens: 600, outputTokens: 20 },
+        createdAt: 1_700_000_000_000,
       },
     });
     expect(JSON.stringify(result)).not.toContain('export const v50');

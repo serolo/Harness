@@ -120,6 +120,22 @@ describe('CursorHarness — capabilities & identity', () => {
       supportsReadOnlyMode: false,
       supportsReadOnlyMcp: false,
       supportsScopedWriteMode: false,
+      activityFidelity: {
+        level: 'none',
+        protocol: 'raw-terminal',
+        unavailable: [
+          'you',
+          'model',
+          'memory',
+          'files',
+          'shell',
+          'network',
+          'browser',
+          'agents',
+          'skills',
+          'hooks',
+        ],
+      },
     });
   });
 

@@ -26,3 +26,7 @@
   socket callback. Only the content-free evidence fields and normalized fallback category may reach
   the span; worker input/output, paths, source, generated code, stderr, and free-form fallback text
   remain excluded. Span failures must never change invocation or fallback behavior.
+- Worker activity uses the broker-owned invocation id from acceptance through completed, failed, or
+  cancelled evidence. Emit only the fixed Agents lifecycle label plus provider/model identity;
+  prompts, source, generated output, paths, targets, stderr, and fallback detail remain excluded.
+  Activity delivery is best-effort and may never change worker execution or fallback behavior.

@@ -1042,7 +1042,10 @@ describe('HarnessSupervisor turn lifecycle', () => {
       kind: 'user_message',
       text: 'hello',
     });
-    expect(turns[0].events[1]?.event).toEqual({
+    expect(
+      turns[0].events.find(({ event }) => event.kind === 'knowledge_context')
+        ?.event,
+    ).toEqual({
       kind: 'knowledge_context',
       sources: [{ path: 'index.md', title: 'Project knowledge' }],
       retrieval: {

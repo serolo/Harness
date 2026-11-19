@@ -44,6 +44,7 @@ import {
   revokeWorkerDelegationTrace,
 } from '../delegation/broker';
 import type { TurnInstrumentation } from '../observability/turnInstrumentation';
+import { SessionActivityTracker } from './sessionActivity';
 
 function resolveKnowledgeStatus(
   seed: KnowledgeTurnStatusEvent | undefined,
@@ -129,6 +130,8 @@ interface LiveTurn {
   workerDelegationTrace?: StartTurnOpts['workerDelegationTrace'];
   /** Fork branch point; never persist this id as the child turn's resumable session. */
   forkSourceSessionId?: string;
+  /** Main-owned, fail-open normalization state for this turn's activity evidence. */
+  activity: SessionActivityTracker;
 }
 
 export interface TurnWatchdogTimeouts {
@@ -388,6 +391,10 @@ export class HarnessSupervisor {
       workerDelegationTrace: opts.workerDelegationTrace,
       forkSourceSessionId:
         opts.forkSession === true ? opts.sessionId : undefined,
+      activity: new SessionActivityTracker({
+        diagnostic: (message) =>
+          logger.warn(`[harness] ${message} for turn ${turnId}`),
+      }),
     };
     live.handleReady = new Promise<void>((resolve) => {
       live.resolveHandleReady = resolve;
@@ -436,6 +443,18 @@ export class HarnessSupervisor {
         : [...retrievalEvents, status];
     };
 
+    const publishActivity = (event: AgentEvent): void => {
+      if (event.kind !== 'session_activity') return;
+      try {
+        sink.push(event);
+      } catch {
+        this.logActivityError(turnId);
+      }
+      live.writeChain = live.writeChain
+        .then(() => this.deps.recorder.record(turnId, event))
+        .catch((err) => this.logRecordError(turnId, err));
+    };
+
     // The sink the adapter pushes into: forward to the renderer, then enqueue the
     // persistence/finalize step on the per-turn write chain (order-preserving).
     const wrapped: StreamSink<AgentEvent> = {
@@ -450,17 +469,43 @@ export class HarnessSupervisor {
           for (const traceEvent of closeKnowledge()) {
             wrapped.push(traceEvent);
           }
+          if (effectiveEvent.kind === 'turn_end' && !live.interrupted) {
+            for (const activity of live.activity.observe({
+              operationId: `answer:${turnId}`,
+              station: 'model',
+              status: 'completed',
+              label: 'Answer ready',
+              source: 'supervisor',
+              agentType: 'coordinator',
+              mark: 'answer_ready',
+              action: 'answer_ready',
+            })) {
+              publishActivity(activity);
+            }
+          }
+          const orphanStatus =
+            effectiveEvent.kind === 'error' && !live.interrupted
+              ? 'failed'
+              : 'cancelled';
+          for (const activity of live.activity.closeOpen(orphanStatus)) {
+            publishActivity(activity);
+          }
         } else {
           this.resetIdleWatchdog(live);
         }
 
-        const safeEvent: AgentEvent =
+        let safeEvent: AgentEvent =
           effectiveEvent.kind === 'error'
             ? {
                 ...effectiveEvent,
                 message: sanitizeErrorMessage(effectiveEvent.message),
               }
             : effectiveEvent;
+        if (safeEvent.kind === 'session_activity') {
+          const [normalized] = live.activity.observe(safeEvent);
+          if (normalized === undefined) return;
+          safeEvent = normalized;
+        }
         this.deps.instrumentation?.observe(turnId, safeEvent);
         if (safeEvent.kind === 'turn_end' || safeEvent.kind === 'error') {
           live.terminalSeen = true;
@@ -469,7 +514,15 @@ export class HarnessSupervisor {
         }
         // Provider metadata belongs in persistence, not in the visible transcript.
         if (safeEvent.kind !== 'model_info') {
-          sink.push(safeEvent);
+          if (safeEvent.kind === 'session_activity') {
+            try {
+              sink.push(safeEvent);
+            } catch {
+              this.logActivityError(turnId);
+            }
+          } else {
+            sink.push(safeEvent);
+          }
         }
         const current = this.registry.get(registryKey);
         if (!current || current !== live) return; // already finalized
@@ -506,6 +559,9 @@ export class HarnessSupervisor {
         const safeMessage = sanitizeErrorMessage(e);
         for (const traceEvent of closeKnowledge()) {
           wrapped.push(traceEvent);
+        }
+        for (const activity of live.activity.closeOpen('failed')) {
+          publishActivity(activity);
         }
         live.terminalSeen = true;
         this.clearWatchdogs(live);
@@ -574,6 +630,17 @@ export class HarnessSupervisor {
             : { retrieval: opts.knowledgeRetrieval }),
         });
       }
+      wrapped.push({
+        kind: 'session_activity',
+        operationId: `user:${turnId}`,
+        station: 'you',
+        status: 'completed',
+        at: Date.now(),
+        label: 'User input',
+        source: 'supervisor',
+        agentType: 'coordinator',
+        action: 'user_input',
+      });
       this.armWatchdogs(live, opts.mode, harnessId);
       handle = await adapter.startTurn({ ...opts, workspaceId }, wrapped);
     } catch (err) {
@@ -584,6 +651,9 @@ export class HarnessSupervisor {
         live.writeChain = live.writeChain.then(() =>
           this.deps.recorder.record(turnId, traceEvent),
         );
+      }
+      for (const activity of live.activity.closeOpen('failed')) {
+        publishActivity(activity);
       }
       await live.writeChain;
       // Spawn/start failure before any event: finalize as an error and clear.
@@ -971,6 +1041,12 @@ export class HarnessSupervisor {
       `[harness] failed to record event for turn ${turnId}: ${
         err instanceof Error ? err.message : String(err)
       }`,
+    );
+  }
+
+  private logActivityError(turnId: string): void {
+    logger.warn(
+      `[harness] failed to publish session activity for turn ${turnId}`,
     );
   }
 

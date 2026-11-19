@@ -31,6 +31,10 @@ export default defineConfig({
           'progress-mcp': resolve(__dirname, 'src/main/progress-mcp.ts'),
           'delegation-mcp': resolve(__dirname, 'src/main/delegation-mcp.ts'),
           'delegation-hook': resolve(__dirname, 'src/main/delegation/hook.ts'),
+          'claude-activity-hook': resolve(
+            __dirname,
+            'src/main/harness/claude-activity-hook.ts',
+          ),
           'mcp-launcher': resolve(__dirname, 'src/main/mcp-launcher.ts'),
           'pty-command-launcher': resolve(
             __dirname,

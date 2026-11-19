@@ -4,7 +4,7 @@
 // (foreign_keys is ON) reusing the existing repos as fixture builders — mirrors
 // src/main/db/repos/turns.test.ts.
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -248,6 +248,88 @@ describe('TurnRecorder coalescing + round-trip', () => {
     expect(history.map((t) => t.idx)).toEqual([0, 1]);
     expect(transcriptText(history[0].events)).toBe('first turn');
     expect(transcriptText(history[1].events)).toBe('second turn');
+  });
+
+  it('round-trips activity through opaque history with its authoritative timestamp', async () => {
+    db = openDb(dbFile);
+    const wsId = await seedWorkspace(db);
+    const recorder = makeRecorder(db);
+    const turnId = await recorder.beginTurn(wsId);
+    const at = 1_700_000_000_123;
+    const activity: AgentEvent = {
+      kind: 'session_activity',
+      operationId: 'shell-1',
+      station: 'shell',
+      status: 'running',
+      at,
+      label: 'Shell operation',
+      source: 'claude',
+    };
+
+    await recorder.record(turnId, activity);
+    await recorder.endTurn(turnId, 'completed');
+
+    const [turn] = await recorder.history(wsId);
+    expect(turn.events).toEqual([
+      expect.objectContaining({
+        turnId,
+        kind: 'session_activity',
+        event: activity,
+        ts: at,
+      }),
+    ]);
+  });
+
+  it('keeps same-millisecond order and skips one corrupt opaque event row', async () => {
+    db = openDb(dbFile);
+    const wsId = await seedWorkspace(db);
+    const recorder = makeRecorder(db);
+    const turnId = await recorder.beginTurn(wsId);
+    const ts = 1_700_000_000_500;
+    await db
+      .insertInto('events')
+      .values([
+        {
+          id: 'event-a',
+          turn_id: turnId,
+          kind: 'text',
+          payload_json: JSON.stringify({ kind: 'text', delta: 'first' }),
+          ts,
+        },
+        {
+          id: 'event-b',
+          turn_id: turnId,
+          kind: 'session_activity',
+          payload_json: JSON.stringify({
+            kind: 'session_activity',
+            operationId: 'file-1',
+            station: 'files',
+            status: 'completed',
+            at: ts,
+            label: 'File operation',
+            source: 'harness',
+          }),
+          ts,
+        },
+        {
+          id: 'event-c',
+          turn_id: turnId,
+          kind: 'future_event',
+          payload_json: '{broken-json',
+          ts,
+        },
+      ])
+      .execute();
+    await recorder.endTurn(turnId, 'completed');
+    const warning = vi
+      .spyOn(console, 'warn')
+      .mockImplementation(() => undefined);
+
+    const [turn] = await recorder.history(wsId);
+
+    expect(turn.events.map((row) => row.id)).toEqual(['event-a', 'event-b']);
+    expect(warning).toHaveBeenCalledOnce();
+    warning.mockRestore();
   });
 });
 

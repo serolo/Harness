@@ -977,7 +977,7 @@ describe('ChatPanel reconstruction', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('rebuilds a transcript from chat:history (text, tool card, todo, divider)', async () => {
+  it('rebuilds a completed transcript without retaining its transient task checklist', async () => {
     const history: ChatHistory = {
       turns: [
         {
@@ -1045,7 +1045,7 @@ describe('ChatPanel reconstruction', () => {
       '[overflow-wrap:anywhere]',
     );
     expect(screen.getByTestId('tool-card')).toBeInTheDocument();
-    expect(screen.getByTestId('todo-list')).toBeInTheDocument();
+    expect(screen.queryByTestId('todo-list')).not.toBeInTheDocument();
     const divider = screen.getByTestId('turn-divider');
     expect(divider).toHaveAttribute('data-status', 'completed');
 
@@ -1085,14 +1085,14 @@ describe('ChatPanel reconstruction', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('keeps only the latest todo snapshot visible outside collapsed activity', async () => {
+  it('pins only the latest task snapshot immediately before the active turn timer', async () => {
     const history: ChatHistory = {
       turns: [
         {
           id: 't-todos',
           workspaceId: 'ws1',
           idx: 0,
-          status: 'completed',
+          status: 'streaming',
           sessionId: 'sess-todos',
           mode: 'default',
           startedAt: 1,
@@ -1172,6 +1172,62 @@ describe('ChatPanel reconstruction', () => {
     expect(screen.getByTestId('todo-list')).toHaveTextContent(
       '1 of 2 complete',
     );
+    const todoList = screen.getByTestId('todo-list');
+    const elapsed = screen.getByTestId('turn-elapsed');
+    expect(
+      todoList.compareDocumentPosition(elapsed) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(todoList.nextElementSibling).toBe(elapsed);
+  });
+
+  it('removes the task checklist when the turn completes', async () => {
+    const history: ChatHistory = {
+      turns: [
+        {
+          id: 't-completed-todos',
+          workspaceId: 'ws1',
+          idx: 0,
+          status: 'completed',
+          sessionId: 'sess-completed-todos',
+          mode: 'default',
+          startedAt: 1,
+          endedAt: 2,
+          inputTokens: 0,
+          outputTokens: 0,
+          contextId: 'ctx-ws1-1',
+          events: [
+            {
+              id: 'e-completed-todos',
+              turnId: 't-completed-todos',
+              kind: 'todo_update',
+              ts: 1,
+              event: {
+                kind: 'todo_update',
+                todos: [
+                  {
+                    id: 'done',
+                    body: 'Finish the work',
+                    done: true,
+                    source: 'agent',
+                    status: 'completed',
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    installApi({ history });
+
+    render(<ChatPanel workspaceId="ws1" />);
+
+    expect(await screen.findByTestId('turn-divider')).toHaveAttribute(
+      'data-status',
+      'completed',
+    );
+    expect(screen.queryByTestId('todo-list')).not.toBeInTheDocument();
   });
 
   it('renders a persisted user image attachment when history is rebuilt', async () => {

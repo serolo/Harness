@@ -81,6 +81,18 @@ function contextUsage(events: AgentEvent[]): Usage | undefined {
   return undefined;
 }
 
+function latestTodoSnapshot(events: AgentEvent[]):
+  | (AgentEvent & {
+      kind: 'todo_update';
+    })
+  | null {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index];
+    if (event?.kind === 'todo_update') return event;
+  }
+  return null;
+}
+
 function fileName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
 }
@@ -1189,12 +1201,8 @@ function renderEvents(
   );
   let segmentStart = 0;
   let finalTextIndex = -1;
-  let latestTodoIndex = -1;
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index];
-    if (latestTodoIndex === -1 && event?.kind === 'todo_update') {
-      latestTodoIndex = index;
-    }
     if (
       finalTextIndex === -1 &&
       event?.kind === 'text' &&
@@ -1202,7 +1210,7 @@ function renderEvents(
     ) {
       finalTextIndex = index;
     }
-    if (latestTodoIndex !== -1 && finalTextIndex !== -1) break;
+    if (finalTextIndex !== -1) break;
   }
 
   function renderActivitySegment(start: number, end: number): void {
@@ -1305,7 +1313,7 @@ function renderEvents(
   events.forEach((event, index) => {
     if (isActivityEvent(event) || isActivityMetadata(event)) return;
     renderActivitySegment(segmentStart, index);
-    if (event.kind === 'todo_update' && index !== latestTodoIndex) {
+    if (event.kind === 'todo_update') {
       segmentStart = index + 1;
       return;
     }
@@ -1469,6 +1477,10 @@ export function Transcript({
             Boolean(turn.sessionId) &&
             (turn.harness === 'claude_code' || turn.harness === 'codex') &&
             onForkTurn !== undefined;
+          const activeTodos =
+            turn.status === 'streaming'
+              ? latestTodoSnapshot(turn.events)
+              : null;
           return (
             <div
               key={turn.turnId}
@@ -1545,6 +1557,7 @@ export function Transcript({
                   }}
                 />
               ) : null}
+              {activeTodos ? <TodoList todos={activeTodos.todos} /> : null}
               {turn.status === 'streaming' ? (
                 <StreamingElapsed startedAt={turn.startedAt} />
               ) : (

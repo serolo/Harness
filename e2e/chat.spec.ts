@@ -188,8 +188,8 @@ test('send a prompt → tokens stream → turn ends → history reconstructs', a
     )
     .toContain('todo_update');
 
-  // Renderer proof: reload from persistence, select the workspace, and verify that
-  // the provider's latest todo snapshot is a visible live-state checklist.
+  // Completed turns retain the persisted provider events for reconstruction,
+  // but their transient live-state checklist disappears from the transcript.
   await page.reload();
   await page.waitForLoadState('domcontentloaded');
   const workspace = page.locator(
@@ -197,18 +197,11 @@ test('send a prompt → tokens stream → turn ends → history reconstructs', a
   );
   await expect(workspace).toBeVisible();
   await workspace.click();
-  const todoList = page.getByTestId('todo-list');
-  await expect(todoList).toBeVisible();
-  await expect(todoList).toContainText('1 of 2 complete');
-  await expect(todoList.locator('[data-status="completed"]')).toContainText(
-    'Understand the request',
+  await expect(page.getByTestId('turn-divider')).toHaveAttribute(
+    'data-status',
+    'completed',
   );
-  await expect(todoList.locator('[data-status="in_progress"]')).toContainText(
-    'Apply the change',
-  );
-  await todoList.screenshot({
-    path: join(tmpdir(), 'harness-todo-list-proof.png'),
-  });
+  await expect(page.getByTestId('todo-list')).toHaveCount(0);
 });
 
 test('inserts a nested workspace file from the @ mention browser', async () => {

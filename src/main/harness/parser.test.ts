@@ -201,16 +201,80 @@ describe('normalize — normalization table', () => {
       {
         kind: 'todo_update',
         todos: [
-          { id: '0', body: 'Read the spec', done: true, source: 'agent' },
+          {
+            id: '0',
+            body: 'Read the spec',
+            done: true,
+            source: 'agent',
+            status: 'completed',
+            activeForm: 'Reading the spec',
+          },
           {
             id: '1',
             body: 'Implement the parser',
             done: false,
             source: 'agent',
+            status: 'in_progress',
+            activeForm: 'Implementing the parser',
           },
         ],
       },
       { kind: 'turn_end', usage: { inputTokens: 500, outputTokens: 60 } },
+    ]);
+  });
+
+  it('maps the Harness progress tool to the same todo_update event', () => {
+    expect(
+      normalize({
+        type: 'assistant',
+        message: {
+          content: [
+            {
+              type: 'tool_use',
+              name: 'mcp__harness-progress__update_tasks',
+              input: {
+                todos: [
+                  {
+                    id: 'inspect',
+                    body: 'Inspect the current behavior',
+                    status: 'completed',
+                  },
+                  {
+                    id: 'fix',
+                    body: 'Implement the fix',
+                    status: 'in_progress',
+                    activeForm: 'Implementing the fix',
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      }),
+    ).toEqual([
+      {
+        type: 'event',
+        event: {
+          kind: 'todo_update',
+          todos: [
+            {
+              id: 'inspect',
+              body: 'Inspect the current behavior',
+              done: true,
+              source: 'agent',
+              status: 'completed',
+            },
+            {
+              id: 'fix',
+              body: 'Implement the fix',
+              done: false,
+              source: 'agent',
+              status: 'in_progress',
+              activeForm: 'Implementing the fix',
+            },
+          ],
+        },
+      },
     ]);
   });
 

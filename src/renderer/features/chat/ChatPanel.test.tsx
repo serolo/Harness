@@ -1085,6 +1085,95 @@ describe('ChatPanel reconstruction', () => {
     ).not.toBeInTheDocument();
   });
 
+  it('keeps only the latest todo snapshot visible outside collapsed activity', async () => {
+    const history: ChatHistory = {
+      turns: [
+        {
+          id: 't-todos',
+          workspaceId: 'ws1',
+          idx: 0,
+          status: 'completed',
+          sessionId: 'sess-todos',
+          mode: 'default',
+          startedAt: 1,
+          endedAt: 2,
+          inputTokens: 0,
+          outputTokens: 0,
+          contextId: 'ctx-ws1-1',
+          events: [
+            {
+              id: 'e-todos-text-1',
+              turnId: 't-todos',
+              kind: 'text',
+              ts: 1,
+              event: { kind: 'text', delta: 'I will work through this.' },
+            },
+            {
+              id: 'e-todos-1',
+              turnId: 't-todos',
+              kind: 'todo_update',
+              ts: 2,
+              event: {
+                kind: 'todo_update',
+                todos: [
+                  {
+                    id: 'old',
+                    body: 'Old task snapshot',
+                    done: false,
+                    source: 'agent',
+                    status: 'in_progress',
+                  },
+                ],
+              },
+            },
+            {
+              id: 'e-todos-text-2',
+              turnId: 't-todos',
+              kind: 'text',
+              ts: 3,
+              event: { kind: 'text', delta: 'The first step is complete.' },
+            },
+            {
+              id: 'e-todos-2',
+              turnId: 't-todos',
+              kind: 'todo_update',
+              ts: 4,
+              event: {
+                kind: 'todo_update',
+                todos: [
+                  {
+                    id: 'read',
+                    body: 'Read the ticket',
+                    done: true,
+                    source: 'agent',
+                    status: 'completed',
+                  },
+                  {
+                    id: 'run',
+                    body: 'Run the checklist',
+                    done: false,
+                    source: 'agent',
+                    status: 'in_progress',
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    installApi({ history });
+
+    render(<ChatPanel workspaceId="ws1" />);
+
+    expect(await screen.findByText('Run the checklist')).toBeInTheDocument();
+    expect(screen.getAllByTestId('todo-list')).toHaveLength(1);
+    expect(screen.queryByText('Old task snapshot')).not.toBeInTheDocument();
+    expect(screen.getByTestId('todo-list')).toHaveTextContent(
+      '1 of 2 complete',
+    );
+  });
+
   it('renders a persisted user image attachment when history is rebuilt', async () => {
     const dataUrl = 'data:image/png;base64,cHJldmlldw==';
     const history: ChatHistory = {

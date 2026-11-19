@@ -23,6 +23,10 @@ import {
   STRUCTURED_QUESTION_INSTRUCTION,
   structuredQuestionMcp,
 } from './questions';
+import {
+  PROGRESS_CHECKLIST_INSTRUCTION,
+  progressChecklistMcp,
+} from './progress';
 import type { WorkerDelegationBroker } from '../delegation/broker';
 import { revokeWorkerDelegationTrace } from '../delegation/broker';
 
@@ -137,6 +141,10 @@ export class TurnPreparationService {
       origin === 'manual' && harness === 'codex'
         ? structuredQuestionMcp()
         : undefined;
+    const progressServer =
+      origin === 'manual' && harness === 'claude_code'
+        ? progressChecklistMcp()
+        : undefined;
     const workerEligible =
       origin === 'manual' && (harness === 'claude_code' || harness === 'codex');
     let worker:
@@ -203,6 +211,7 @@ export class TurnPreparationService {
           ...baseMcp,
           ...(mcpKnowledge === undefined ? [] : [mcpKnowledge.server]),
           ...(questionServer === undefined ? [] : [questionServer]),
+          ...(progressServer === undefined ? [] : [progressServer]),
           ...(worker === undefined ? [] : [worker.server]),
         ],
         knowledgeSources: selection.sources,
@@ -221,6 +230,7 @@ export class TurnPreparationService {
         knowledgeStatus,
         prompt: [
           rawOpts.prompt,
+          progressServer === undefined ? '' : PROGRESS_CHECKLIST_INSTRUCTION,
           questionServer === undefined ? '' : STRUCTURED_QUESTION_INSTRUCTION,
           worker === undefined
             ? ''

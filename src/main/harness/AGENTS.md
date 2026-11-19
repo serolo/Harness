@@ -66,3 +66,7 @@
 - Claude-in-Chrome is user-owned browser authority: default it off, read the opt-in only from the
   global user settings snapshot, and pass `--chrome` only to manual Claude Code turns. Project layers,
   scheduled tasks, meta agents, Codex, and Cursor must never activate it.
+- Manual Claude turns receive the Harness-owned `harness-progress` MCP server and checklist guidance
+  for multi-step work. Normalize its `update_tasks` calls into `todo_update` events that drive the
+  inline Tasks card. Keep simple one-step answers checklist-free, and do not inject the server into
+  scheduled, meta-agent, Codex, or Cursor turns.

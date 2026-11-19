@@ -373,7 +373,12 @@ function transcriptScrollKey(turns: RenderedTurn[]): string {
             case 'file_edit':
               return `edit:${event.path}:${event.op}`;
             case 'todo_update':
-              return `todo:${event.todos.length}`;
+              return `todo:${event.todos
+                .map(
+                  (todo) =>
+                    `${todo.id}:${todo.status ?? (todo.done ? 'completed' : 'pending')}:${todo.body.length}`,
+                )
+                .join(';')}`;
             case 'error':
               return `error:${event.message.length}`;
             default:
@@ -1086,17 +1091,12 @@ function isActivityEvent(event: AgentEvent): boolean {
     event.kind === 'text' ||
     event.kind === 'activity' ||
     event.kind === 'tool_use' ||
-    event.kind === 'file_edit' ||
-    event.kind === 'todo_update'
+    event.kind === 'file_edit'
   );
 }
 
 function isToolActivity(event: AgentEvent): boolean {
-  return (
-    event.kind === 'tool_use' ||
-    event.kind === 'file_edit' ||
-    event.kind === 'todo_update'
-  );
+  return event.kind === 'tool_use' || event.kind === 'file_edit';
 }
 
 /**
@@ -1189,12 +1189,20 @@ function renderEvents(
   );
   let segmentStart = 0;
   let finalTextIndex = -1;
+  let latestTodoIndex = -1;
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index];
-    if (event?.kind === 'text' && visibleModelText(event.delta).trim() !== '') {
-      finalTextIndex = index;
-      break;
+    if (latestTodoIndex === -1 && event?.kind === 'todo_update') {
+      latestTodoIndex = index;
     }
+    if (
+      finalTextIndex === -1 &&
+      event?.kind === 'text' &&
+      visibleModelText(event.delta).trim() !== ''
+    ) {
+      finalTextIndex = index;
+    }
+    if (latestTodoIndex !== -1 && finalTextIndex !== -1) break;
   }
 
   function renderActivitySegment(start: number, end: number): void {
@@ -1297,6 +1305,10 @@ function renderEvents(
   events.forEach((event, index) => {
     if (isActivityEvent(event) || isActivityMetadata(event)) return;
     renderActivitySegment(segmentStart, index);
+    if (event.kind === 'todo_update' && index !== latestTodoIndex) {
+      segmentStart = index + 1;
+      return;
+    }
     const item = renderEvent(
       event,
       `${keyPrefix}-${index}`,

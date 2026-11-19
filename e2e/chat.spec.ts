@@ -83,9 +83,16 @@ test('send a prompt → tokens stream → turn ends → history reconstructs', a
     const api = (window as unknown as { api: Api }).api;
 
     // 1. Register the project + create a workspace (Phase 1 flows).
-    const project = (await api.invoke('project:add', { localPath })) as {
+    const projects = (await api.invoke('project:list')) as {
       id: string;
-    };
+      repoPath: string;
+    }[];
+    const project =
+      projects.find((candidate) => candidate.repoPath === localPath) ??
+      ((await api.invoke('project:add', { localPath })) as {
+        id: string;
+        repoPath: string;
+      });
     let workspaceId = '';
     await api.stream(
       'workspace:create',
@@ -98,14 +105,20 @@ test('send a prompt → tokens stream → turn ends → history reconstructs', a
       },
       { id: crypto.randomUUID() },
     );
+    const contexts = (await api.invoke('chat:contexts:list', {
+      workspaceId,
+    })) as { id: string }[];
+    const contextId = contexts[0]?.id;
+    if (!contextId) throw new Error('default chat context was not created');
 
     // 2. Stream a turn.
     const streamed: string[] = [];
     let started = false;
     let sawTurnEnd = false;
+    let sawTodoUpdate = false;
     await api.stream(
       'turn:start',
-      { workspaceId, prompt: 'hello agent', attachments: [] },
+      { workspaceId, contextId, prompt: 'hello agent', attachments: [] },
       (c) => {
         const frame = c as {
           kind: string;
@@ -117,6 +130,7 @@ test('send a prompt → tokens stream → turn ends → history reconstructs', a
             streamed.push(frame.event.delta);
           }
           if (frame.event.kind === 'turn_end') sawTurnEnd = true;
+          if (frame.event.kind === 'todo_update') sawTodoUpdate = true;
         }
       },
       { id: crypto.randomUUID() },
@@ -132,6 +146,7 @@ test('send a prompt → tokens stream → turn ends → history reconstructs', a
       started,
       streamedText: streamed.join(''),
       sawTurnEnd,
+      sawTodoUpdate,
       turnCount: history.turns.length,
       lastStatus: history.turns[history.turns.length - 1]?.status,
       historyHasText: history.turns.some((t) =>
@@ -144,10 +159,56 @@ test('send a prompt → tokens stream → turn ends → history reconstructs', a
   expect(result.started).toBe(true);
   expect(result.streamedText.length).toBeGreaterThan(0);
   expect(result.sawTurnEnd).toBe(true);
+  expect(result.sawTodoUpdate).toBe(true);
   // Persistence round-trip: exactly one turn, completed, with text reconstructed.
   expect(result.turnCount).toBe(1);
   expect(result.lastStatus).toBe('completed');
   expect(result.historyHasText).toBe(true);
+
+  await expect
+    .poll(() =>
+      page.evaluate(async (workspaceId: string) => {
+        const api = (
+          window as unknown as {
+            api: {
+              invoke(
+                ch: string,
+                req?: unknown,
+              ): Promise<{
+                turns: { events: { event: { kind: string } }[] }[];
+              }>;
+            };
+          }
+        ).api;
+        const history = await api.invoke('chat:history', { workspaceId });
+        return history.turns.flatMap((turn) =>
+          turn.events.map((event) => event.event.kind),
+        );
+      }, result.workspaceId),
+    )
+    .toContain('todo_update');
+
+  // Renderer proof: reload from persistence, select the workspace, and verify that
+  // the provider's latest todo snapshot is a visible live-state checklist.
+  await page.reload();
+  await page.waitForLoadState('domcontentloaded');
+  const workspace = page.locator(
+    `[data-testid="workspace-item"][data-workspace-id="${result.workspaceId}"]`,
+  );
+  await expect(workspace).toBeVisible();
+  await workspace.click();
+  const todoList = page.getByTestId('todo-list');
+  await expect(todoList).toBeVisible();
+  await expect(todoList).toContainText('1 of 2 complete');
+  await expect(todoList.locator('[data-status="completed"]')).toContainText(
+    'Understand the request',
+  );
+  await expect(todoList.locator('[data-status="in_progress"]')).toContainText(
+    'Apply the change',
+  );
+  await todoList.screenshot({
+    path: join(tmpdir(), 'harness-todo-list-proof.png'),
+  });
 });
 
 test('inserts a nested workspace file from the @ mention browser', async () => {
@@ -162,9 +223,16 @@ test('inserts a nested workspace file from the @ mention browser', async () => {
       ): Promise<void>;
     }
     const api = (window as unknown as { api: Api }).api;
-    const project = (await api.invoke('project:add', { localPath })) as {
+    const projects = (await api.invoke('project:list')) as {
       id: string;
-    };
+      repoPath: string;
+    }[];
+    const project =
+      projects.find((candidate) => candidate.repoPath === localPath) ??
+      ((await api.invoke('project:add', { localPath })) as {
+        id: string;
+        repoPath: string;
+      });
     let createdWorkspaceId = '';
     await api.stream(
       'workspace:create',

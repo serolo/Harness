@@ -283,6 +283,10 @@ export interface Todo {
   body: string;
   done: boolean;
   source: 'user' | 'agent';
+  /** Provider-reported lifecycle when it distinguishes active work from pending work. APPEND-ONLY. */
+  status?: 'pending' | 'in_progress' | 'completed';
+  /** Provider wording for the task while it is actively being worked. APPEND-ONLY. */
+  activeForm?: string;
 }
 
 /** Token accounting reported at turn end. */

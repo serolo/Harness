@@ -169,6 +169,25 @@ export class E2EMetaHarness implements Harness {
             summary = await runDebbyScenario(auth);
         }
         if (finished || interrupted) return;
+        sink.push({
+          kind: 'todo_update',
+          todos: [
+            {
+              id: 'understand',
+              body: 'Understand the request',
+              done: true,
+              source: 'agent',
+              status: 'completed',
+            },
+            {
+              id: 'apply',
+              body: 'Apply the change',
+              done: false,
+              source: 'agent',
+              status: 'in_progress',
+            },
+          ],
+        });
         sink.push({ kind: 'text', delta: summary });
         terminal({
           kind: 'turn_end',

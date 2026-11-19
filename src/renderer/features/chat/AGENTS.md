@@ -51,6 +51,8 @@
 - File previews keep Copy, Select Text, and macOS Read Aloud together in the file header. Selection
   targets the rendered file or diff content without visual source line numbers; native speech stops
   when its file preview unmounts so playback cannot leak into another tab.
+- Treat `todo_update` events as full checklist snapshots. Keep only the latest snapshot visible per
+  turn, outside collapsed tool activity, and preserve explicit pending/in-progress/completed state.
 - A fork creates an empty context seeded from the source turn. Until its first message is sent, seed
   the composer with the source provider/model and lock model selection. The first send carries the
   one-shot fork marker and immediately consumes the renderer's local seed mirror, even if provider

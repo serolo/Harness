@@ -228,6 +228,50 @@ describe('TurnPreparationService', () => {
     expect(opts.chromeEnabled).toBe(true);
   });
 
+  it('gives manual Claude turns a visible checklist tool for multi-step work', async () => {
+    const opts = await service().prepareTurn(
+      { ...workspace, harness: 'claude_code' },
+      raw,
+      'manual',
+      'claude_code',
+    );
+    prepared.push(opts);
+
+    expect(opts.mcpConfig.map((server) => server.name)).toContain(
+      'harness-progress',
+    );
+    expect(opts.prompt).toContain(
+      'call the harness-progress update_tasks tool before starting',
+    );
+    expect(opts.prompt).toContain(
+      'Skip the checklist for a simple one-step answer',
+    );
+  });
+
+  it.each([
+    ['scheduled', 'claude_code'],
+    ['meta-coordinator', 'claude_code'],
+    ['meta-child', 'claude_code'],
+    ['manual', 'codex'],
+    ['manual', 'cursor'],
+  ] as const)(
+    'does not add manual Claude checklist guidance to a %s %s turn',
+    async (origin, harness) => {
+      const opts = await service().prepareTurn(
+        { ...workspace, harness },
+        raw,
+        origin,
+        harness,
+      );
+      prepared.push(opts);
+
+      expect(opts.mcpConfig.map((server) => server.name)).not.toContain(
+        'harness-progress',
+      );
+      expect(opts.prompt).not.toContain('harness-progress update_tasks');
+    },
+  );
+
   it('does not let project settings activate Chrome when the user setting is off', async () => {
     const projectValue = settings();
     projectValue.agent.claudeChromeEnabled = true;

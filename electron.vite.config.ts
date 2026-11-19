@@ -28,6 +28,7 @@ export default defineConfig({
           'mcp-stdio': resolve(__dirname, 'src/main/meta-harness/mcp-stdio.ts'),
           'knowledge-mcp': resolve(__dirname, 'src/main/knowledge-mcp.ts'),
           'question-mcp': resolve(__dirname, 'src/main/question-mcp.ts'),
+          'progress-mcp': resolve(__dirname, 'src/main/progress-mcp.ts'),
           'delegation-mcp': resolve(__dirname, 'src/main/delegation-mcp.ts'),
           'delegation-hook': resolve(__dirname, 'src/main/delegation/hook.ts'),
           'mcp-launcher': resolve(__dirname, 'src/main/mcp-launcher.ts'),

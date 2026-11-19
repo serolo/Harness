@@ -301,7 +301,7 @@ function normalizeToolUse(block: Record<string, unknown>): AgentEvent | null {
   const interaction = normalizeInteractionTool(name, input, asString(block.id));
   if (interaction) return interaction;
 
-  if (name === 'TodoWrite') {
+  if (name === 'TodoWrite' || isProgressChecklistTool(name)) {
     return { kind: 'todo_update', todos: extractTodos(input) };
   }
 
@@ -316,6 +316,13 @@ function normalizeToolUse(block: Record<string, unknown>): AgentEvent | null {
   }
 
   return { kind: 'tool_use', name, input };
+}
+
+function isProgressChecklistTool(name: string): boolean {
+  return (
+    name === 'mcp__harness-progress__update_tasks' ||
+    name === 'harness-progress.update_tasks'
+  );
 }
 
 /** Claude's SDK control channel uses can_use_tool for permission and question prompts. */
@@ -450,7 +457,21 @@ function extractTodos(input: unknown): Todo[] {
     const done =
       typeof raw.done === 'boolean' ? raw.done : raw.status === 'completed';
     const id = asString(raw.id) ?? String(index);
-    todos.push({ id, body, done, source: 'agent' });
+    const status =
+      raw.status === 'pending' ||
+      raw.status === 'in_progress' ||
+      raw.status === 'completed'
+        ? raw.status
+        : undefined;
+    const activeForm = asString(raw.activeForm);
+    todos.push({
+      id,
+      body,
+      done,
+      source: 'agent',
+      ...(status ? { status } : {}),
+      ...(activeForm ? { activeForm } : {}),
+    });
   });
   return todos;
 }

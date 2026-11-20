@@ -51,6 +51,10 @@
 - File previews keep Copy, Select Text, and macOS Read Aloud together in the file header. Selection
   targets the rendered file or diff content without visual source line numbers; native speech stops
   when its file preview unmounts so playback cannot leak into another tab.
+- Collapse every model-activity segment containing a tool call or file edit, including tool-only
+  streaming segments and turns with a single final response. Keep the latest visible response
+  outside the disclosure; questions, permissions, errors, user messages, and task snapshots remain
+  visible boundaries that can never be hidden inside model activity.
 - Treat `todo_update` events as full checklist snapshots. Keep only the latest snapshot visible per
   active turn, pinned immediately above its timer and outside collapsed tool activity. Preserve
   explicit pending/in-progress/completed state, and remove the checklist when the turn is terminal.

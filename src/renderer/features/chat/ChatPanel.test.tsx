@@ -1046,6 +1046,13 @@ describe('ChatPanel reconstruction', () => {
       'max-w-[82%]',
       '[overflow-wrap:anywhere]',
     );
+    expect(screen.getByTestId('model-activity')).toHaveTextContent(
+      '1 tool call, 0 messages',
+    );
+    expect(screen.queryByTestId('tool-card')).not.toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole('button', { name: /1 tool call, 0 messages/i }),
+    );
     expect(screen.getByTestId('tool-card')).toBeInTheDocument();
     expect(screen.queryByTestId('todo-list')).not.toBeInTheDocument();
     const divider = screen.getByTestId('turn-divider');
@@ -2235,7 +2242,13 @@ describe('ChatPanel reconstruction', () => {
 
     render(<ChatPanel workspaceId="ws1" />);
 
-    const tool = await screen.findByTestId('tool-card');
+    expect(await screen.findByTestId('model-activity')).toHaveTextContent(
+      '1 tool call, 0 messages',
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: /1 tool call, 0 messages/i }),
+    );
+    const tool = screen.getByTestId('tool-card');
     expect(tool).toHaveAttribute('data-tool-kind', 'command');
     expect(tool).toHaveTextContent('Check repository status');
     expect(tool).toHaveTextContent('git status --short');
@@ -3131,6 +3144,363 @@ describe('ChatPanel reconstruction', () => {
     ).toBeInTheDocument();
     expect(screen.getAllByTestId('tool-card')).toHaveLength(2);
     expect(screen.getByText('npm test')).toBeInTheDocument();
+  });
+
+  it('collapses tool-heavy activity with one final response', async () => {
+    const history: ChatHistory = {
+      turns: [
+        {
+          id: 't-tool-heavy',
+          workspaceId: 'ws1',
+          idx: 0,
+          status: 'completed',
+          sessionId: 'sess-tool-heavy',
+          mode: 'default',
+          startedAt: 1,
+          endedAt: 2,
+          inputTokens: null,
+          outputTokens: null,
+          contextId: 'ctx-ws1-1',
+          events: [
+            {
+              id: 'activity-1',
+              turnId: 't-tool-heavy',
+              kind: 'activity',
+              ts: 1,
+              event: { kind: 'activity', title: 'Thinking' },
+            },
+            {
+              id: 'tool-1',
+              turnId: 't-tool-heavy',
+              kind: 'tool_use',
+              ts: 2,
+              event: {
+                kind: 'tool_use',
+                name: 'Bash',
+                input: { command: 'npm test' },
+              },
+            },
+            {
+              id: 'edit-1',
+              turnId: 't-tool-heavy',
+              kind: 'file_edit',
+              ts: 3,
+              event: {
+                kind: 'file_edit',
+                path: 'src/renderer/features/chat/Transcript.tsx',
+                op: 'modify',
+              },
+            },
+            {
+              id: 'tool-2',
+              turnId: 't-tool-heavy',
+              kind: 'tool_use',
+              ts: 4,
+              event: {
+                kind: 'tool_use',
+                name: 'Bash',
+                input: { command: 'npm run typecheck' },
+              },
+            },
+            {
+              id: 'final-1',
+              turnId: 't-tool-heavy',
+              kind: 'text',
+              ts: 5,
+              event: { kind: 'text', delta: 'All checks pass.' },
+            },
+          ],
+        },
+      ],
+    };
+    installApi({ history });
+
+    render(<ChatPanel workspaceId="ws1" />);
+
+    const activity = await screen.findByTestId('model-activity');
+    expect(activity).toHaveTextContent('3 tool calls, 0 messages');
+    expect(activity).toHaveTextContent('Thinking, Bash, Edit');
+    expect(screen.getByText('All checks pass.')).toBeInTheDocument();
+    expect(screen.queryByText('npm test')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('file-edit-chip')).not.toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /3 tool calls, 0 messages/i }),
+    );
+    expect(screen.getByTestId('activity-chip')).toHaveTextContent('Thinking');
+    expect(screen.getAllByTestId('tool-card')).toHaveLength(2);
+    expect(screen.getByTestId('file-edit-chip')).toHaveTextContent(
+      'Transcript.tsx',
+    );
+    expect(
+      screen
+        .getByText('npm test')
+        .compareDocumentPosition(screen.getByTestId('file-edit-chip')) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByTestId('file-edit-chip')
+        .compareDocumentPosition(screen.getByText('npm run typecheck')) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it('collapses tool-only activity while a turn is streaming', async () => {
+    const history: ChatHistory = {
+      turns: [
+        {
+          id: 't-tool-only',
+          workspaceId: 'ws1',
+          idx: 0,
+          status: 'streaming',
+          sessionId: 'sess-tool-only',
+          mode: 'default',
+          startedAt: 1,
+          endedAt: null,
+          inputTokens: null,
+          outputTokens: null,
+          contextId: 'ctx-ws1-1',
+          events: [
+            {
+              id: 'tool-only-1',
+              turnId: 't-tool-only',
+              kind: 'tool_use',
+              ts: 1,
+              event: {
+                kind: 'tool_use',
+                name: 'Read',
+                input: { path: 'Transcript.tsx' },
+              },
+            },
+            {
+              id: 'tool-only-2',
+              turnId: 't-tool-only',
+              kind: 'tool_use',
+              ts: 2,
+              event: {
+                kind: 'tool_use',
+                name: 'Bash',
+                input: { command: 'npm test' },
+              },
+            },
+          ],
+        },
+      ],
+    };
+    installApi({ history });
+
+    render(<ChatPanel workspaceId="ws1" />);
+
+    expect(await screen.findByTestId('model-activity')).toHaveTextContent(
+      '2 tool calls, 0 messages',
+    );
+    expect(screen.queryByTestId('tool-card')).not.toBeInTheDocument();
+    expect(screen.getByTestId('turn-elapsed')).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /2 tool calls, 0 messages/i }),
+    );
+    expect(screen.getAllByTestId('tool-card')).toHaveLength(2);
+  });
+
+  it('keeps permission requests outside adjacent activity disclosures', async () => {
+    const blockedOutput =
+      "cat in '/Users/me/.claude/plans/example.md' was blocked. For security, Claude Code requires approval before reading this file.";
+    const history: ChatHistory = {
+      turns: [
+        {
+          id: 't-activity-boundary',
+          workspaceId: 'ws1',
+          idx: 0,
+          status: 'completed',
+          sessionId: 'sess-activity-boundary',
+          mode: 'default',
+          startedAt: 1,
+          endedAt: 2,
+          inputTokens: null,
+          outputTokens: null,
+          contextId: 'ctx-ws1-1',
+          events: [
+            {
+              id: 'tool-before-permission',
+              turnId: 't-activity-boundary',
+              kind: 'tool_use',
+              ts: 1,
+              event: {
+                kind: 'tool_use',
+                name: 'Read',
+                input: { path: '/Users/me/.claude/plans/example.md' },
+              },
+            },
+            {
+              id: 'permission-result',
+              turnId: 't-activity-boundary',
+              kind: 'tool_result',
+              ts: 2,
+              event: { kind: 'tool_result', output: blockedOutput },
+            },
+            {
+              id: 'tool-after-permission',
+              turnId: 't-activity-boundary',
+              kind: 'tool_use',
+              ts: 3,
+              event: {
+                kind: 'tool_use',
+                name: 'Bash',
+                input: { command: 'pwd' },
+              },
+            },
+          ],
+        },
+      ],
+    };
+    installApi({ history });
+
+    render(<ChatPanel workspaceId="ws1" />);
+
+    expect(await screen.findByTestId('permission-card')).toHaveTextContent(
+      'File access requires approval',
+    );
+    expect(screen.getAllByTestId('model-activity')).toHaveLength(2);
+    expect(screen.queryByTestId('tool-card')).not.toBeInTheDocument();
+  });
+
+  it('keeps questions, errors, user messages, and active tasks outside tool activity', async () => {
+    const history: ChatHistory = {
+      turns: [
+        {
+          id: 't-activity-boundaries',
+          workspaceId: 'ws1',
+          idx: 0,
+          status: 'streaming',
+          sessionId: 'sess-activity-boundaries',
+          mode: 'default',
+          startedAt: 1,
+          endedAt: null,
+          inputTokens: null,
+          outputTokens: null,
+          contextId: 'ctx-ws1-1',
+          events: [
+            {
+              id: 'tool-before-question',
+              turnId: 't-activity-boundaries',
+              kind: 'tool_use',
+              ts: 1,
+              event: {
+                kind: 'tool_use',
+                name: 'Read',
+                input: { path: 'before-question.ts' },
+              },
+            },
+            {
+              id: 'question-boundary',
+              turnId: 't-activity-boundaries',
+              kind: 'question_request',
+              ts: 2,
+              event: {
+                kind: 'question_request',
+                questions: [
+                  {
+                    header: 'Choice',
+                    question: 'Continue with the change?',
+                    options: [
+                      { label: 'Continue', description: 'Keep working' },
+                    ],
+                  },
+                ],
+              },
+            },
+            {
+              id: 'tool-before-error',
+              turnId: 't-activity-boundaries',
+              kind: 'tool_use',
+              ts: 3,
+              event: {
+                kind: 'tool_use',
+                name: 'Bash',
+                input: { command: 'npm test' },
+              },
+            },
+            {
+              id: 'error-boundary',
+              turnId: 't-activity-boundaries',
+              kind: 'error',
+              ts: 4,
+              event: { kind: 'error', message: 'The command failed safely.' },
+            },
+            {
+              id: 'tool-before-user',
+              turnId: 't-activity-boundaries',
+              kind: 'tool_use',
+              ts: 5,
+              event: {
+                kind: 'tool_use',
+                name: 'Read',
+                input: { path: 'before-user.ts' },
+              },
+            },
+            {
+              id: 'user-boundary',
+              turnId: 't-activity-boundaries',
+              kind: 'user_message',
+              ts: 6,
+              event: {
+                kind: 'user_message',
+                text: 'Please keep this visible.',
+              },
+            },
+            {
+              id: 'tool-before-todo',
+              turnId: 't-activity-boundaries',
+              kind: 'tool_use',
+              ts: 7,
+              event: {
+                kind: 'tool_use',
+                name: 'Bash',
+                input: { command: 'npm run typecheck' },
+              },
+            },
+            {
+              id: 'todo-boundary',
+              turnId: 't-activity-boundaries',
+              kind: 'todo_update',
+              ts: 8,
+              event: {
+                kind: 'todo_update',
+                todos: [
+                  {
+                    id: 'verify',
+                    body: 'Verify the activity boundaries',
+                    done: false,
+                    source: 'agent',
+                    status: 'in_progress',
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    installApi({ history });
+
+    render(<ChatPanel workspaceId="ws1" />);
+
+    expect(await screen.findByTestId('question-card')).toHaveTextContent(
+      'Continue with the change?',
+    );
+    expect(screen.getByTestId('error-card')).toHaveTextContent(
+      'The command failed safely.',
+    );
+    expect(screen.getByTestId('chat-user-message')).toHaveTextContent(
+      'Please keep this visible.',
+    );
+    expect(screen.getByTestId('todo-list')).toHaveTextContent(
+      'Verify the activity boundaries',
+    );
+    expect(screen.getAllByTestId('model-activity')).toHaveLength(4);
+    expect(screen.queryByTestId('tool-card')).not.toBeInTheDocument();
   });
 
   it('does not add a disclosure around a single model message', async () => {

@@ -1165,9 +1165,10 @@ function pairToolResults(events: AgentEvent[]): Map<number, unknown> {
 }
 
 /**
- * Keep the latest model message visible, collapsing earlier model messages and the
- * tool activity around them. Actionable questions, permissions, errors, and user
- * messages split activity into separate segments so they can never be hidden.
+ * Keep the latest visible model message outside the disclosure while collapsing
+ * tool-heavy activity and earlier model messages. Actionable questions,
+ * permissions, errors, and user messages split activity into separate segments so
+ * they can never be hidden.
  */
 function renderEvents(
   events: AgentEvent[],
@@ -1222,11 +1223,14 @@ function renderEvents(
   function renderActivitySegment(start: number, end: number): void {
     if (start >= end) return;
     const segment = events.slice(start, end);
-    const textIndexes = segment.flatMap((event, index) =>
-      event.kind === 'text' ? [index] : [],
+    const visibleTextIndexes = segment.flatMap((event, index) =>
+      event.kind === 'text' && visibleModelText(event.delta).trim() !== ''
+        ? [index]
+        : [],
     );
+    const containsToolActivity = segment.some(isToolActivity);
 
-    if (textIndexes.length < 2) {
+    if (!containsToolActivity && visibleTextIndexes.length < 2) {
       segment.forEach((event, index) => {
         const absoluteIndex = start + index;
         const item = renderEvent(
@@ -1249,12 +1253,13 @@ function renderEvents(
       return;
     }
 
-    const latestTextIndex = textIndexes[textIndexes.length - 1];
+    const latestTextIndex = visibleTextIndexes.at(-1);
     const collapsedEvents = segment.filter(
       (_event, index) => index !== latestTextIndex,
     );
     const messageCount = collapsedEvents.filter(
-      (event) => event.kind === 'text',
+      (event) =>
+        event.kind === 'text' && visibleModelText(event.delta).trim() !== '',
     ).length;
     const toolCount = collapsedEvents.filter(isToolActivity).length;
     const toolNames = collapsedEvents.flatMap((event) => {
@@ -1265,7 +1270,7 @@ function renderEvents(
       return [];
     });
     const children = segment.flatMap((event, index) => {
-      if (index === latestTextIndex) return [];
+      if (latestTextIndex !== undefined && index === latestTextIndex) return [];
       const absoluteIndex = start + index;
       const item = renderEvent(
         event,
@@ -1295,6 +1300,8 @@ function renderEvents(
         {children}
       </ModelActivity>,
     );
+
+    if (latestTextIndex === undefined) return;
 
     const latestText = segment[latestTextIndex];
     const absoluteIndex = start + latestTextIndex;

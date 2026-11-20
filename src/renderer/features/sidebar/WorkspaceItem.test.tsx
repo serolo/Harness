@@ -93,19 +93,32 @@ describe('WorkspaceItem context menu', () => {
   it('uses compact accessible lifecycle indicators instead of status text', () => {
     const working = renderItem({ ...WORKSPACE, status: 'working' });
     const spinner = screen.getByTestId('workspace-status-indicator');
-    expect(spinner).toHaveAccessibleName('Status: working');
-    expect(spinner).toHaveClass('animate-spin', 'h-3.5', 'w-3.5', 'text-fg-3');
+    expect(spinner).toHaveAttribute('aria-hidden', 'true');
+    expect(spinner).toHaveClass('animate-spin', 'h-3', 'w-3', 'text-fg-3');
     expect(spinner).toHaveClass(
       'group-hover:opacity-0',
       'group-focus-within:opacity-0',
     );
+    const workingTrailingSlot = screen.getByTestId(
+      'workspace-trailing-status-actions',
+    );
+    const workingSelectionButton = screen.getByText('paris').closest('button');
+    expect(workingSelectionButton).toHaveAccessibleName('paris');
+    expect(workingSelectionButton).toHaveAccessibleDescription(
+      'Status: working',
+    );
+    expect(workingTrailingSlot).toContainElement(spinner);
+    expect(workingSelectionButton).not.toContainElement(spinner);
     expect(screen.queryByText('working')).not.toBeInTheDocument();
     working.unmount();
 
     renderItem({ ...WORKSPACE, status: 'needs_attention' });
     const readyDot = screen.getByTestId('workspace-status-indicator');
-    expect(readyDot).toHaveAccessibleName('Status: ready');
-    expect(readyDot).toHaveClass('h-2.5', 'w-2.5', 'rounded-full', 'bg-accent');
+    expect(readyDot).toHaveAttribute('aria-hidden', 'true');
+    const readySelectionButton = screen.getByText('paris').closest('button');
+    expect(readySelectionButton).toHaveAccessibleName('paris');
+    expect(readySelectionButton).toHaveAccessibleDescription('Status: ready');
+    expect(readyDot).toHaveClass('h-2', 'w-2', 'rounded-full', 'bg-accent');
     expect(readyDot).toHaveClass(
       'group-hover:opacity-0',
       'group-focus-within:opacity-0',
@@ -138,11 +151,21 @@ describe('WorkspaceItem context menu', () => {
     });
 
     const lifecycle = screen.getByTestId('workspace-status-indicator');
+    const trailingSlot = screen.getByTestId(
+      'workspace-trailing-status-actions',
+    );
+    const selectionButton = screen.getByText('paris').closest('button');
+    expect(selectionButton).not.toBeNull();
+    expect(trailingSlot).toHaveClass('relative');
+    expect(trailingSlot).toContainElement(lifecycle);
+    expect(selectionButton).not.toContainElement(lifecycle);
     expect(lifecycle).toHaveClass(
       'group-hover:opacity-0',
       'group-focus-within:opacity-0',
     );
-    expect(screen.getByTestId('workspace-more-actions')).toHaveClass(
+    const moreActions = screen.getByTestId('workspace-more-actions');
+    expect(trailingSlot).toContainElement(moreActions);
+    expect(moreActions).toHaveClass(
       'group-hover:opacity-100',
       'group-focus-within:opacity-100',
     );
@@ -183,6 +206,27 @@ describe('WorkspaceItem context menu', () => {
       expect(lifecycle).not.toHaveClass('opacity-0');
     },
   );
+
+  it('keeps running status with the workspace label instead of swapping it with More', () => {
+    renderItem({ ...WORKSPACE, status: 'running' });
+
+    const lifecycle = screen.getByTestId('workspace-status-indicator');
+    const selectionButton = screen.getByText('paris').closest('button');
+    const trailingSlot = screen.getByTestId(
+      'workspace-trailing-status-actions',
+    );
+    expect(selectionButton).not.toBeNull();
+    expect(selectionButton).toContainElement(lifecycle);
+    expect(trailingSlot).not.toContainElement(lifecycle);
+    expect(lifecycle).toHaveClass('h-2.5', 'w-2.5', 'bg-status-running');
+    for (const className of [
+      'group-hover:opacity-0',
+      'group-focus-within:opacity-0',
+      'opacity-0',
+    ]) {
+      expect(lifecycle).not.toHaveClass(className);
+    }
+  });
 
   it('opens the existing workspace menu from a hover/focus dots action without selecting', () => {
     const onSelect = vi.fn();
@@ -793,6 +837,12 @@ describe('WorkspaceItem archive safety', () => {
     });
 
     expect(screen.getByTestId('restore-btn')).toBeInTheDocument();
+    const archivedLifecycle = screen.getByTestId('workspace-status-indicator');
+    expect(archivedLifecycle).toHaveClass(
+      'h-2.5',
+      'w-2.5',
+      'bg-status-archived',
+    );
     expect(
       screen.queryByRole('button', {
         name: 'More actions for workspace paris',

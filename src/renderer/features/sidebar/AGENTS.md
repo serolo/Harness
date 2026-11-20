@@ -14,7 +14,9 @@
   live in the hover/focus More menu; archived Restore remains inline.
 - Project and workspace hover/selection surfaces span the full row. Indent workspace labels inside
   their navigation button, not with an outer list margin. Project actions reserve stable slots but
-  appear only on hover/focus; Ready and working markers fade while the workspace More action shows.
+  appear only on hover/focus; settled Ready/working state shares the far-right trailing slot with
+  More and fades while that action shows. Associate that visual state with the workspace navigation
+  control through one accessible description; do not announce the overlaid marker separately.
 - Recents is a renderer-local shortcut list of the ten most recently selected active workspaces.
   Persist its unique IDs locally, keep it collapsible, and never duplicate workspace-side queries or
   destructive actions in the shortcut rows.

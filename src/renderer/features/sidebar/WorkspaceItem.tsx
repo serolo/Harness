@@ -10,7 +10,7 @@
 //
 // Archived rows render dimmed. The selected row is highlighted.
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   CircleQuestionMark,
@@ -257,6 +257,14 @@ export function WorkspaceItem({
     useState(false);
   const actionsButtonRef = useRef<HTMLButtonElement>(null);
   const actionsMenuOpen = contextOpenedFromActions && contextPoint !== null;
+  const lifecycleDescriptionId = useId();
+  const trailingLifecycleDescription =
+    !isCreating &&
+    !isArchiving &&
+    !isArchived &&
+    (workspace.status === 'working' || workspace.status === 'needs_attention')
+      ? `Status: ${workspace.status === 'working' ? 'working' : 'ready'}`
+      : null;
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameDraft, setRenameDraft] = useState(workspace.name);
   const [renameBranch, setRenameBranch] = useState(false);
@@ -407,10 +415,18 @@ export function WorkspaceItem({
           isSelected ? 'bg-bg-3 text-fg-1' : 'text-fg-2 hover:bg-bg-3'
         }`}
       >
+        {trailingLifecycleDescription ? (
+          <span id={lifecycleDescriptionId} className="sr-only">
+            {trailingLifecycleDescription}
+          </span>
+        ) : null}
         <button
           type="button"
           onClick={handleSelect}
           aria-current={isSelected ? 'true' : undefined}
+          aria-describedby={
+            trailingLifecycleDescription ? lifecycleDescriptionId : undefined
+          }
           className="min-w-0 flex-1 rounded-2 py-1.5 pl-6 pr-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
         >
           <div className="flex items-center gap-2">
@@ -455,12 +471,9 @@ export function WorkspaceItem({
                 />
                 {isArchiving ? 'archiving' : 'creating'}
               </span>
-            ) : (
-              <StatusBadge
-                status={workspace.status}
-                forceHidden={actionsMenuOpen}
-              />
-            )}
+            ) : isArchived || workspace.status === 'running' ? (
+              <StatusBadge status={workspace.status} />
+            ) : null}
           </div>
         </button>
 
@@ -476,29 +489,44 @@ export function WorkspaceItem({
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         ) : isCreating || isArchiving ? null : (
-          <button
-            ref={actionsButtonRef}
-            type="button"
-            onMouseDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.stopPropagation();
-              if (contextOpenedFromActions && contextPoint !== null) {
-                closeContextMenu();
-                return;
-              }
-              const rect = event.currentTarget.getBoundingClientRect();
-              setContextOpenedFromActions(true);
-              setContextPoint({ x: rect.right, y: rect.bottom });
-            }}
-            className={`mr-1.5 rounded-1 p-1.5 text-fg-3 transition-all duration-fast ease-out hover:bg-bg-3 hover:text-fg-1 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${actionsMenuOpen ? 'opacity-100' : 'opacity-0'}`}
-            data-testid="workspace-more-actions"
-            aria-label={`More actions for workspace ${workspace.name}`}
-            aria-haspopup="menu"
-            aria-expanded={actionsMenuOpen}
-            title="More actions"
+          <div
+            className="relative mr-1.5 h-7 w-7 shrink-0"
+            data-testid="workspace-trailing-status-actions"
           >
-            <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
+            <span className="pointer-events-none absolute inset-0 flex items-center justify-center">
+              {workspace.status === 'working' ||
+              workspace.status === 'needs_attention' ? (
+                <StatusBadge
+                  status={workspace.status}
+                  forceHidden={actionsMenuOpen}
+                  decorative
+                />
+              ) : null}
+            </span>
+            <button
+              ref={actionsButtonRef}
+              type="button"
+              onMouseDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                if (contextOpenedFromActions && contextPoint !== null) {
+                  closeContextMenu();
+                  return;
+                }
+                const rect = event.currentTarget.getBoundingClientRect();
+                setContextOpenedFromActions(true);
+                setContextPoint({ x: rect.right, y: rect.bottom });
+              }}
+              className={`absolute inset-0 flex items-center justify-center rounded-1 text-fg-3 transition-all duration-fast ease-out hover:bg-bg-3 hover:text-fg-1 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${actionsMenuOpen ? 'opacity-100' : 'opacity-0'}`}
+              data-testid="workspace-more-actions"
+              aria-label={`More actions for workspace ${workspace.name}`}
+              aria-haspopup="menu"
+              aria-expanded={actionsMenuOpen}
+              title="More actions"
+            >
+              <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
         )}
       </div>
 

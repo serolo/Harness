@@ -611,36 +611,43 @@ export function AppLayout(): React.JSX.Element {
     tool: RightTool;
     label: string;
     icon: React.JSX.Element;
+    available: boolean;
   }> = [
     {
       tool: 'activity',
       label: 'Live session',
       icon: <Activity className="h-4 w-4" aria-hidden="true" />,
+      available: true,
     },
     {
       tool: 'git',
       label: 'GitHub',
       icon: <GitBranch className="h-4 w-4" aria-hidden="true" />,
+      available: true,
     },
     {
       tool: 'terminal',
       label: 'Terminal',
       icon: <SquareTerminal className="h-4 w-4" aria-hidden="true" />,
+      available: true,
     },
     {
       tool: 'jira',
       label: 'Jira',
       icon: <Ticket className="h-4 w-4" aria-hidden="true" />,
+      available: selectedWorkspace?.jiraIssue != null,
     },
     {
       tool: 'pull-request',
       label: 'Pull Request',
       icon: <GitPullRequest className="h-4 w-4" aria-hidden="true" />,
+      available: selectedWorkspacePr.data?.state?.toLowerCase() === 'open',
     },
     {
       tool: 'files',
       label: 'Files',
       icon: <Folder className="h-4 w-4" aria-hidden="true" />,
+      available: true,
     },
   ];
   const overflowTools: Array<{
@@ -777,27 +784,29 @@ export function AppLayout(): React.JSX.Element {
               style={NO_DRAG_STYLE}
             >
               <OpenInAppMenu workspaceId={selectedWorkspaceId} />
-              {primaryTools.map(({ tool, label, icon }) => (
-                <Tooltip
-                  key={tool}
-                  content={tool === 'activity' ? 'Live Session' : label}
-                  side="bottom"
-                >
-                  <IconButton
-                    label={`${rightPaneOpen && activeRightTool === tool ? 'Close' : 'Open'} ${label}`}
-                    title={undefined}
-                    size="lg"
-                    active={rightPaneOpen && activeRightTool === tool}
-                    aria-pressed={rightPaneOpen && activeRightTool === tool}
-                    data-testid={`right-tool-${tool}`}
-                    onClick={(event) =>
-                      selectRightTool(tool, event.currentTarget)
-                    }
+              {primaryTools
+                .filter(({ available }) => available)
+                .map(({ tool, label, icon }) => (
+                  <Tooltip
+                    key={tool}
+                    content={tool === 'activity' ? 'Live Session' : label}
+                    side="bottom"
                   >
-                    {icon}
-                  </IconButton>
-                </Tooltip>
-              ))}
+                    <IconButton
+                      label={`${rightPaneOpen && activeRightTool === tool ? 'Close' : 'Open'} ${label}`}
+                      title={undefined}
+                      size="lg"
+                      active={rightPaneOpen && activeRightTool === tool}
+                      aria-pressed={rightPaneOpen && activeRightTool === tool}
+                      data-testid={`right-tool-${tool}`}
+                      onClick={(event) =>
+                        selectRightTool(tool, event.currentTarget)
+                      }
+                    >
+                      {icon}
+                    </IconButton>
+                  </Tooltip>
+                ))}
               <Tooltip content="Workspace Metrics" side="bottom">
                 <IconButton
                   label={`${rightPaneOpen && activeRightTool === 'metrics' ? 'Close' : 'Open'} workspace metrics`}

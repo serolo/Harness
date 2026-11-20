@@ -86,16 +86,13 @@ describe('AppLayout structure', () => {
     expect(
       screen.getByText('Select a workspace to begin.'),
     ).toBeInTheDocument();
-    for (const tool of [
-      'activity',
-      'git',
-      'terminal',
-      'jira',
-      'pull-request',
-      'files',
-    ]) {
+    for (const tool of ['activity', 'git', 'terminal', 'files']) {
       expect(screen.getByTestId(`right-tool-${tool}`)).toBeInTheDocument();
     }
+    expect(screen.queryByTestId('right-tool-jira')).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('right-tool-pull-request'),
+    ).not.toBeInTheDocument();
     const openIn = screen.getByTestId('open-app-menu');
     const liveSession = screen.getByTestId('right-tool-activity');
     const metrics = screen.getByTestId('open-workspace-metrics');
@@ -132,8 +129,6 @@ describe('AppLayout structure', () => {
       ['right-tool-activity', 'Live Session'],
       ['right-tool-git', 'GitHub'],
       ['right-tool-terminal', 'Terminal'],
-      ['right-tool-jira', 'Jira'],
-      ['right-tool-pull-request', 'Pull Request'],
       ['right-tool-files', 'Files'],
       ['right-tool-more', 'More'],
     ] as const;

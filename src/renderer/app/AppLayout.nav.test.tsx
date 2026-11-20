@@ -748,7 +748,7 @@ describe('AppLayout terminal section', () => {
       </Providers>,
     );
 
-    fireEvent.click(screen.getByTestId('right-tool-pull-request'));
+    fireEvent.click(await screen.findByTestId('right-tool-pull-request'));
     expect(screen.getByTestId('right-panel-header')).toHaveTextContent(
       'Pull Request',
     );
@@ -756,6 +756,148 @@ describe('AppLayout terminal section', () => {
       'aria-pressed',
       'true',
     );
+  });
+
+  it('shows Jira and Pull Request actions only when the selected workspace can open them', async () => {
+    const unavailableWorkspace = {
+      id: 'ws-unavailable-actions',
+      projectId: 'project-actions',
+      name: 'No linked actions',
+      branch: 'feature/no-actions',
+      status: 'idle',
+      jiraIssue: null,
+    } as Workspace;
+    const linkedWorkspace = {
+      id: 'ws-linked-actions',
+      projectId: 'project-actions',
+      name: 'Linked actions',
+      branch: 'feature/linked-actions',
+      status: 'idle',
+      prNumber: 42,
+      jiraIssue: {
+        key: 'W2BT-4242',
+        title: 'Keep workspace actions relevant',
+        status: 'In Progress',
+        site: 'whereto.atlassian.net',
+        url: 'https://whereto.atlassian.net/browse/W2BT-4242',
+        attachedAt: 1,
+        refreshedAt: 1,
+      },
+    } as Workspace;
+    const closedPrWorkspace = {
+      id: 'ws-closed-pr-actions',
+      projectId: 'project-actions',
+      name: 'Closed PR actions',
+      branch: 'feature/closed-pr',
+      status: 'idle',
+      prNumber: 43,
+    } as Workspace;
+    installApi((channel, request) => {
+      if (channel !== 'github:getWorkspacePr') return undefined;
+      const workspaceId = (request as { workspaceId: string }).workspaceId;
+      if (workspaceId === linkedWorkspace.id) {
+        return {
+          number: 42,
+          title: 'Keep workspace actions relevant',
+          url: 'https://github.com/serolo/Harness/pull/42',
+          state: 'open',
+          draft: false,
+          mergeableState: 'clean',
+          mergeQueueState: null,
+        };
+      }
+      if (workspaceId === closedPrWorkspace.id) {
+        return {
+          number: 43,
+          title: 'Already closed',
+          url: 'https://github.com/serolo/Harness/pull/43',
+          state: 'closed',
+          draft: false,
+          mergeableState: 'unknown',
+          mergeQueueState: null,
+        };
+      }
+      return null;
+    });
+    useWorkspacesStore.setState({
+      selectedWorkspaceId: unavailableWorkspace.id,
+      selectedProjectId: unavailableWorkspace.projectId,
+      workspaces: [unavailableWorkspace, linkedWorkspace, closedPrWorkspace],
+    });
+
+    render(
+      <Providers>
+        <AppLayout />
+      </Providers>,
+    );
+
+    await waitFor(() =>
+      expect(window.api.invoke).toHaveBeenCalledWith('github:getWorkspacePr', {
+        workspaceId: unavailableWorkspace.id,
+      }),
+    );
+    expect(screen.queryByTestId('right-tool-jira')).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('right-tool-pull-request'),
+    ).not.toBeInTheDocument();
+
+    act(() => {
+      useWorkspacesStore.setState({
+        selectedWorkspaceId: linkedWorkspace.id,
+      });
+    });
+
+    const jiraAction = await screen.findByTestId('right-tool-jira');
+    const pullRequestAction = await screen.findByTestId(
+      'right-tool-pull-request',
+    );
+    const terminalAction = screen.getByTestId('right-tool-terminal');
+    const filesAction = screen.getByTestId('right-tool-files');
+    expect(
+      terminalAction.compareDocumentPosition(jiraAction) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      jiraAction.compareDocumentPosition(pullRequestAction) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      pullRequestAction.compareDocumentPosition(filesAction) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    act(() => jiraAction.focus());
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Jira');
+    expect(jiraAction).toHaveAccessibleName('Open Jira');
+    act(() => jiraAction.blur());
+    await waitFor(() =>
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument(),
+    );
+
+    act(() => pullRequestAction.focus());
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(
+      'Pull Request',
+    );
+    expect(pullRequestAction).toHaveAccessibleName('Open Pull Request');
+    act(() => pullRequestAction.blur());
+
+    act(() => {
+      useWorkspacesStore.setState({
+        selectedWorkspaceId: closedPrWorkspace.id,
+      });
+    });
+
+    await waitFor(() =>
+      expect(window.api.invoke).toHaveBeenCalledWith('github:getWorkspacePr', {
+        workspaceId: closedPrWorkspace.id,
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId('right-tool-pull-request'),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByTestId('right-tool-jira')).not.toBeInTheDocument();
   });
 
   it('opens the workspace project Actions settings from Configure', async () => {

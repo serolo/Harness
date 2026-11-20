@@ -1,10 +1,12 @@
 # Renderer shell
 
 - The chat titlebar is the workspace-tool launcher. Open in leads the action row; Live Session,
-  GitHub, Terminal, Jira, Pull Request, Files, and Workspace Metrics are primary actions. Tasks,
-  Agents, Skills, and Knowledge stay in the More menu, in that order. Every action-row trigger has
-  a stable, feature-name tooltip on pointer hover and keyboard focus; keep its dynamic accessible
-  label separate so open/close state remains explicit to assistive technology.
+  GitHub, Terminal, Files, and Workspace Metrics are primary actions. Jira joins that row only when
+  the selected workspace has a linked Jira issue, and Pull Request joins only after the live lookup
+  confirms an open PR. Tasks, Agents, Skills, and Knowledge stay in the More menu, in that order.
+  Every action-row trigger has a stable, feature-name tooltip on pointer hover and keyboard focus;
+  keep its dynamic accessible label separate so open/close state remains explicit to assistive
+  technology.
 - Workspace Metrics is a direct titlebar action and first-class right-workbench tool. While it is
   open, follow the selected workspace and its active context: remount on workspace changes so data,
   range, and recommendation targets never remain stale. Keep Harness-global Usage in the sidebar

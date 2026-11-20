@@ -24,6 +24,18 @@ type MutationChannel =
   | 'github:setPrState'
   | 'github:setPrMergeQueue';
 
+const ACTIVE_CHECK_REFETCH_INTERVAL_MS = 15_000;
+
+function hasActiveChecks(
+  snapshot: PullRequestWorkspaceSnapshot | undefined,
+): boolean {
+  return (
+    snapshot?.checks.checks.some(
+      (check) => check.status === 'queued' || check.status === 'in_progress',
+    ) ?? false
+  );
+}
+
 export interface UsePullRequestWorkspace {
   snapshot: PullRequestWorkspaceSnapshot | null;
   activity: PrActivityItem[];
@@ -91,6 +103,14 @@ export function usePullRequestWorkspace(
     retry: false,
     staleTime: 15_000,
     refetchOnWindowFocus: true,
+    // Poll only while GitHub still has active work. React Query serializes fetches for
+    // this query key, so a slow refresh cannot create overlapping IPC requests.
+    refetchInterval: (activeQuery) => {
+      if (activeQuery.state.error !== null) return false;
+      return hasActiveChecks(activeQuery.state.data)
+        ? ACTIVE_CHECK_REFETCH_INTERVAL_MS
+        : false;
+    },
   });
   const [extraActivity, setExtraActivity] = useState<PrActivityItem[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);

@@ -12,6 +12,10 @@
 - Preserve the last successful snapshot during refresh/error states. Ignore/detach stale work when
   the workspace or PR identity changes. Pagination, reviewer search, mutations, and merge calls must
   capture the current workspace/PR generation and discard late completions after a switch.
+- Check rows are the source of truth for display grouping and counts. Keep queued and in-progress
+  checks distinct, poll the active PR every 15 seconds only while either state exists, and stop
+  automatic polling after a terminal result or refresh error. The aggregate `checks.pending` remains
+  the merge-readiness compatibility signal.
 - Pending review requests and completed reviewers are different states: pending requests may be
   removed, while completed user/team reviewers may be re-requested. Derive prior reviewers from
   review history plus reviewer-request activity instead of offering re-request on pending rows.

@@ -187,6 +187,71 @@ const SNAPSHOT: PullRequestWorkspaceSnapshot = {
   fetchedAt: 1,
 };
 
+const MIXED_CHECKS_SNAPSHOT: PullRequestWorkspaceSnapshot = {
+  ...SNAPSHOT,
+  checks: {
+    state: 'failure',
+    total: 7,
+    successful: 1,
+    pending: 3,
+    failed: 2,
+    skipped: 1,
+    checks: [
+      {
+        id: 'check-running-lint',
+        name: 'Lint (backend)',
+        status: 'in_progress',
+        conclusion: null,
+        detailsUrl: 'https://github.com/acme/repo/actions/runs/2',
+        required: true,
+      },
+      {
+        id: 'check-running-tests',
+        name: 'Tests',
+        status: 'in_progress',
+        conclusion: null,
+        required: false,
+      },
+      {
+        id: 'check-queued-deploy',
+        name: 'Deploy preview',
+        status: 'queued',
+        conclusion: null,
+        detailsUrl: 'https://github.com/acme/repo/actions/runs/3',
+        required: false,
+      },
+      {
+        id: 'check-successful',
+        name: 'Typecheck',
+        status: 'completed',
+        conclusion: 'success',
+        required: false,
+      },
+      {
+        id: 'check-skipped',
+        name: 'Optional deploy',
+        status: 'completed',
+        conclusion: 'skipped',
+        required: false,
+      },
+      {
+        id: 'check-cancelled',
+        name: 'Superseded build',
+        status: 'completed',
+        conclusion: 'cancelled',
+        required: false,
+      },
+      {
+        id: 'check-failed',
+        name: 'Security scan',
+        status: 'completed',
+        conclusion: 'failure',
+        required: false,
+      },
+    ],
+  },
+};
+
 function installApi(snapshot: PullRequestWorkspaceSnapshot = SNAPSHOT) {
   const listeners: Record<string, Array<(payload: unknown) => void>> = {};
   const invoke = vi.fn((channel: string, request?: { cursor?: string }) => {
@@ -509,14 +574,136 @@ describe('PullRequestPanel', () => {
     expect(screen.getByTestId('pr-commits-view')).toHaveTextContent('1234567');
 
     fireEvent.click(screen.getByRole('tab', { name: /checks 1/i }));
-    expect(screen.getByTestId('pr-checks-view')).toHaveTextContent(
-      '1 successful',
+    const checksView = screen.getByTestId('pr-checks-view');
+    expect(within(checksView).getByText('1 successful.')).toHaveAttribute(
+      'aria-live',
+      'polite',
     );
+    expect(checksView).not.toHaveTextContent('0 failing');
+    expect(checksView).not.toHaveTextContent('0 in progress');
+    expect(checksView).not.toHaveTextContent('0 queued');
+    expect(checksView).not.toHaveTextContent('0 skipped');
 
     fireEvent.click(screen.getByRole('tab', { name: /files changed/i }));
     expect(invoke).toHaveBeenCalledWith('github:openPrUrl', {
       url: 'https://github.com/acme/repo/pull/42/files',
     });
+  });
+
+  it('separates running and queued checks instead of flattening both into pending', async () => {
+    const { invoke } = installApi(MIXED_CHECKS_SNAPSHOT);
+    renderPanel();
+
+    await screen.findByTestId('pr-readiness-overview');
+    fireEvent.click(screen.getByRole('tab', { name: /checks 7/i }));
+
+    const checksView = screen.getByTestId('pr-checks-view');
+    expect(
+      within(checksView).getByText(
+        '2 failing, 2 in progress, 1 queued, 1 skipped, 1 successful.',
+      ),
+    ).toHaveAttribute('aria-live', 'polite');
+    expect(checksView).toHaveTextContent('1 successful');
+    expect(checksView).toHaveTextContent('2 in progress');
+    expect(checksView).toHaveTextContent('1 queued');
+    expect(checksView).toHaveTextContent('1 skipped');
+    expect(checksView).toHaveTextContent('2 failing');
+
+    expect(
+      within(checksView)
+        .getAllByRole('heading', { level: 3 })
+        .map((heading) => heading.textContent),
+    ).toEqual([
+      '2 failing checks',
+      '2 in progress checks',
+      '1 queued check',
+      '1 skipped check',
+      '1 successful check',
+    ]);
+
+    const failingHeading = within(checksView).getByRole('heading', {
+      name: '2 failing checks',
+    });
+    expect(
+      within(failingHeading.parentElement!).getByText('Superseded build'),
+    ).toBeVisible();
+
+    const inProgressHeading = within(checksView).getByRole('heading', {
+      name: '2 in progress checks',
+    });
+    const inProgressGroup = inProgressHeading.parentElement!;
+    expect(within(inProgressGroup).getByText('Lint (backend)')).toBeVisible();
+    expect(within(inProgressGroup).getByText('Tests')).toBeVisible();
+    expect(
+      within(inProgressGroup).queryByText('Deploy preview'),
+    ).not.toBeInTheDocument();
+
+    const queuedHeading = within(checksView).getByRole('heading', {
+      name: '1 queued check',
+    });
+    const queuedGroup = queuedHeading.parentElement!;
+    expect(within(queuedGroup).getByText('Deploy preview')).toBeVisible();
+    expect(within(queuedGroup).queryByText('Tests')).not.toBeInTheDocument();
+
+    fireEvent.click(
+      within(inProgressGroup).getByRole('button', {
+        name: /lint \(backend\) required/i,
+      }),
+    );
+    expect(invoke).toHaveBeenCalledWith('external:openUrl', {
+      url: 'https://github.com/acme/repo/actions/runs/2',
+    });
+  });
+
+  it('distinguishes active and queued counts in the readiness overview', async () => {
+    const activeSnapshot: PullRequestWorkspaceSnapshot = {
+      ...MIXED_CHECKS_SNAPSHOT,
+      checks: {
+        ...MIXED_CHECKS_SNAPSHOT.checks,
+        state: 'pending',
+        total: 4,
+        successful: 1,
+        pending: 3,
+        failed: 0,
+        skipped: 0,
+        checks: MIXED_CHECKS_SNAPSHOT.checks.checks.slice(0, 4),
+      },
+    };
+    installApi(activeSnapshot);
+    renderPanel();
+
+    const readiness = await screen.findByTestId('pr-readiness-overview');
+    expect(readiness).toHaveTextContent("Some checks haven't completed yet");
+    expect(readiness).toHaveTextContent('2 in progress');
+    expect(readiness).toHaveTextContent('1 queued');
+    expect(readiness).toHaveTextContent('1 successful');
+    expect(readiness).not.toHaveTextContent('pending');
+    expect(readiness).not.toHaveTextContent('0 skipped');
+  });
+
+  it('reports a behind branch separately when no checks are active', async () => {
+    const behindSnapshot: PullRequestWorkspaceSnapshot = {
+      ...SNAPSHOT,
+      pullRequest: {
+        ...SNAPSHOT.pullRequest,
+        summary: {
+          ...SNAPSHOT.pullRequest.summary,
+          mergeableState: 'behind',
+        },
+      },
+    };
+    installApi(behindSnapshot);
+    renderPanel();
+
+    const readiness = await screen.findByTestId('pr-readiness-overview');
+    expect(readiness).toHaveTextContent(
+      'This branch is behind the base branch',
+    );
+    expect(readiness).toHaveTextContent(
+      'Update the branch before this pull request can merge.',
+    );
+    expect(readiness).not.toHaveTextContent('in progress');
+    expect(readiness).not.toHaveTextContent('queued');
   });
 
   it('keeps failed mutation input and presents the IPC error without an unhandled rejection', async () => {

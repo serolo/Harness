@@ -1,8 +1,9 @@
 import {
   CheckCircle2,
-  CircleDot,
+  CircleSlash2,
   Clock3,
   GitCommitHorizontal,
+  LoaderCircle,
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
@@ -31,22 +32,58 @@ function shortDate(value: string): string {
       });
 }
 
-function checkState(
-  check: PrCheckRun,
-): 'failed' | 'pending' | 'skipped' | 'successful' {
-  if (check.status !== 'completed') return 'pending';
+type CheckDisplayState =
+  'failed' | 'in_progress' | 'queued' | 'skipped' | 'successful';
+
+type CheckDisplayCounts = Record<CheckDisplayState, number>;
+
+function checkState(check: PrCheckRun): CheckDisplayState {
+  if (check.status === 'queued') return 'queued';
+  if (check.status === 'in_progress') return 'in_progress';
   if (check.conclusion === 'success') return 'successful';
   if (
     check.conclusion === 'skipped' ||
     check.conclusion === 'neutral' ||
-    check.conclusion === 'cancelled'
+    check.conclusion === 'stale'
   ) {
     return 'skipped';
   }
   return 'failed';
 }
 
-function readiness(snapshot: PullRequestWorkspaceSnapshot): {
+function visibleCheckSummary(
+  counts: CheckDisplayCounts,
+  states: CheckDisplayState[],
+): string {
+  const labels: Record<CheckDisplayState, string> = {
+    failed: 'failing',
+    in_progress: 'in progress',
+    queued: 'queued',
+    skipped: 'skipped',
+    successful: 'successful',
+  };
+  return states
+    .filter((state) => counts[state] > 0)
+    .map((state) => `${counts[state]} ${labels[state]}`)
+    .join(', ');
+}
+
+function checkCounts(checks: PrCheckRun[]): CheckDisplayCounts {
+  const counts: CheckDisplayCounts = {
+    failed: 0,
+    in_progress: 0,
+    queued: 0,
+    skipped: 0,
+    successful: 0,
+  };
+  for (const check of checks) counts[checkState(check)] += 1;
+  return counts;
+}
+
+function readiness(
+  snapshot: PullRequestWorkspaceSnapshot,
+  counts: CheckDisplayCounts,
+): {
   title: string;
   detail: string;
   tone: 'danger' | 'ok' | 'warn';
@@ -59,23 +96,37 @@ function readiness(snapshot: PullRequestWorkspaceSnapshot): {
       tone: 'danger',
     };
   }
-  if (snapshot.checks.failed > 0 || mergeable === 'blocked') {
+  if (counts.failed > 0 || mergeable === 'blocked') {
     return {
       title: 'This pull request is not ready to merge',
-      detail: `${snapshot.checks.failed || 'Some'} check${snapshot.checks.failed === 1 ? '' : 's'} must be resolved before merging.`,
+      detail: `${counts.failed || 'Some'} check${counts.failed === 1 ? '' : 's'} must be resolved before merging.`,
       tone: 'danger',
     };
   }
-  if (snapshot.checks.pending > 0 || mergeable === 'behind') {
+  if (snapshot.checks.pending > 0) {
+    const activeSummary = visibleCheckSummary(counts, [
+      'in_progress',
+      'queued',
+      'successful',
+    ]);
     return {
       title: "Some checks haven't completed yet",
-      detail: `${snapshot.checks.pending} pending, ${snapshot.checks.successful} successful checks.`,
+      detail: activeSummary
+        ? `${activeSummary}.`
+        : 'Checks have not completed.',
+      tone: 'warn',
+    };
+  }
+  if (mergeable === 'behind') {
+    return {
+      title: 'This branch is behind the base branch',
+      detail: 'Update the branch before this pull request can merge.',
       tone: 'warn',
     };
   }
   return {
     title: 'This pull request is ready to merge',
-    detail: `${snapshot.checks.successful} successful check${snapshot.checks.successful === 1 ? '' : 's'} and no merge conflicts.`,
+    detail: `${counts.successful} successful check${counts.successful === 1 ? '' : 's'} and no merge conflicts.`,
     tone: 'ok',
   };
 }
@@ -114,7 +165,8 @@ export function PrReadinessOverview({
   onShowComments: () => void;
   onShowChecks: () => void;
 }): React.JSX.Element {
-  const state = readiness(snapshot);
+  const counts = checkCounts(snapshot.checks.checks);
+  const state = readiness(snapshot, counts);
   const approvals = snapshot.reviews.filter(
     (review) => review.state === 'approved',
   ).length;
@@ -154,18 +206,21 @@ export function PrReadinessOverview({
         >
           <span className="text-xs font-semibold text-fg-1">Checks</span>
           <span className="ml-1.5 text-xs text-fg-3">
-            {snapshot.checks.failed > 0
-              ? `${snapshot.checks.failed} failing`
-              : snapshot.checks.pending > 0
-                ? `${snapshot.checks.pending} pending`
-                : 'Passing'}
+            {counts.failed > 0
+              ? `${counts.failed} failing`
+              : counts.in_progress > 0
+                ? `${counts.in_progress} in progress`
+                : counts.queued > 0
+                  ? `${counts.queued} queued`
+                  : 'Passing'}
           </span>
           <ProgressBar
             values={[
-              { value: snapshot.checks.successful, className: 'bg-ok' },
-              { value: snapshot.checks.pending, className: 'bg-warn' },
-              { value: snapshot.checks.skipped, className: 'bg-fg-3' },
-              { value: snapshot.checks.failed, className: 'bg-danger' },
+              { value: counts.successful, className: 'bg-ok' },
+              { value: counts.in_progress, className: 'bg-accent' },
+              { value: counts.queued, className: 'bg-warn' },
+              { value: counts.skipped, className: 'bg-fg-3' },
+              { value: counts.failed, className: 'bg-danger' },
             ]}
           />
         </button>
@@ -285,14 +340,25 @@ export function PrCommitsView({
 
 const CHECK_GROUPS = [
   { key: 'failed', label: 'failing', Icon: XCircle, iconClass: 'text-danger' },
-  { key: 'pending', label: 'pending', Icon: Clock3, iconClass: 'text-warn' },
+  {
+    key: 'in_progress',
+    label: 'in progress',
+    Icon: LoaderCircle,
+    iconClass: 'animate-spin text-accent motion-reduce:animate-none',
+  },
+  { key: 'queued', label: 'queued', Icon: Clock3, iconClass: 'text-warn' },
+  {
+    key: 'skipped',
+    label: 'skipped',
+    Icon: CircleSlash2,
+    iconClass: 'text-fg-3',
+  },
   {
     key: 'successful',
     label: 'successful',
     Icon: CheckCircle2,
     iconClass: 'text-ok',
   },
-  { key: 'skipped', label: 'skipped', Icon: CircleDot, iconClass: 'text-fg-3' },
 ] as const;
 
 export function PrChecksView({
@@ -300,6 +366,14 @@ export function PrChecksView({
 }: {
   snapshot: PullRequestWorkspaceSnapshot;
 }): React.JSX.Element {
+  const counts = checkCounts(snapshot.checks.checks);
+  const summary = visibleCheckSummary(counts, [
+    'failed',
+    'in_progress',
+    'queued',
+    'skipped',
+    'successful',
+  ]);
   return (
     <section
       className="overflow-hidden rounded-4 border border-border-1 bg-surface-card shadow-1"
@@ -309,9 +383,8 @@ export function PrChecksView({
         <h2 className="font-display text-md font-semibold text-fg-1">
           Checks for this pull request
         </h2>
-        <p className="mt-0.5 text-xs text-fg-3">
-          {snapshot.checks.successful} successful, {snapshot.checks.pending}{' '}
-          pending, {snapshot.checks.failed} failing.
+        <p className="mt-0.5 text-xs text-fg-3" aria-live="polite">
+          {summary ? `${summary}.` : 'No checks reported.'}
         </p>
       </header>
       <div className="p-3">

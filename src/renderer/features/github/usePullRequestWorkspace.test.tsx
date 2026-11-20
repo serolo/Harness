@@ -70,6 +70,35 @@ function snapshot(
   };
 }
 
+function snapshotWithChecks(
+  workspaceId: string,
+  itemId: string,
+  statuses: Array<'queued' | 'in_progress' | 'completed'>,
+): PullRequestWorkspaceSnapshot {
+  const base = snapshot(workspaceId, itemId);
+  const checks = statuses.map((status, index) => ({
+    id: `${workspaceId}-check-${index}`,
+    name: `check ${index}`,
+    status,
+    conclusion: status === 'completed' ? ('success' as const) : null,
+    required: index === 0,
+  }));
+  const active = checks.filter((check) => check.status !== 'completed').length;
+
+  return {
+    ...base,
+    checks: {
+      state: active > 0 ? 'pending' : 'success',
+      total: checks.length,
+      successful: checks.length - active,
+      pending: active,
+      failed: 0,
+      skipped: 0,
+      checks,
+    },
+  };
+}
+
 function installApi(invoke: ReturnType<typeof vi.fn>): void {
   (window as unknown as { api: unknown }).api = {
     invoke,
@@ -87,11 +116,158 @@ function wrapper({ children }: { children: ReactNode }): React.JSX.Element {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   delete (window as unknown as { api?: unknown }).api;
 });
 
 describe('usePullRequestWorkspace', () => {
+  it('polls every 15 seconds while queued or in-progress checks exist and stops once all checks are terminal', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const invoke = vi
+      .fn()
+      .mockResolvedValueOnce(
+        snapshotWithChecks('ws-1', 'active', ['queued', 'in_progress']),
+      )
+      .mockResolvedValueOnce(
+        snapshotWithChecks('ws-1', 'complete', ['completed', 'completed']),
+      );
+    installApi(invoke);
+
+    const { result } = renderHook(() => usePullRequestWorkspace('ws-1', 42), {
+      wrapper,
+    });
+    await waitFor(() =>
+      expect(result.current.snapshot?.checks.pending).toBe(2),
+    );
+
+    await act(async () => vi.advanceTimersByTimeAsync(15_000));
+    await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+    expect(result.current.snapshot?.checks.pending).toBe(0);
+
+    await act(async () => vi.advanceTimersByTimeAsync(45_000));
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops polling after an automatic refresh fails and retains the last successful snapshot', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const invoke = vi
+      .fn()
+      .mockResolvedValueOnce(
+        snapshotWithChecks('ws-1', 'active', ['in_progress']),
+      )
+      .mockRejectedValueOnce(new Error('GitHub rate limited the refresh'));
+    installApi(invoke);
+
+    const { result } = renderHook(() => usePullRequestWorkspace('ws-1', 42), {
+      wrapper,
+    });
+    await waitFor(() =>
+      expect(result.current.snapshot?.checks.pending).toBe(1),
+    );
+
+    await act(async () => vi.advanceTimersByTimeAsync(15_000));
+    await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+    expect(result.current.snapshot?.activity.items[0]?.id).toBe('active');
+    expect(result.current.error?.message).toBe(
+      'GitHub rate limited the refresh',
+    );
+
+    await act(async () => vi.advanceTimersByTimeAsync(45_000));
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not overlap an unresolved polling request with another interval', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let resolveRefresh!: (value: PullRequestWorkspaceSnapshot) => void;
+    const refresh = new Promise<PullRequestWorkspaceSnapshot>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    const invoke = vi
+      .fn()
+      .mockResolvedValueOnce(
+        snapshotWithChecks('ws-1', 'active', ['queued', 'in_progress']),
+      )
+      .mockReturnValueOnce(refresh);
+    installApi(invoke);
+
+    const { result } = renderHook(() => usePullRequestWorkspace('ws-1', 42), {
+      wrapper,
+    });
+    await waitFor(() =>
+      expect(result.current.snapshot?.checks.pending).toBe(2),
+    );
+
+    await act(async () => vi.advanceTimersByTimeAsync(15_000));
+    await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+    await act(async () => vi.advanceTimersByTimeAsync(45_000));
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveRefresh(
+        snapshotWithChecks('ws-1', 'complete', ['completed', 'completed']),
+      );
+      await refresh;
+    });
+    await waitFor(() =>
+      expect(result.current.snapshot?.checks.pending).toBe(0),
+    );
+  });
+
+  it('cancels active-check polling when the hook unmounts', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const invoke = vi
+      .fn()
+      .mockResolvedValue(snapshotWithChecks('ws-1', 'active', ['in_progress']));
+    installApi(invoke);
+
+    const { result, unmount } = renderHook(
+      () => usePullRequestWorkspace('ws-1', 42),
+      { wrapper },
+    );
+    await waitFor(() =>
+      expect(result.current.snapshot?.checks.pending).toBe(1),
+    );
+    unmount();
+
+    await act(async () => vi.advanceTimersByTimeAsync(45_000));
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not continue polling the previous pull request after its identity changes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const invoke = vi.fn((_channel: string, request: { workspaceId: string }) =>
+      Promise.resolve(
+        request.workspaceId === 'ws-old'
+          ? snapshotWithChecks('ws-old', 'old', ['queued'])
+          : snapshotWithChecks('ws-new', 'new', ['completed']),
+      ),
+    );
+    installApi(invoke);
+
+    const { result, rerender } = renderHook(
+      ({ workspaceId }) => usePullRequestWorkspace(workspaceId, 42),
+      { initialProps: { workspaceId: 'ws-old' }, wrapper },
+    );
+    await waitFor(() =>
+      expect(result.current.snapshot?.workspaceId).toBe('ws-old'),
+    );
+
+    rerender({ workspaceId: 'ws-new' });
+    await waitFor(() =>
+      expect(result.current.snapshot?.workspaceId).toBe('ws-new'),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(45_000));
+
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke).toHaveBeenNthCalledWith(1, 'github:getPrWorkspace', {
+      workspaceId: 'ws-old',
+    });
+    expect(invoke).toHaveBeenNthCalledWith(2, 'github:getPrWorkspace', {
+      workspaceId: 'ws-new',
+    });
+  });
+
   it('deduplicates cursor activity and keeps pagination workspace-scoped', async () => {
     const invoke = vi.fn((channel: string) => {
       if (channel === 'github:getPrWorkspace')

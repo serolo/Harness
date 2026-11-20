@@ -256,6 +256,7 @@ export function WorkspaceItem({
   const [contextOpenedFromActions, setContextOpenedFromActions] =
     useState(false);
   const actionsButtonRef = useRef<HTMLButtonElement>(null);
+  const actionsMenuOpen = contextOpenedFromActions && contextPoint !== null;
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameDraft, setRenameDraft] = useState(workspace.name);
   const [renameBranch, setRenameBranch] = useState(false);
@@ -402,7 +403,7 @@ export function WorkspaceItem({
       }}
     >
       <div
-        className={`group flex items-center rounded-2 transition-colors duration-fast ease-out ${
+        className={`group flex w-full items-center rounded-2 transition-colors duration-fast ease-out ${
           isSelected ? 'bg-bg-3 text-fg-1' : 'text-fg-2 hover:bg-bg-3'
         }`}
       >
@@ -410,7 +411,7 @@ export function WorkspaceItem({
           type="button"
           onClick={handleSelect}
           aria-current={isSelected ? 'true' : undefined}
-          className="min-w-0 flex-1 rounded-2 px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+          className="min-w-0 flex-1 rounded-2 py-1.5 pl-6 pr-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
         >
           <div className="flex items-center gap-2">
             {pullRequest ? (
@@ -455,7 +456,10 @@ export function WorkspaceItem({
                 {isArchiving ? 'archiving' : 'creating'}
               </span>
             ) : (
-              <StatusBadge status={workspace.status} />
+              <StatusBadge
+                status={workspace.status}
+                forceHidden={actionsMenuOpen}
+              />
             )}
           </div>
         </button>
@@ -486,11 +490,11 @@ export function WorkspaceItem({
               setContextOpenedFromActions(true);
               setContextPoint({ x: rect.right, y: rect.bottom });
             }}
-            className="mr-1.5 rounded-1 p-1.5 text-fg-3 opacity-0 transition-all duration-fast ease-out hover:bg-bg-3 hover:text-fg-1 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            className={`mr-1.5 rounded-1 p-1.5 text-fg-3 transition-all duration-fast ease-out hover:bg-bg-3 hover:text-fg-1 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${actionsMenuOpen ? 'opacity-100' : 'opacity-0'}`}
             data-testid="workspace-more-actions"
             aria-label={`More actions for workspace ${workspace.name}`}
             aria-haspopup="menu"
-            aria-expanded={contextOpenedFromActions && contextPoint !== null}
+            aria-expanded={actionsMenuOpen}
             title="More actions"
           >
             <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />

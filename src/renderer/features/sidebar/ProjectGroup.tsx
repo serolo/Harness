@@ -91,11 +91,11 @@ export function ProjectGroup({
 
   return (
     <section data-testid="project-group" data-project-id={project.id}>
-      <div className="group flex items-center rounded-2">
+      <div className="group flex w-full items-center rounded-2 transition-colors hover:bg-bg-3">
         <button
           type="button"
           onClick={() => setExpanded((current) => !current)}
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-1 px-2 py-2 text-left text-xs font-semibold text-fg-2 transition-colors hover:bg-bg-3 hover:text-fg-1"
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-2 px-2 py-2 text-left text-xs font-semibold text-fg-2 outline-none transition-colors hover:text-fg-1 focus-visible:ring-2 focus-visible:ring-focus-ring"
           aria-expanded={expanded}
           aria-controls={workspaceRegionId}
           aria-label={`${expanded ? 'Collapse' : 'Expand'} project ${project.name}`}
@@ -116,14 +116,11 @@ export function ProjectGroup({
             />
           )}
           <span className="min-w-0 flex-1 truncate">{project.name}</span>
-          <span className="text-2xs font-normal tabular-nums text-fg-3">
-            {visibleWorkspaces.length}
-          </span>
         </button>
         <button
           type="button"
           onClick={() => onNewWorkspace(project.id)}
-          className="mr-1 rounded-1 p-1.5 text-fg-3 transition-colors hover:bg-bg-4 hover:text-fg-1"
+          className="mr-1 rounded-1 p-1.5 text-fg-3 opacity-0 transition-all hover:bg-bg-4 hover:text-fg-1 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
           aria-label={`New workspace in ${project.name}`}
           title="New workspace"
           data-testid="project-new-workspace"
@@ -133,7 +130,7 @@ export function ProjectGroup({
         <button
           type="button"
           onClick={() => void handleRemoveProject()}
-          className="mr-1 rounded-1 p-1.5 text-fg-3 opacity-0 transition-all hover:bg-danger-muted hover:text-danger focus:opacity-100 group-hover:opacity-100"
+          className="mr-1 rounded-1 p-1.5 text-fg-3 opacity-0 transition-all hover:bg-danger-muted hover:text-danger group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
           aria-label={`Remove project ${project.name}`}
           title={
             visibleWorkspaces.length > 0
@@ -148,14 +145,13 @@ export function ProjectGroup({
 
       <div
         id={workspaceRegionId}
-        className="ml-2 pl-2"
         data-testid="project-workspaces"
         hidden={!expanded}
       >
         {isLoading ? (
-          <p className="px-2 py-2 text-xs text-fg-3">Loading sessions…</p>
+          <p className="py-2 pl-6 pr-2 text-xs text-fg-3">Loading sessions…</p>
         ) : visibleWorkspaces.length === 0 ? (
-          <p className="px-2 py-2 text-xs text-fg-3">No sessions yet.</p>
+          <p className="py-2 pl-6 pr-2 text-xs text-fg-3">No sessions yet.</p>
         ) : (
           <ul className="flex flex-col gap-0.5">
             {visibleWorkspaces.map((workspace) => (

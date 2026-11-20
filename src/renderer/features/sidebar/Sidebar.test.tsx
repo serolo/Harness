@@ -219,10 +219,10 @@ describe('Sidebar project tree', () => {
       within(projectGroups[0]).getByTestId('project-folder-icon'),
     ).toHaveAttribute('data-icon', 'folder');
     expect(within(projectGroups[0]).getByText('my-repo')).toBeVisible();
-    expect(within(projectGroups[0]).getByText('1')).toBeVisible();
+    expect(collapsedToggle).toHaveTextContent(/^my-repo$/);
     expect(
       within(projectGroups[0]).getByLabelText('New workspace in my-repo'),
-    ).toBeVisible();
+    ).toBeInTheDocument();
     expect(
       within(projectGroups[0]).getByLabelText('Remove project my-repo'),
     ).toBeInTheDocument();
@@ -240,6 +240,45 @@ describe('Sidebar project tree', () => {
     for (const workspaceList of screen.getAllByTestId('project-workspaces')) {
       expect(workspaceList).not.toHaveClass('border-l');
     }
+  });
+
+  it('uses full-width project rows with hover actions and inner workspace indentation', async () => {
+    installApi([PROJECT_ONE], [WORKSPACE_ONE]);
+    renderSidebar();
+
+    await screen.findByText('paris');
+    const projectGroup = screen.getByTestId('project-group');
+    const projectToggle = within(projectGroup).getByRole('button', {
+      name: 'Collapse project my-repo',
+    });
+    const projectHeader = projectToggle.parentElement;
+    expect(projectHeader).not.toBeNull();
+    expect(projectHeader).toHaveClass('w-full', 'hover:bg-bg-3');
+    expect(projectToggle).toHaveTextContent(/^my-repo$/);
+
+    const newWorkspace = within(projectGroup).getByRole('button', {
+      name: 'New workspace in my-repo',
+    });
+    const removeProject = within(projectGroup).getByRole('button', {
+      name: 'Remove project my-repo',
+    });
+    for (const action of [newWorkspace, removeProject]) {
+      expect(action).toHaveClass(
+        'opacity-0',
+        'group-hover:opacity-100',
+        'group-focus-within:opacity-100',
+        'focus-visible:opacity-100',
+      );
+    }
+
+    const workspaceRegion =
+      within(projectGroup).getByTestId('project-workspaces');
+    expect(workspaceRegion).not.toHaveClass('ml-2', 'pl-2');
+
+    fireEvent.click(newWorkspace);
+
+    expect(projectToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 
   it('keeps workspace observers mounted while a project is collapsed', async () => {

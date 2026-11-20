@@ -95,6 +95,10 @@ describe('WorkspaceItem context menu', () => {
     const spinner = screen.getByTestId('workspace-status-indicator');
     expect(spinner).toHaveAccessibleName('Status: working');
     expect(spinner).toHaveClass('animate-spin', 'h-3.5', 'w-3.5', 'text-fg-3');
+    expect(spinner).toHaveClass(
+      'group-hover:opacity-0',
+      'group-focus-within:opacity-0',
+    );
     expect(screen.queryByText('working')).not.toBeInTheDocument();
     working.unmount();
 
@@ -102,6 +106,10 @@ describe('WorkspaceItem context menu', () => {
     const readyDot = screen.getByTestId('workspace-status-indicator');
     expect(readyDot).toHaveAccessibleName('Status: ready');
     expect(readyDot).toHaveClass('h-2.5', 'w-2.5', 'rounded-full', 'bg-accent');
+    expect(readyDot).toHaveClass(
+      'group-hover:opacity-0',
+      'group-focus-within:opacity-0',
+    );
     expect(screen.queryByText('attention')).not.toBeInTheDocument();
   });
 
@@ -111,14 +119,70 @@ describe('WorkspaceItem context menu', () => {
     const selectionButton = screen.getByText('paris').closest('button');
     expect(selectionButton).not.toBeNull();
     const row = selectionButton!.parentElement;
-    expect(row).toHaveClass('bg-bg-3', 'text-fg-1');
+    expect(row).toHaveClass('w-full', 'bg-bg-3', 'text-fg-1');
     expect(row).not.toHaveClass('border-accent-border', 'bg-accent-muted');
     expect(row?.className).not.toContain(
       'shadow-[inset_2px_0_0_var(--accent)]',
     );
-    expect(selectionButton!).toHaveClass('py-1.5');
+    expect(selectionButton!).toHaveClass('pl-6', 'pr-2', 'py-1.5');
+    expect(selectionButton!).not.toHaveClass('px-2');
     expect(selectionButton!).not.toHaveClass('py-2');
   });
+
+  it('only swaps the lifecycle marker for More while preserving other row indicators', () => {
+    renderItem({
+      ...WORKSPACE,
+      status: 'needs_attention',
+      isUnread: true,
+      isPinned: true,
+    });
+
+    const lifecycle = screen.getByTestId('workspace-status-indicator');
+    expect(lifecycle).toHaveClass(
+      'group-hover:opacity-0',
+      'group-focus-within:opacity-0',
+    );
+    expect(screen.getByTestId('workspace-more-actions')).toHaveClass(
+      'group-hover:opacity-100',
+      'group-focus-within:opacity-100',
+    );
+    expect(screen.getByTestId('workspace-unread-dot')).not.toHaveClass(
+      'group-hover:opacity-0',
+      'group-focus-within:opacity-0',
+    );
+    expect(screen.getByTestId('workspace-pinned-icon')).not.toHaveClass(
+      'group-hover:opacity-0',
+      'group-focus-within:opacity-0',
+    );
+  });
+
+  it.each([
+    { status: 'needs_attention' as const, label: 'Ready' },
+    { status: 'working' as const, label: 'working' },
+  ])(
+    'keeps More visible and $label hidden while its menu owns focus',
+    ({ status }) => {
+      renderItem({ ...WORKSPACE, status });
+
+      const lifecycle = screen.getByTestId('workspace-status-indicator');
+      const actions = screen.getByRole('button', {
+        name: 'More actions for workspace paris',
+      });
+
+      fireEvent.click(actions);
+
+      expect(actions).toHaveAttribute('aria-expanded', 'true');
+      expect(screen.getAllByRole('menuitem')[0]).toHaveFocus();
+      expect(actions).toHaveClass('opacity-100');
+      expect(lifecycle).toHaveClass('opacity-0');
+
+      fireEvent.keyDown(document, { key: 'Escape' });
+
+      expect(actions).toHaveAttribute('aria-expanded', 'false');
+      expect(actions).not.toHaveClass('opacity-100');
+      expect(lifecycle).not.toHaveClass('opacity-0');
+    },
+  );
 
   it('opens the existing workspace menu from a hover/focus dots action without selecting', () => {
     const onSelect = vi.fn();

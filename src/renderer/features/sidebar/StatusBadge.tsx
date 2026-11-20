@@ -5,6 +5,7 @@ import type { WorkspaceStatus } from '@shared/models';
 
 export interface StatusBadgeProps {
   status: WorkspaceStatus;
+  forceHidden?: boolean;
 }
 
 /**
@@ -13,13 +14,14 @@ export interface StatusBadgeProps {
  */
 export function StatusBadge({
   status,
+  forceHidden = false,
 }: StatusBadgeProps): React.JSX.Element | null {
   if (status === 'idle') return null;
 
   if (status === 'working') {
     return (
       <LoaderCircle
-        className="h-3.5 w-3.5 shrink-0 animate-spin text-fg-3 motion-reduce:animate-none"
+        className={`h-3.5 w-3.5 shrink-0 animate-spin text-fg-3 transition-opacity group-hover:opacity-0 group-focus-within:opacity-0 motion-reduce:animate-none ${forceHidden ? 'opacity-0' : 'opacity-100'}`}
         aria-label="Status: working"
         data-status={status}
         data-testid="workspace-status-indicator"
@@ -36,7 +38,7 @@ export function StatusBadge({
 
   return (
     <span
-      className={`h-2.5 w-2.5 shrink-0 rounded-full ${presentation.className}`}
+      className={`h-2.5 w-2.5 shrink-0 rounded-full ${presentation.className} ${status === 'needs_attention' ? `transition-opacity group-hover:opacity-0 group-focus-within:opacity-0 ${forceHidden ? 'opacity-0' : 'opacity-100'}` : ''}`}
       aria-label={`Status: ${presentation.label}`}
       data-status={status}
       data-testid="workspace-status-indicator"

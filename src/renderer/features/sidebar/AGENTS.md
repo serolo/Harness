@@ -12,6 +12,9 @@
 - Keep workspace rows compact and neutral. Idle has no lifecycle marker, working uses an accessible
   spinner, and needs-attention is presented as the accessible ready dot. Active workspace actions
   live in the hover/focus More menu; archived Restore remains inline.
+- Project and workspace hover/selection surfaces span the full row. Indent workspace labels inside
+  their navigation button, not with an outer list margin. Project actions reserve stable slots but
+  appear only on hover/focus; Ready and working markers fade while the workspace More action shows.
 - Recents is a renderer-local shortcut list of the ten most recently selected active workspaces.
   Persist its unique IDs locally, keep it collapsible, and never duplicate workspace-side queries or
   destructive actions in the shortcut rows.

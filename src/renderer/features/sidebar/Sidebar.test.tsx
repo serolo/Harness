@@ -168,17 +168,146 @@ describe('Sidebar project tree', () => {
     expect(screen.getAllByTestId('project-group')).toHaveLength(2);
   });
 
-  it('keeps every project open and shows all active sessions at once', async () => {
+  it('opens every project by default and toggles project folders independently', async () => {
     installApi([PROJECT_ONE, PROJECT_TWO], [WORKSPACE_ONE, WORKSPACE_TWO]);
     renderSidebar();
 
     expect(await screen.findByText('paris')).toBeInTheDocument();
     expect(await screen.findByText('tokyo')).toBeInTheDocument();
-    expect(screen.queryByTestId('project-toggle')).not.toBeInTheDocument();
+    const projectGroups = screen.getAllByTestId('project-group');
+    const firstProjectToggle = within(projectGroups[0]).getByRole('button', {
+      name: 'Collapse project my-repo',
+    });
+    const secondProjectToggle = within(projectGroups[1]).getByRole('button', {
+      name: 'Collapse project second-repo',
+    });
+    expect(firstProjectToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(secondProjectToggle).toHaveAttribute('aria-expanded', 'true');
+    const firstWorkspaceRegionId =
+      firstProjectToggle.getAttribute('aria-controls');
+    const secondWorkspaceRegionId =
+      secondProjectToggle.getAttribute('aria-controls');
+    expect(firstWorkspaceRegionId).toMatch(/^project-workspaces-/);
+    expect(secondWorkspaceRegionId).toMatch(/^project-workspaces-/);
+    expect(firstWorkspaceRegionId).not.toBe(secondWorkspaceRegionId);
+    expect(
+      projectGroups[0].querySelector(`#${firstWorkspaceRegionId}`),
+    ).toBeInTheDocument();
+    expect(
+      projectGroups[1].querySelector(`#${secondWorkspaceRegionId}`),
+    ).toBeInTheDocument();
+    expect(
+      within(projectGroups[0]).getByTestId('project-folder-icon'),
+    ).toHaveAttribute('data-icon', 'folder-open');
+    expect(
+      within(projectGroups[1]).getByTestId('project-folder-icon'),
+    ).toHaveAttribute('data-icon', 'folder-open');
+
+    fireEvent.click(firstProjectToggle);
+
+    expect(within(projectGroups[0]).getByText('paris')).not.toBeVisible();
+    expect(
+      within(projectGroups[0]).getByTestId('project-workspaces'),
+    ).toHaveAttribute('hidden');
+    expect(screen.getByText('tokyo')).toBeInTheDocument();
+    expect(secondProjectToggle).toHaveAttribute('aria-expanded', 'true');
+    const collapsedToggle = within(projectGroups[0]).getByRole('button', {
+      name: 'Expand project my-repo',
+    });
+    expect(collapsedToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      within(projectGroups[0]).getByTestId('project-folder-icon'),
+    ).toHaveAttribute('data-icon', 'folder');
+    expect(within(projectGroups[0]).getByText('my-repo')).toBeVisible();
+    expect(within(projectGroups[0]).getByText('1')).toBeVisible();
+    expect(
+      within(projectGroups[0]).getByLabelText('New workspace in my-repo'),
+    ).toBeVisible();
+    expect(
+      within(projectGroups[0]).getByLabelText('Remove project my-repo'),
+    ).toBeInTheDocument();
+
+    fireEvent.click(collapsedToggle);
+
+    expect(await screen.findByText('paris')).toBeInTheDocument();
+    expect(screen.getByText('tokyo')).toBeInTheDocument();
+    expect(
+      within(projectGroups[0]).getByRole('button', {
+        name: 'Collapse project my-repo',
+      }),
+    ).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getAllByTestId('project-workspaces')).toHaveLength(2);
     for (const workspaceList of screen.getAllByTestId('project-workspaces')) {
       expect(workspaceList).not.toHaveClass('border-l');
     }
+  });
+
+  it('keeps workspace observers mounted while a project is collapsed', async () => {
+    const { invoke } = installApi([PROJECT_ONE], [WORKSPACE_ONE]);
+    const queryClient = createQueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Sidebar />
+      </QueryClientProvider>,
+    );
+
+    await screen.findByText('paris');
+    const workspacePrQuery = queryClient.getQueryCache().find({
+      queryKey: [
+        'workspace-pr',
+        WORKSPACE_ONE.id,
+        WORKSPACE_ONE.branch,
+        WORKSPACE_ONE.prNumber,
+      ],
+    });
+    expect(workspacePrQuery?.getObserversCount()).toBe(1);
+    const githubLookups = (): number =>
+      invoke.mock.calls.filter(
+        ([channel]) => channel === 'github:getWorkspacePr',
+      ).length;
+    await waitFor(() => expect(githubLookups()).toBe(1));
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Collapse project my-repo' }),
+    );
+
+    expect(screen.getByTestId('project-workspaces')).not.toBeVisible();
+    expect(workspacePrQuery?.getObserversCount()).toBe(1);
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Expand project my-repo' }),
+    );
+
+    expect(screen.getByTestId('project-workspaces')).toBeVisible();
+    expect(workspacePrQuery?.getObserversCount()).toBe(1);
+    expect(githubLookups()).toBe(1);
+  });
+
+  it('keeps the complete Projects section in the compact edge-aligned scroll region', async () => {
+    installApi([PROJECT_ONE], [WORKSPACE_ONE]);
+    renderSidebar();
+
+    await screen.findByText('paris');
+    const scrollArea = screen.getByTestId('sidebar-scroll-area');
+    expect(scrollArea).toHaveClass(
+      'sidebar-scrollbar',
+      'overflow-y-auto',
+      '-mr-3',
+      'pr-3',
+    );
+    expect(
+      scrollArea.contains(screen.getByRole('heading', { name: 'Projects' })),
+    ).toBe(true);
+    const addProjectButton = screen.getByTestId('add-project-button');
+    expect(scrollArea.contains(addProjectButton)).toBe(true);
+    expect(
+      scrollArea.contains(screen.getByRole('heading', { name: 'Recents' })),
+    ).toBe(true);
+
+    fireEvent.click(addProjectButton);
+
+    expect(scrollArea.contains(screen.getByTestId('add-project'))).toBe(true);
+    expect(screen.getByTestId('sidebar')).not.toHaveClass('sidebar-scrollbar');
   });
 
   it('restores the current workspace without hiding sibling projects', async () => {
@@ -257,9 +386,18 @@ describe('Sidebar project tree', () => {
       selectedWorkspaceId: WORKSPACE_TWO.id,
       selectedProjectId: PROJECT_TWO.id,
     });
-    expect(within(recentWorkspaceTwo!).getByRole('button')).toHaveAttribute(
-      'aria-current',
-      'true',
+    const selectedRecentButton = within(recentWorkspaceTwo!).getByRole(
+      'button',
+    );
+    expect(selectedRecentButton).toHaveAttribute('aria-current', 'true');
+    expect(selectedRecentButton).toHaveClass('bg-bg-3', 'text-fg-1', 'py-1.5');
+    expect(selectedRecentButton).not.toHaveClass(
+      'border-accent-border',
+      'bg-accent-muted',
+      'py-2',
+    );
+    expect(selectedRecentButton.className).not.toContain(
+      'shadow-[inset_2px_0_0_var(--accent)]',
     );
     expect(within(workspaceRows[1]).getAllByRole('button')[0]).toHaveAttribute(
       'aria-current',
@@ -489,7 +627,7 @@ describe('Sidebar project tree', () => {
       status: 'working',
     });
     await waitFor(() =>
-      expect(screen.getByTestId('status-badge')).toHaveAttribute(
+      expect(screen.getByTestId('workspace-status-indicator')).toHaveAttribute(
         'data-status',
         'working',
       ),

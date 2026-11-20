@@ -56,6 +56,31 @@ body,
   background-color: rgba(255, 255, 255, 0.42);
 }
 
+/* The sidebar list sits against the panel edge, so its local scroll affordance stays
+   compact without changing scrollbars elsewhere in the renderer. */
+.sidebar-scrollbar {
+  scrollbar-color: var(--border-2) transparent;
+  scrollbar-width: thin;
+}
+
+.sidebar-scrollbar::-webkit-scrollbar {
+  height: 5px;
+  width: 5px;
+}
+
+.sidebar-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.sidebar-scrollbar::-webkit-scrollbar-thumb {
+  background-color: var(--border-2);
+  border-radius: 999px;
+}
+
+.sidebar-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: var(--fg-3);
+}
+
 /* Git panes own their scrolling. Keep those local scroll affordances visible without
    surrendering a full native scrollbar gutter inside the workbench. */
 .git-file-list-scrollbar {

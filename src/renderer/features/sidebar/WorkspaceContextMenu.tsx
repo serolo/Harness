@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react';
 import { createPortal } from 'react-dom';
 import {
   Archive,
@@ -31,6 +38,8 @@ export interface WorkspaceContextMenuProps {
   onCopyLink: () => void;
   onJira: () => void;
   onArchive: () => void;
+  autoFocus?: boolean;
+  returnFocusRef?: RefObject<HTMLElement | null>;
 }
 
 const STATUS_OPTIONS: Array<{
@@ -38,12 +47,12 @@ const STATUS_OPTIONS: Array<{
   label: string;
   dotClass: string;
 }> = [
-  { status: 'idle', label: 'Ready', dotClass: 'bg-status-idle' },
+  { status: 'idle', label: 'Idle', dotClass: 'bg-status-idle' },
   { status: 'working', label: 'Working', dotClass: 'bg-status-working' },
   {
     status: 'needs_attention',
-    label: 'Needs attention',
-    dotClass: 'bg-status-attention',
+    label: 'Ready',
+    dotClass: 'bg-accent',
   },
   { status: 'running', label: 'Running', dotClass: 'bg-status-running' },
 ];
@@ -63,11 +72,19 @@ export function WorkspaceContextMenu({
   onCopyLink,
   onJira,
   onArchive,
+  autoFocus = false,
+  returnFocusRef,
 }: WorkspaceContextMenuProps): React.JSX.Element {
   const menuRef = useRef<HTMLDivElement>(null);
+  const firstItemRef = useRef<HTMLButtonElement>(null);
   const [position, setPosition] = useState(point);
   const [statusOpen, setStatusOpen] = useState(false);
   const submenuOnLeft = point.x > window.innerWidth - 520;
+
+  const closeAndReturnFocus = useCallback((): void => {
+    onClose();
+    returnFocusRef?.current?.focus();
+  }, [onClose, returnFocusRef]);
 
   useLayoutEffect(() => {
     const rect = menuRef.current?.getBoundingClientRect();
@@ -86,20 +103,28 @@ export function WorkspaceContextMenu({
   }, [point]);
 
   useEffect(() => {
+    if (autoFocus) firstItemRef.current?.focus();
+  }, [autoFocus]);
+
+  useEffect(() => {
     const closeOnPointer = (event: MouseEvent): void => {
       if (!menuRef.current?.contains(event.target as Node)) onClose();
     };
     const handleKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') return onClose();
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeAndReturnFocus();
+        return;
+      }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key.toLowerCase() === 'r') {
         event.preventDefault();
+        closeAndReturnFocus();
         onToggleUnread();
-        onClose();
       } else if (event.key.toLowerCase() === 'p') {
         event.preventDefault();
+        closeAndReturnFocus();
         onTogglePin();
-        onClose();
       }
     };
     document.addEventListener('mousedown', closeOnPointer);
@@ -108,10 +133,66 @@ export function WorkspaceContextMenu({
       document.removeEventListener('mousedown', closeOnPointer);
       document.removeEventListener('keydown', handleKey);
     };
-  }, [onClose, onTogglePin, onToggleUnread]);
+  }, [closeAndReturnFocus, onClose, onTogglePin, onToggleUnread]);
+
+  function moveFocusWithinMenu(
+    event: React.KeyboardEvent,
+    items: HTMLButtonElement[],
+  ): boolean {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+      return false;
+    }
+    if (items.length === 0) return false;
+
+    event.preventDefault();
+    const currentIndex = items.indexOf(
+      document.activeElement as HTMLButtonElement,
+    );
+    const nextIndex =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? items.length - 1
+          : event.key === 'ArrowDown'
+            ? (Math.max(currentIndex, -1) + 1) % items.length
+            : currentIndex <= 0
+              ? items.length - 1
+              : currentIndex - 1;
+    items[nextIndex]?.focus();
+    return true;
+  }
+
+  function handleMenuNavigation(event: React.KeyboardEvent): void {
+    if (
+      !(event.target instanceof HTMLElement) ||
+      event.target.dataset.menuLevel !== 'top'
+    ) {
+      return;
+    }
+    moveFocusWithinMenu(
+      event,
+      Array.from(
+        menuRef.current?.querySelectorAll<HTMLButtonElement>(
+          '[data-menu-level="top"]',
+        ) ?? [],
+      ),
+    );
+  }
+
+  function handleStatusNavigation(event: React.KeyboardEvent): void {
+    const handled = moveFocusWithinMenu(
+      event,
+      Array.from(
+        event.currentTarget.querySelectorAll<HTMLButtonElement>(
+          '[role="menuitemradio"]',
+        ),
+      ),
+    );
+    if (handled) event.stopPropagation();
+  }
 
   function run(action: () => void): void {
-    onClose();
+    closeAndReturnFocus();
     action();
   }
 
@@ -123,10 +204,13 @@ export function WorkspaceContextMenu({
       data-testid="workspace-context-menu"
       className="fixed z-50 w-72 rounded-4 border border-border-2 bg-surface-overlay p-1.5 shadow-4"
       style={{ left: position.x, top: position.y }}
+      onKeyDown={handleMenuNavigation}
     >
       <button
+        ref={firstItemRef}
         type="button"
         role="menuitem"
+        data-menu-level="top"
         className={MENU_ITEM}
         data-testid="workspace-menu-jira"
         onClick={() => run(onJira)}
@@ -140,6 +224,7 @@ export function WorkspaceContextMenu({
       <button
         type="button"
         role="menuitem"
+        data-menu-level="top"
         className={MENU_ITEM}
         data-testid="workspace-menu-unread"
         onClick={() => run(onToggleUnread)}
@@ -158,6 +243,7 @@ export function WorkspaceContextMenu({
       <button
         type="button"
         role="menuitem"
+        data-menu-level="top"
         className={MENU_ITEM}
         data-testid="workspace-menu-pin"
         onClick={() => run(onTogglePin)}
@@ -181,6 +267,7 @@ export function WorkspaceContextMenu({
         <button
           type="button"
           role="menuitem"
+          data-menu-level="top"
           aria-haspopup="menu"
           aria-expanded={statusOpen}
           className={MENU_ITEM}
@@ -196,6 +283,7 @@ export function WorkspaceContextMenu({
           <div
             role="menu"
             data-testid="workspace-status-submenu"
+            onKeyDown={handleStatusNavigation}
             className={`absolute top-0 w-52 rounded-3 border border-border-2 bg-surface-overlay p-1.5 shadow-4 ${
               submenuOnLeft ? 'right-[calc(100%-4px)]' : 'left-[calc(100%-4px)]'
             }`}
@@ -229,6 +317,7 @@ export function WorkspaceContextMenu({
       <button
         type="button"
         role="menuitem"
+        data-menu-level="top"
         className={MENU_ITEM}
         data-testid="workspace-menu-rename"
         onClick={() => run(onRename)}
@@ -240,6 +329,7 @@ export function WorkspaceContextMenu({
       <button
         type="button"
         role="menuitem"
+        data-menu-level="top"
         className={MENU_ITEM}
         data-testid="workspace-menu-copy-link"
         onClick={() => run(onCopyLink)}
@@ -253,6 +343,7 @@ export function WorkspaceContextMenu({
       <button
         type="button"
         role="menuitem"
+        data-menu-level="top"
         className={`${MENU_ITEM} text-fg-2 hover:text-fg-1`}
         data-testid="workspace-menu-archive"
         onClick={() => run(onArchive)}

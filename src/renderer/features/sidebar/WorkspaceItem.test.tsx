@@ -34,6 +34,7 @@ const WORKSPACE: Workspace = {
 function renderItem(
   workspace: Workspace = WORKSPACE,
   isSelected = false,
+  onSelect: (id: string) => void = () => {},
 ): ReturnType<typeof render> {
   return render(
     <QueryClientProvider client={createQueryClient()}>
@@ -41,7 +42,7 @@ function renderItem(
         <WorkspaceItem
           workspace={workspace}
           isSelected={isSelected}
-          onSelect={() => {}}
+          onSelect={onSelect}
         />
       </ul>
     </QueryClientProvider>,
@@ -76,14 +77,184 @@ function installWorkspaceUpdateApi(): ReturnType<typeof vi.fn> {
 }
 
 describe('WorkspaceItem context menu', () => {
-  it('shows only the workspace name and status in the list row', () => {
+  it('keeps an idle workspace visually quiet', () => {
     renderItem();
 
     expect(screen.getByText('paris')).toBeInTheDocument();
-    expect(screen.getByText('idle')).toBeInTheDocument();
+    expect(screen.queryByText('idle')).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('workspace-status-indicator'),
+    ).not.toBeInTheDocument();
     expect(screen.queryByText('agent/paris')).not.toBeInTheDocument();
     expect(screen.queryByText('Claude Code')).not.toBeInTheDocument();
     expect(screen.queryByText(':3001')).not.toBeInTheDocument();
+  });
+
+  it('uses compact accessible lifecycle indicators instead of status text', () => {
+    const working = renderItem({ ...WORKSPACE, status: 'working' });
+    const spinner = screen.getByTestId('workspace-status-indicator');
+    expect(spinner).toHaveAccessibleName('Status: working');
+    expect(spinner).toHaveClass('animate-spin', 'h-3.5', 'w-3.5', 'text-fg-3');
+    expect(screen.queryByText('working')).not.toBeInTheDocument();
+    working.unmount();
+
+    renderItem({ ...WORKSPACE, status: 'needs_attention' });
+    const readyDot = screen.getByTestId('workspace-status-indicator');
+    expect(readyDot).toHaveAccessibleName('Status: ready');
+    expect(readyDot).toHaveClass('h-2.5', 'w-2.5', 'rounded-full', 'bg-accent');
+    expect(screen.queryByText('attention')).not.toBeInTheDocument();
+  });
+
+  it('uses a compact neutral selected-row treatment', () => {
+    renderItem(WORKSPACE, true);
+
+    const selectionButton = screen.getByText('paris').closest('button');
+    expect(selectionButton).not.toBeNull();
+    const row = selectionButton!.parentElement;
+    expect(row).toHaveClass('bg-bg-3', 'text-fg-1');
+    expect(row).not.toHaveClass('border-accent-border', 'bg-accent-muted');
+    expect(row?.className).not.toContain(
+      'shadow-[inset_2px_0_0_var(--accent)]',
+    );
+    expect(selectionButton!).toHaveClass('py-1.5');
+    expect(selectionButton!).not.toHaveClass('py-2');
+  });
+
+  it('opens the existing workspace menu from a hover/focus dots action without selecting', () => {
+    const onSelect = vi.fn();
+    renderItem(WORKSPACE, false, onSelect);
+
+    expect(screen.queryByTestId('archive-btn')).not.toBeInTheDocument();
+    const actions = screen.getByRole('button', {
+      name: 'More actions for workspace paris',
+    });
+    expect(actions).toHaveClass(
+      'opacity-0',
+      'group-hover:opacity-100',
+      'group-focus-within:opacity-100',
+    );
+
+    actions.focus();
+    expect(actions).toHaveFocus();
+    fireEvent.click(actions);
+
+    expect(onSelect).not.toHaveBeenCalled();
+    const menu = screen.getByTestId('workspace-context-menu');
+    expect(menu).toBeInTheDocument();
+    expect(screen.getByTestId('workspace-menu-archive')).toBeInTheDocument();
+    expect(screen.getAllByRole('menuitem')[0]).toHaveFocus();
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    expect(
+      screen.queryByTestId('workspace-context-menu'),
+    ).not.toBeInTheDocument();
+    expect(actions).toHaveFocus();
+  });
+
+  it('supports standard keyboard navigation across top-level dots-menu actions', () => {
+    renderItem();
+    const actions = screen.getByRole('button', {
+      name: 'More actions for workspace paris',
+    });
+    fireEvent.click(actions);
+    const items = screen.getAllByRole('menuitem');
+    expect(items[0]).toHaveFocus();
+
+    fireEvent.keyDown(items[0], { key: 'ArrowDown' });
+    expect(items[1]).toHaveFocus();
+
+    fireEvent.keyDown(items[1], { key: 'End' });
+    expect(items.at(-1)).toHaveFocus();
+
+    fireEvent.keyDown(items.at(-1)!, { key: 'ArrowUp' });
+    expect(items.at(-2)).toHaveFocus();
+
+    fireEvent.keyDown(items.at(-2)!, { key: 'Home' });
+    expect(items[0]).toHaveFocus();
+  });
+
+  it('keeps arrow and boundary-key navigation inside the status submenu', () => {
+    renderItem();
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'More actions for workspace paris',
+      }),
+    );
+    fireEvent.click(screen.getByTestId('workspace-menu-status'));
+    const statusItems = screen.getAllByRole('menuitemradio');
+    statusItems[0].focus();
+
+    fireEvent.keyDown(statusItems[0], { key: 'ArrowDown' });
+    expect(statusItems[1]).toHaveFocus();
+
+    fireEvent.keyDown(statusItems[1], { key: 'End' });
+    expect(statusItems.at(-1)).toHaveFocus();
+
+    fireEvent.keyDown(statusItems.at(-1)!, { key: 'ArrowUp' });
+    expect(statusItems.at(-2)).toHaveFocus();
+
+    fireEvent.keyDown(statusItems.at(-2)!, { key: 'Home' });
+    expect(statusItems[0]).toHaveFocus();
+    expect(screen.getByTestId('workspace-status-submenu')).toContainElement(
+      document.activeElement as HTMLElement | null,
+    );
+  });
+
+  it('returns focus to the dots trigger after shortcuts and normal menu actions', async () => {
+    const invoke = installWorkspaceUpdateApi();
+    renderItem();
+    const actions = screen.getByRole('button', {
+      name: 'More actions for workspace paris',
+    });
+
+    fireEvent.click(actions);
+    fireEvent.keyDown(document, { key: 'r' });
+    expect(
+      screen.queryByTestId('workspace-context-menu'),
+    ).not.toBeInTheDocument();
+    expect(actions).toHaveFocus();
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('workspace:update', {
+        id: 'ws-1',
+        isUnread: true,
+      }),
+    );
+
+    fireEvent.click(actions);
+    fireEvent.keyDown(document, { key: 'p' });
+    expect(
+      screen.queryByTestId('workspace-context-menu'),
+    ).not.toBeInTheDocument();
+    expect(actions).toHaveFocus();
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('workspace:update', {
+        id: 'ws-1',
+        isPinned: true,
+      }),
+    );
+
+    fireEvent.click(actions);
+    fireEvent.click(screen.getByTestId('workspace-menu-unread'));
+    expect(
+      screen.queryByTestId('workspace-context-menu'),
+    ).not.toBeInTheDocument();
+    expect(actions).toHaveFocus();
+  });
+
+  it('names the needs-attention status Ready and uses the same blue swatch', () => {
+    renderItem();
+    fireEvent.contextMenu(screen.getByTestId('workspace-item'));
+    fireEvent.click(screen.getByTestId('workspace-menu-status'));
+
+    const ready = screen.getByTestId('workspace-status-needs_attention');
+    expect(ready).toHaveTextContent('Ready');
+    expect(ready).not.toHaveTextContent('Needs attention');
+    expect(ready.querySelector('span')).toHaveClass(
+      'h-2.5',
+      'w-2.5',
+      'bg-accent',
+    );
   });
 
   it.each([
@@ -543,6 +714,37 @@ describe('WorkspaceItem context menu', () => {
 });
 
 describe('WorkspaceItem archive safety', () => {
+  it('keeps Restore as the only archived-row action and restores after confirmation', async () => {
+    const invoke = vi.fn(() => Promise.resolve(undefined));
+    (window as unknown as { api: unknown }).api = {
+      invoke,
+      on: vi.fn(),
+      stream: vi.fn(),
+    };
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderItem({
+      ...WORKSPACE,
+      status: 'archived',
+      archivedAt: 2,
+    });
+
+    expect(screen.getByTestId('restore-btn')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', {
+        name: 'More actions for workspace paris',
+      }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('restore-btn'));
+
+    expect(confirm).toHaveBeenCalledWith(
+      'Restore workspace "paris" using its preserved checkout?',
+    );
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('workspace:restore', { id: 'ws-1' }),
+    );
+  });
+
   it('warns that dirty files will be deleted before archiving', async () => {
     const invoke = vi.fn((channel: string) => {
       if (channel === 'workspace:archivePreview') {
@@ -562,7 +764,8 @@ describe('WorkspaceItem archive safety', () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     renderItem();
 
-    fireEvent.click(screen.getByTestId('archive-btn'));
+    fireEvent.contextMenu(screen.getByTestId('workspace-item'));
+    fireEvent.click(screen.getByTestId('workspace-menu-archive'));
 
     await waitFor(() => expect(confirm).toHaveBeenCalled());
     expect(confirm.mock.calls[0][0]).toContain(
@@ -601,7 +804,8 @@ describe('WorkspaceItem archive safety', () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     renderItem();
 
-    fireEvent.click(screen.getByTestId('archive-btn'));
+    fireEvent.contextMenu(screen.getByTestId('workspace-item'));
+    fireEvent.click(screen.getByTestId('workspace-menu-archive'));
 
     await waitFor(() => expect(confirm).toHaveBeenCalled());
     expect(confirm.mock.calls[0][0]).toContain(

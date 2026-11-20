@@ -2,19 +2,17 @@
 //
 // Renders:
 //   - City name (primary label)
-//   - StatusBadge (colored pill)
-//   - Archive button (non-archived only)
+//   - Compact lifecycle indicator
+//   - More-actions menu trigger (active and settled only)
 //   - Restore button (archived only)
 //
-// Archive/restore each call the respective IPC command behind a window.confirm
-// guard, then invalidate the TanStack query cache so the list refreshes.
+// Archive remains available from the context menu; restore stays inline for archived rows.
 //
 // Archived rows render dimmed. The selected row is highlighted.
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
-  Archive,
   CircleQuestionMark,
   GitMerge,
   GitPullRequest,
@@ -22,6 +20,7 @@ import {
   GitPullRequestClosed,
   GitPullRequestDraft,
   LoaderCircle,
+  MoreHorizontal,
   Pin,
   RotateCcw,
   Ticket,
@@ -216,7 +215,7 @@ export interface WorkspaceItemProps {
 
 /**
  * Renders one workspace row inside the sidebar list.
- * Provides archive/restore actions with confirmation guards.
+ * Provides a compact navigation target plus menu-based active-workspace actions.
  */
 export function WorkspaceItem({
   workspace,
@@ -254,6 +253,9 @@ export function WorkspaceItem({
     x: number;
     y: number;
   } | null>(null);
+  const [contextOpenedFromActions, setContextOpenedFromActions] =
+    useState(false);
+  const actionsButtonRef = useRef<HTMLButtonElement>(null);
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameDraft, setRenameDraft] = useState(workspace.name);
   const [renameBranch, setRenameBranch] = useState(false);
@@ -382,6 +384,11 @@ export function WorkspaceItem({
     }
   }
 
+  function closeContextMenu(): void {
+    setContextPoint(null);
+    setContextOpenedFromActions(false);
+  }
+
   return (
     <li
       className={isArchived ? 'opacity-50' : ''}
@@ -390,21 +397,20 @@ export function WorkspaceItem({
       onContextMenu={(event) => {
         if (isArchived) return;
         event.preventDefault();
+        setContextOpenedFromActions(false);
         setContextPoint({ x: event.clientX, y: event.clientY });
       }}
     >
       <div
-        className={`group flex items-center rounded-2 border transition-colors duration-fast ease-out ${
-          isSelected
-            ? 'border-accent-border bg-accent-muted text-fg-1 shadow-[inset_2px_0_0_var(--accent)]'
-            : 'border-transparent text-fg-2 hover:bg-bg-3'
+        className={`group flex items-center rounded-2 transition-colors duration-fast ease-out ${
+          isSelected ? 'bg-bg-3 text-fg-1' : 'text-fg-2 hover:bg-bg-3'
         }`}
       >
         <button
           type="button"
           onClick={handleSelect}
           aria-current={isSelected ? 'true' : undefined}
-          className="min-w-0 flex-1 px-2 py-2 text-left"
+          className="min-w-0 flex-1 rounded-2 px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
         >
           <div className="flex items-center gap-2">
             {pullRequest ? (
@@ -443,7 +449,7 @@ export function WorkspaceItem({
                 data-testid="workspace-operation-progress"
               >
                 <LoaderCircle
-                  className="h-3 w-3 animate-spin text-accent"
+                  className="h-3 w-3 animate-spin text-accent motion-reduce:animate-none"
                   aria-hidden
                 />
                 {isArchiving ? 'archiving' : 'creating'}
@@ -467,14 +473,27 @@ export function WorkspaceItem({
           </button>
         ) : isCreating || isArchiving ? null : (
           <button
+            ref={actionsButtonRef}
             type="button"
-            onClick={() => void handleArchive()}
-            className="mr-1.5 rounded-1 p-1.5 text-fg-3 opacity-70 transition-colors duration-fast ease-out hover:bg-bg-3 hover:text-fg-1 hover:opacity-100"
-            data-testid="archive-btn"
-            aria-label={`Archive workspace ${workspace.name}`}
-            title="Archive workspace"
+            onMouseDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (contextOpenedFromActions && contextPoint !== null) {
+                closeContextMenu();
+                return;
+              }
+              const rect = event.currentTarget.getBoundingClientRect();
+              setContextOpenedFromActions(true);
+              setContextPoint({ x: rect.right, y: rect.bottom });
+            }}
+            className="mr-1.5 rounded-1 p-1.5 text-fg-3 opacity-0 transition-all duration-fast ease-out hover:bg-bg-3 hover:text-fg-1 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            data-testid="workspace-more-actions"
+            aria-label={`More actions for workspace ${workspace.name}`}
+            aria-haspopup="menu"
+            aria-expanded={contextOpenedFromActions && contextPoint !== null}
+            title="More actions"
           >
-            <Archive className="h-3.5 w-3.5" aria-hidden="true" />
+            <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         )}
       </div>
@@ -483,7 +502,11 @@ export function WorkspaceItem({
         <WorkspaceContextMenu
           workspace={workspace}
           point={contextPoint}
-          onClose={() => setContextPoint(null)}
+          onClose={closeContextMenu}
+          autoFocus={contextOpenedFromActions}
+          returnFocusRef={
+            contextOpenedFromActions ? actionsButtonRef : undefined
+          }
           onToggleUnread={() =>
             void updateWorkspace({ isUnread: !workspace.isUnread })
           }

@@ -1,4 +1,4 @@
-// Persistent project tree: every project and its active workspaces stay visible.
+// Persistent project tree: project membership stays visible while each workspace list collapses independently.
 
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, ChevronDown, FolderPlus, X } from 'lucide-react';
@@ -57,29 +57,32 @@ export function Sidebar(): React.JSX.Element {
       aria-label="Workspaces"
       data-testid="sidebar"
     >
-      <div className="flex items-center justify-between">
-        <h2 className="px-1 font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-fg-3">
-          Projects
-        </h2>
-        <button
-          type="button"
-          onClick={() => setAddProjectOpen((value) => !value)}
-          className="rounded-1 p-1.5 text-fg-3 transition-colors duration-fast ease-out hover:bg-bg-3 hover:text-fg-1"
-          data-testid="add-project-button"
-          title="Add project"
-          aria-label="Add project"
-        >
-          <FolderPlus className="h-4 w-4" aria-hidden="true" />
-        </button>
-      </div>
-
-      {addProjectOpen && (
-        <div className="rounded-2 border border-border-1 bg-surface-card p-2">
-          <AddProjectMenu onDone={() => setAddProjectOpen(false)} />
+      <div
+        className="sidebar-scrollbar -mr-3 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto pr-3"
+        data-testid="sidebar-scroll-area"
+      >
+        <div className="flex items-center justify-between">
+          <h2 className="px-1 font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-fg-3">
+            Projects
+          </h2>
+          <button
+            type="button"
+            onClick={() => setAddProjectOpen((value) => !value)}
+            className="rounded-1 p-1.5 text-fg-3 transition-colors duration-fast ease-out hover:bg-bg-3 hover:text-fg-1"
+            data-testid="add-project-button"
+            title="Add project"
+            aria-label="Add project"
+          >
+            <FolderPlus className="h-4 w-4" aria-hidden="true" />
+          </button>
         </div>
-      )}
 
-      <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto">
+        {addProjectOpen ? (
+          <div className="rounded-2 border border-border-1 bg-surface-card p-2">
+            <AddProjectMenu onDone={() => setAddProjectOpen(false)} />
+          </div>
+        ) : null}
+
         {projects.length === 0 ? (
           <p
             className="px-1 py-2 text-sm text-fg-3"

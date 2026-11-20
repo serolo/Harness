@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { FolderGit2, Plus, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { Folder, FolderOpen, Plus, Trash2 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { Project } from '@shared/models';
 import { invoke } from '@renderer/ipc';
@@ -13,15 +13,18 @@ export interface ProjectGroupProps {
   onNewWorkspace: (projectId: string) => void;
 }
 
-/** One always-open project and all of its active workspace sessions. */
+/** One independently collapsible project and all of its active workspace sessions. */
 export function ProjectGroup({
   project,
   onNewWorkspace,
 }: ProjectGroupProps): React.JSX.Element {
   const queryClient = useQueryClient();
+  const [expanded, setExpanded] = useState(true);
   const [openPrByWorkspace, setOpenPrByWorkspace] = useState<
     Record<string, boolean>
   >({});
+  const disclosureId = useId();
+  const workspaceRegionId = `project-workspaces-${disclosureId.replaceAll(':', '')}`;
   const { data, isLoading } = useWorkspaces(project.id);
   const workspaces = data ?? [];
   const visibleWorkspaces = useMemo(
@@ -89,16 +92,34 @@ export function ProjectGroup({
   return (
     <section data-testid="project-group" data-project-id={project.id}>
       <div className="group flex items-center rounded-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2 px-2 py-2 text-left text-xs font-semibold text-fg-2">
-          <FolderGit2
-            className="h-4 w-4 shrink-0 text-fg-3"
-            aria-hidden="true"
-          />
+        <button
+          type="button"
+          onClick={() => setExpanded((current) => !current)}
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-1 px-2 py-2 text-left text-xs font-semibold text-fg-2 transition-colors hover:bg-bg-3 hover:text-fg-1"
+          aria-expanded={expanded}
+          aria-controls={workspaceRegionId}
+          aria-label={`${expanded ? 'Collapse' : 'Expand'} project ${project.name}`}
+        >
+          {expanded ? (
+            <FolderOpen
+              data-testid="project-folder-icon"
+              data-icon="folder-open"
+              className="h-4 w-4 shrink-0 text-fg-3"
+              aria-hidden="true"
+            />
+          ) : (
+            <Folder
+              data-testid="project-folder-icon"
+              data-icon="folder"
+              className="h-4 w-4 shrink-0 text-fg-3"
+              aria-hidden="true"
+            />
+          )}
           <span className="min-w-0 flex-1 truncate">{project.name}</span>
           <span className="text-2xs font-normal tabular-nums text-fg-3">
             {visibleWorkspaces.length}
           </span>
-        </div>
+        </button>
         <button
           type="button"
           onClick={() => onNewWorkspace(project.id)}
@@ -125,7 +146,12 @@ export function ProjectGroup({
         </button>
       </div>
 
-      <div className="ml-2 pl-2" data-testid="project-workspaces">
+      <div
+        id={workspaceRegionId}
+        className="ml-2 pl-2"
+        data-testid="project-workspaces"
+        hidden={!expanded}
+      >
         {isLoading ? (
           <p className="px-2 py-2 text-xs text-fg-3">Loading sessions…</p>
         ) : visibleWorkspaces.length === 0 ? (

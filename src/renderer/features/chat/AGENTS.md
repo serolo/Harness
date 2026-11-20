@@ -33,6 +33,10 @@
 - Context capacity comes from explicit curated-model metadata and the turn that supplied the latest
   provider snapshot. Unknown/custom capacity stays unknown (no fabricated percentage or full bar),
   while provider compactions render as transcript markers and remain summarized in the popover.
+- While a turn is streaming, price each provider usage checkpoint and add it to the composer total;
+  replace those provisional contributions with the persisted terminal turn cost at completion.
+  Claude assistant snapshots and Codex app-server `thread/tokenUsage/updated` increments are the
+  live signals. Never count a live checkpoint again after the final cost becomes authoritative.
 - Render every `worker_delegation` event as content-free evidence: provider/model, relative paths,
   bytes, actual worker usage when reported, latency, target, and fallback reason. Counterfactual
   coordinator-token avoidance must always say “estimate”; never turn it into a dollar claim.

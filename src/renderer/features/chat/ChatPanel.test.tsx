@@ -34,6 +34,7 @@ import type { FileDiff } from '@shared/review';
 import type { ScheduledTask } from '@shared/tasks';
 import type { ChatContextRecord, Workspace } from '@shared/models';
 import type { PrSummary } from '@shared/github';
+import { calculateTurnBilling, formatUsdMicros } from '@shared/billing';
 
 interface ApiStub {
   invoke: ReturnType<typeof vi.fn>;
@@ -5150,6 +5151,102 @@ describe('ChatPanel streaming', () => {
       expect(screen.getByTestId('turn-divider')).toHaveAttribute(
         'data-status',
         'completed',
+      ),
+    );
+  });
+
+  it('updates the API cost progressively from live usage checkpoints', async () => {
+    writeModelPreferences({
+      ...DEFAULT_MODEL_PREFERENCES,
+      defaultModel: 'claude-opus-5-5',
+    });
+    let emit: ((chunk: TurnStreamChunk) => void) | undefined;
+    let finish: (() => void) | undefined;
+    const stream = vi.fn(
+      (
+        _channel: string,
+        _arg: unknown,
+        onChunk: (chunk: TurnStreamChunk) => void,
+      ) => {
+        emit = onChunk;
+        onChunk({
+          kind: 'started',
+          turnId: 'progressive-cost-turn',
+          sessionId: 'progressive-cost-session',
+          mode: 'default',
+        });
+        return new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+      },
+    );
+    installApi({ stream });
+    render(<ChatPanel workspaceId="ws1" />);
+
+    fireEvent.change(await screen.findByTestId('composer-input'), {
+      target: { value: 'Track this turn cost' },
+    });
+    fireEvent.click(screen.getByTestId('composer-send'));
+
+    expect(screen.getByTestId('composer-cost')).toHaveTextContent('$0');
+    act(() => {
+      emit?.({
+        kind: 'event',
+        event: {
+          kind: 'context_usage',
+          usage: { inputTokens: 1_000, outputTokens: 100 },
+        },
+      });
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('composer-cost')).toHaveTextContent(
+        formatUsdMicros(
+          calculateTurnBilling('claude_code', 'claude-opus-5-5', {
+            inputTokens: 1_000,
+            outputTokens: 100,
+          })!.costMicros,
+        ),
+      ),
+    );
+    const firstEstimate = screen.getByTestId('composer-cost').textContent;
+
+    act(() => {
+      emit?.({
+        kind: 'event',
+        event: {
+          kind: 'context_usage',
+          usage: { inputTokens: 2_000, outputTokens: 200 },
+        },
+      });
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('composer-cost').textContent).not.toBe(
+        firstEstimate,
+      ),
+    );
+
+    act(() => {
+      emit?.({
+        kind: 'event',
+        event: {
+          kind: 'turn_end',
+          usage: { inputTokens: 3_500, outputTokens: 350 },
+        },
+      });
+      finish?.();
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('turn-divider')).toHaveAttribute(
+        'data-status',
+        'completed',
+      ),
+    );
+    expect(screen.getByTestId('composer-cost')).toHaveTextContent(
+      formatUsdMicros(
+        calculateTurnBilling('claude_code', 'claude-opus-5-5', {
+          inputTokens: 3_500,
+          outputTokens: 350,
+        })!.costMicros,
       ),
     );
   });

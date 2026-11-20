@@ -48,7 +48,7 @@ import { useHarnessStore } from '@renderer/stores/harness';
 import { useComposerStore } from '@renderer/stores/composer';
 import type { RenderedTurn } from '@renderer/stores/chat';
 import { Textarea, Tooltip } from '@renderer/components/ui';
-import { formatUsdMicros } from '@shared/billing';
+import { calculateTurnBilling, formatUsdMicros } from '@shared/billing';
 import { AttachmentBar } from './AttachmentBar';
 import { readModelPreferences } from '../settings/modelPreferences';
 import {
@@ -516,12 +516,7 @@ function CostIndicator({
     bottom: 0,
     left: 0,
   });
-  const pricedTurns = turns.filter((turn) => turn.costMicros !== undefined);
-  const totalCostMicros = pricedTurns.reduce(
-    (total, turn) => total + (turn.costMicros ?? 0),
-    0,
-  );
-  const unpricedTurns = turns.length - pricedTurns.length;
+  const cost = summarizeTurnCosts(turns);
 
   const cancelHoverClose = (): void => {
     if (hoverCloseTimerRef.current === null) return;
@@ -596,7 +591,7 @@ function CostIndicator({
       >
         <DollarSign className="h-5 w-5" aria-hidden />
         <span className="hidden sm:inline">
-          {formatUsdMicros(totalCostMicros)}
+          {formatUsdMicros(cost.totalCostMicros)}
         </span>
       </button>
       {open
@@ -616,16 +611,22 @@ function CostIndicator({
                 Estimated API cost
               </div>
               <div className="mt-1 font-mono text-2xl text-fg-1">
-                {formatUsdMicros(totalCostMicros)}
+                {formatUsdMicros(cost.totalCostMicros)}
               </div>
               <div className="mt-4 border-t border-border-1 pt-3 text-sm">
                 <div className="flex justify-between py-1">
                   <span className="text-fg-3">Priced turns</span>
-                  <span className="text-fg-1">{pricedTurns.length}</span>
+                  <span className="text-fg-1">{cost.pricedTurns}</span>
                 </div>
+                {cost.liveEstimatedTurns > 0 ? (
+                  <div className="flex justify-between py-1">
+                    <span className="text-fg-3">Live estimates</span>
+                    <span className="text-fg-1">{cost.liveEstimatedTurns}</span>
+                  </div>
+                ) : null}
                 <div className="flex justify-between py-1">
                   <span className="text-fg-3">Unpriced turns</span>
-                  <span className="text-fg-1">{unpricedTurns}</span>
+                  <span className="text-fg-1">{cost.unpricedTurns}</span>
                 </div>
               </div>
               <p className="mt-3 text-xs leading-5 text-fg-3">
@@ -638,6 +639,48 @@ function CostIndicator({
         : null}
     </div>
   );
+}
+
+function liveTurnCostMicros(turn: RenderedTurn): number | undefined {
+  if (turn.costMicros !== undefined) return turn.costMicros;
+  if (turn.status !== 'streaming' || !turn.harness || !turn.model) {
+    return undefined;
+  }
+
+  let total = 0;
+  let checkpointCount = 0;
+  for (const event of turn.events) {
+    if (event.kind !== 'context_usage') continue;
+    const billing = calculateTurnBilling(turn.harness, turn.model, event.usage);
+    if (billing === null) continue;
+    total += billing.costMicros;
+    checkpointCount += 1;
+  }
+  return checkpointCount > 0 ? total : undefined;
+}
+
+function summarizeTurnCosts(turns: readonly RenderedTurn[]): {
+  totalCostMicros: number;
+  pricedTurns: number;
+  liveEstimatedTurns: number;
+  unpricedTurns: number;
+} {
+  let totalCostMicros = 0;
+  let pricedTurns = 0;
+  let liveEstimatedTurns = 0;
+  for (const turn of turns) {
+    const costMicros = liveTurnCostMicros(turn);
+    if (costMicros === undefined) continue;
+    totalCostMicros += costMicros;
+    if (turn.costMicros !== undefined) pricedTurns += 1;
+    else liveEstimatedTurns += 1;
+  }
+  return {
+    totalCostMicros,
+    pricedTurns,
+    liveEstimatedTurns,
+    unpricedTurns: turns.length - pricedTurns - liveEstimatedTurns,
+  };
 }
 
 export function Composer({
@@ -1132,8 +1175,7 @@ export function Composer({
     [turns, selectedProviderModelOption?.id],
   );
   const totalCostMicros = useMemo(
-    () =>
-      (turns ?? []).reduce((total, turn) => total + (turn.costMicros ?? 0), 0),
+    () => summarizeTurnCosts(turns ?? []).totalCostMicros,
     [turns],
   );
   const supportsPlan =

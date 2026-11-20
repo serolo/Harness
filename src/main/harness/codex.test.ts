@@ -1058,6 +1058,105 @@ describe('Codex adapter — app-server v2 transport', () => {
     await vi.waitFor(() => expect(sink.end).toHaveBeenCalledOnce());
   });
 
+  it('streams progressive token usage and aggregates it into the terminal turn', async () => {
+    const fake = fakeAppServerSpawner();
+    const sink = { push: vi.fn(), end: vi.fn(), error: vi.fn() };
+    await new CodexHarness(fake.spawner).startTurn(opts(), sink);
+
+    fake.notify({
+      method: 'thread/tokenUsage/updated',
+      params: {
+        threadId: 'thread-v2',
+        turnId: 'turn-v2',
+        tokenUsage: {
+          total: {
+            totalTokens: 140,
+            inputTokens: 100,
+            cachedInputTokens: 20,
+            cacheWriteInputTokens: 5,
+            outputTokens: 40,
+            reasoningOutputTokens: 10,
+          },
+          last: {
+            totalTokens: 140,
+            inputTokens: 100,
+            cachedInputTokens: 20,
+            cacheWriteInputTokens: 5,
+            outputTokens: 40,
+            reasoningOutputTokens: 10,
+          },
+          modelContextWindow: 200_000,
+        },
+      },
+    });
+    fake.notify({
+      method: 'thread/tokenUsage/updated',
+      params: {
+        threadId: 'thread-v2',
+        turnId: 'turn-v2',
+        tokenUsage: {
+          total: {
+            totalTokens: 230,
+            inputTokens: 160,
+            cachedInputTokens: 30,
+            cacheWriteInputTokens: 7,
+            outputTokens: 70,
+            reasoningOutputTokens: 15,
+          },
+          last: {
+            totalTokens: 90,
+            inputTokens: 60,
+            cachedInputTokens: 10,
+            cacheWriteInputTokens: 2,
+            outputTokens: 30,
+            reasoningOutputTokens: 5,
+          },
+          modelContextWindow: 200_000,
+        },
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(sink.push).toHaveBeenCalledWith({
+        kind: 'context_usage',
+        usage: {
+          inputTokens: 100,
+          cachedInputTokens: 20,
+          cacheWriteInputTokens: 5,
+          outputTokens: 40,
+        },
+      });
+      expect(sink.push).toHaveBeenCalledWith({
+        kind: 'context_usage',
+        usage: {
+          inputTokens: 60,
+          cachedInputTokens: 10,
+          cacheWriteInputTokens: 2,
+          outputTokens: 30,
+        },
+      });
+    });
+
+    fake.notify({
+      method: 'turn/completed',
+      params: {
+        threadId: 'thread-v2',
+        turn: { id: 'turn-v2', status: 'completed', error: null },
+      },
+    });
+
+    await vi.waitFor(() => expect(sink.end).toHaveBeenCalledOnce());
+    expect(sink.push).toHaveBeenCalledWith({
+      kind: 'turn_end',
+      usage: {
+        inputTokens: 160,
+        cachedInputTokens: 30,
+        cacheWriteInputTokens: 7,
+        outputTokens: 70,
+      },
+    });
+  });
+
   it('emits one terminal error when the negotiated server disconnects', async () => {
     const fake = fakeAppServerSpawner();
     const sink = { push: vi.fn(), end: vi.fn(), error: vi.fn() };

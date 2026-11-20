@@ -49,6 +49,7 @@ import type {
   SessionActivityAction,
   StartTurnOpts,
   TurnHandle,
+  Usage,
 } from '@shared/harness';
 import type { StreamSink } from '@shared/ipc';
 import { logger } from '../logging';
@@ -407,6 +408,7 @@ export class CodexHarness implements Harness {
     let negotiationTimer: ReturnType<typeof setTimeout> | undefined;
     let sessionId = opts.forkSession === true ? '' : (opts.sessionId ?? '');
     let turnId: string | undefined;
+    let progressiveUsage: Usage | undefined;
     let committed = false;
     let settled = false;
     let terminalEmitted = false;
@@ -569,6 +571,17 @@ export class CodexHarness implements Harness {
             sessionId = stringField(thread, 'id') ?? sessionId;
           }
           if (!committed) continue;
+          if (method === 'thread/tokenUsage/updated') {
+            const params = asRecord(message.params);
+            if (stringField(params, 'turnId') !== turnId) continue;
+            const tokenUsage = asRecord(params?.tokenUsage);
+            const increment = extractAppServerUsage(tokenUsage?.last);
+            if (increment !== undefined) {
+              progressiveUsage = addUsage(progressiveUsage, increment);
+              sink.push({ kind: 'context_usage', usage: increment });
+            }
+            continue;
+          }
           if (method === 'turn/completed') {
             const turn = asRecord(asRecord(message.params)?.turn);
             const status = stringField(turn, 'status');
@@ -580,7 +593,10 @@ export class CodexHarness implements Harness {
                     message:
                       stringField(error, 'message') ?? 'agent turn failed',
                   }
-                : { kind: 'turn_end' },
+                : {
+                    kind: 'turn_end',
+                    ...(progressiveUsage ? { usage: progressiveUsage } : {}),
+                  },
             );
             continue;
           }
@@ -1888,6 +1904,34 @@ function extractUsage(raw: unknown):
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+  };
+}
+
+/** Map app-server v2's camelCase live increment to the frozen Usage contract. */
+function extractAppServerUsage(raw: unknown): Usage | undefined {
+  if (!isRecord(raw)) return undefined;
+  const inputTokens = asNumber(raw.inputTokens);
+  const outputTokens = asNumber(raw.outputTokens);
+  const cachedInputTokens = asNumber(raw.cachedInputTokens);
+  const cacheWriteInputTokens = asNumber(raw.cacheWriteInputTokens);
+  if (inputTokens === undefined && outputTokens === undefined) return undefined;
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+    ...(cacheWriteInputTokens !== undefined ? { cacheWriteInputTokens } : {}),
+  };
+}
+
+function addUsage(current: Usage | undefined, increment: Usage): Usage {
+  return {
+    inputTokens: (current?.inputTokens ?? 0) + (increment.inputTokens ?? 0),
+    outputTokens: (current?.outputTokens ?? 0) + (increment.outputTokens ?? 0),
+    cachedInputTokens:
+      (current?.cachedInputTokens ?? 0) + (increment.cachedInputTokens ?? 0),
+    cacheWriteInputTokens:
+      (current?.cacheWriteInputTokens ?? 0) +
+      (increment.cacheWriteInputTokens ?? 0),
   };
 }
 

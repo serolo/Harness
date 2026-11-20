@@ -59,16 +59,16 @@ body,
 }
 
 .scrollbar-bare {
-  scrollbar-color: rgba(255, 255, 255, 0.32) transparent;
+  scrollbar-color: var(--border-2) transparent;
   scrollbar-width: thin;
 }
 
 .scrollbar-bare::-webkit-scrollbar-thumb {
-  background-color: rgba(255, 255, 255, 0.32);
+  background-color: var(--border-2);
 }
 
 .scrollbar-bare::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(255, 255, 255, 0.42);
+  background-color: var(--fg-3);
 }
 
 /* The sidebar list established the app's compact scrollbar size. Its class retains

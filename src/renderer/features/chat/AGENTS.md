@@ -75,6 +75,9 @@
   operation, calculate live duration from its first observation, and freeze duration at its terminal
   observation. Per-row dollars are the owning turn's API estimate and must say “Turn est.” because
   providers do not report trustworthy tool-level cost. Hover/focus detail remains sanitized.
+- In the embedded Live Session tool, stack topology above recent activity in two bounded rows. Keep
+  both sections inside the panel height and let the recent-activity body own its vertical scrolling;
+  do not return this view to a side-by-side split.
 - Keep the radial topology entirely on semantic color tokens (`surface-*`, `fg-*`, `border-*`,
   accent, and status colors). Do not hard-code the dark reference palette: the same routes, rings,
   icons, labels, and core must retain contrast under both root dark tokens and `data-theme=light`.

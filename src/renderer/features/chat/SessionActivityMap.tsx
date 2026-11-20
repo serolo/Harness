@@ -436,10 +436,10 @@ export const SessionActivityMap = memo(function SessionActivityMap({
       >
         <div
           data-testid="session-activity-layout"
-          data-layout={embedded ? 'split' : 'responsive'}
+          data-layout={embedded ? 'stacked' : 'responsive'}
           className={
             embedded
-              ? 'grid h-full min-h-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3 overflow-hidden'
+              ? 'grid h-full min-h-0 grid-rows-[minmax(0,1fr)_minmax(0,1fr)] gap-3 overflow-hidden'
               : 'grid min-h-0 gap-3 lg:grid-cols-[minmax(0,1.45fr)_minmax(16rem,0.7fr)]'
           }
         >

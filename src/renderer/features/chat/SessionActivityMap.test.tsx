@@ -31,7 +31,7 @@ function activity(
 }
 
 describe('SessionActivityMap', () => {
-  it('uses an equal horizontal split that is constrained to the embedded panel height', () => {
+  it('uses an equal vertical stack that is constrained to the embedded panel height', () => {
     render(
       <SessionActivityMap
         now={NOW}
@@ -42,12 +42,13 @@ describe('SessionActivityMap', () => {
     );
 
     const layout = screen.getByTestId('session-activity-layout');
-    expect(layout).toHaveAttribute('data-layout', 'split');
+    expect(layout).toHaveAttribute('data-layout', 'stacked');
     expect(layout).toHaveClass(
       'grid',
       'h-full',
-      'grid-cols-[minmax(0,1fr)_minmax(0,1fr)]',
+      'grid-rows-[minmax(0,1fr)_minmax(0,1fr)]',
     );
+    expect(layout).not.toHaveClass('grid-cols-[minmax(0,1fr)_minmax(0,1fr)]');
     expect(screen.getByTestId('session-activity-topology')).toHaveClass(
       'min-h-0',
       'overflow-hidden',

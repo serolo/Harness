@@ -2,7 +2,14 @@
 // (history + streaming) to the Transcript + Composer. Renders an empty state when no
 // workspace is selected.
 
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   Copy,
   FileText,
@@ -22,7 +29,7 @@ import type { PrSummary } from '@shared/github';
 import type { ChatContextRecord } from '@shared/models';
 import type { DiffQuery, FileDiff } from '@shared/review';
 import type { ScheduledTask } from '@shared/tasks';
-import { Transcript } from './Transcript';
+import { Transcript, transcriptScrollKey } from './Transcript';
 import { Composer } from './Composer';
 import { useChat } from './useChat';
 import { FilePathMenu } from './FilePathMenu';
@@ -1059,6 +1066,39 @@ export function ChatPanel({
       : activeContext.id.startsWith('task:')
         ? turns.filter((turn) => activeTurnIds.has(turn.turnId))
         : turns.filter((turn) => turn.contextId === activeContext.id);
+  const chatScrollRef = useRef<HTMLDivElement>(null);
+  const chatPinnedToBottom = useRef(true);
+  const chatScrollContext = useRef<string | null>(null);
+  const chatScrollKey = transcriptScrollKey(contextTurns);
+
+  // The complete chat body scrolls as one page. Auto-scroll follows streaming output
+  // only while the reader remains near the bottom, and resets for a context switch.
+  const handleChatScroll = (): void => {
+    const element = chatScrollRef.current;
+    if (!element) return;
+    const distanceFromBottom =
+      element.scrollHeight - element.scrollTop - element.clientHeight;
+    chatPinnedToBottom.current = distanceFromBottom < 40;
+  };
+
+  useLayoutEffect(() => {
+    const contextKey = activeContext?.id ?? null;
+    if (chatScrollContext.current !== contextKey) {
+      chatScrollContext.current = contextKey;
+      chatPinnedToBottom.current = true;
+    }
+    if (!chatPinnedToBottom.current) return;
+    const element = chatScrollRef.current;
+    if (!element) return;
+
+    const scrollToBottom = (): void => {
+      element.scrollTop = element.scrollHeight;
+    };
+
+    scrollToBottom();
+    const frame = window.requestAnimationFrame(scrollToBottom);
+    return () => window.cancelAnimationFrame(frame);
+  }, [activeContext?.id, chatScrollKey]);
   const taskActivityTurnIds = activeContext?.id.startsWith('task:')
     ? activeContext.turnIds
     : undefined;
@@ -1404,124 +1444,133 @@ export function ChatPanel({
           }
         />
       ) : (
-        <>
-          <Transcript
-            turns={contextTurns}
-            workspaceId={workspaceId}
-            workspace={workspace}
-            project={project}
-            workspacePr={workspacePr}
-            jiraStatusColors={jiraSettings.statusColors}
-            onOpenFile={openFile}
-            isBusy={isActiveContextBusy}
-            onAnswerQuestion={(answer) =>
-              (() => {
-                const prepared = promptForActiveContext(answer);
+        <div
+          ref={chatScrollRef}
+          onScroll={handleChatScroll}
+          className="scrollbar-bare min-h-0 flex-1 overflow-y-auto"
+          data-testid="chat-scroll"
+        >
+          <div className="flex min-h-full flex-col">
+            <Transcript
+              turns={contextTurns}
+              workspaceId={workspaceId}
+              workspace={workspace}
+              project={project}
+              workspacePr={workspacePr}
+              jiraStatusColors={jiraSettings.statusColors}
+              onOpenFile={openFile}
+              isBusy={isActiveContextBusy}
+              onAnswerQuestion={(answer) =>
+                (() => {
+                  const prepared = promptForActiveContext(answer);
+                  return sendTurn(
+                    prepared.prompt,
+                    [],
+                    contextTurns.at(-1)?.mode ?? 'default',
+                    contextTurns.at(-1)?.harness,
+                    contextSessionId,
+                    contextTurns.at(-1)?.model,
+                    undefined,
+                    activeContextId,
+                    prepared.recovered ? answer : undefined,
+                  );
+                })()
+              }
+              onApprovePlan={() => {
+                setDefaultModeRevision((revision) => revision + 1);
+                const approval =
+                  'The plan is approved. Start implementing it now.';
+                const prepared = promptForActiveContext(approval);
                 return sendTurn(
                   prepared.prompt,
                   [],
-                  contextTurns.at(-1)?.mode ?? 'default',
-                  contextTurns.at(-1)?.harness,
+                  'default',
+                  undefined,
                   contextSessionId,
-                  contextTurns.at(-1)?.model,
+                  undefined,
                   undefined,
                   activeContextId,
-                  prepared.recovered ? answer : undefined,
+                  prepared.recovered ? approval : undefined,
                 );
-              })()
-            }
-            onApprovePlan={() => {
-              setDefaultModeRevision((revision) => revision + 1);
-              const approval =
-                'The plan is approved. Start implementing it now.';
-              const prepared = promptForActiveContext(approval);
-              return sendTurn(
-                prepared.prompt,
-                [],
-                'default',
-                undefined,
-                contextSessionId,
-                undefined,
-                undefined,
-                activeContextId,
-                prepared.recovered ? approval : undefined,
-              );
-            }}
-            onHandoffPlan={(plan) => void handoffPlan(plan)}
-            onForkTurn={(turnId) => forkTurn(turnId)}
-          />
-          <WorkspaceCreationTerminal workspaceId={workspaceId} />
-          <WorkspaceArchiveTerminal workspaceId={workspaceId} />
-          <Composer
-            isBusy={isActiveContextBusy}
-            disabled={activeContext === undefined}
-            workspaceId={workspaceId}
-            contextId={activeContext?.id}
-            defaultModeRevision={defaultModeRevision}
-            turns={contextTurns}
-            initialHarness={
-              isPendingFork
-                ? (activeContext?.initialHarness ?? undefined)
-                : undefined
-            }
-            initialModel={
-              isPendingFork
-                ? (activeContext?.initialModel ?? undefined)
-                : undefined
-            }
-            modelSelectionLocked={isPendingFork}
-            onSend={(
-              prompt,
-              attachments,
-              mode,
-              harness,
-              model,
-              effort,
-              displayPrompt,
-            ) => {
-              nameContextFromFirstMessage(displayPrompt ?? prompt);
-              const prepared = promptForActiveContext(prompt);
-              if (isPendingFork && activeContextId !== undefined) {
-                // Main consumes the durable seed atomically when this request is
-                // accepted. Mirror that one-shot transition immediately so local
-                // clear/retry flows cannot offer the source branch again while the
-                // refreshed context list is still in flight.
-                setChatContexts((contexts) =>
-                  contexts.map((context) =>
-                    context.id === activeContextId
-                      ? {
-                          ...context,
-                          initialSessionId: null,
-                          forkSession: false,
-                          initialHarness: null,
-                          initialModel: null,
-                        }
-                      : context,
-                  ),
-                );
-              }
-              return sendTurn(
-                prepared.prompt,
-                attachments,
-                mode,
+              }}
+              onHandoffPlan={(plan) => void handoffPlan(plan)}
+              onForkTurn={(turnId) => forkTurn(turnId)}
+            />
+            <WorkspaceCreationTerminal workspaceId={workspaceId} />
+            <WorkspaceArchiveTerminal workspaceId={workspaceId} />
+            <Composer
+              isBusy={isActiveContextBusy}
+              disabled={activeContext === undefined}
+              workspaceId={workspaceId}
+              contextId={activeContext?.id}
+              defaultModeRevision={defaultModeRevision}
+              turns={contextTurns}
+              initialHarness={
                 isPendingFork
                   ? (activeContext?.initialHarness ?? undefined)
-                  : harness,
-                contextSessionId,
+                  : undefined
+              }
+              initialModel={
                 isPendingFork
                   ? (activeContext?.initialModel ?? undefined)
-                  : model,
+                  : undefined
+              }
+              modelSelectionLocked={isPendingFork}
+              onSend={(
+                prompt,
+                attachments,
+                mode,
+                harness,
+                model,
                 effort,
-                activeContextId,
-                prepared.recovered ? (displayPrompt ?? prompt) : displayPrompt,
-                isPendingFork,
-              );
-            }}
-            onInterrupt={() => interrupt(activeContext?.id)}
-            onForceInterrupt={() => forceInterrupt(activeContext?.id)}
-            onClear={() => clear(activeContext?.id)}
-          />
-        </>
+                displayPrompt,
+              ) => {
+                nameContextFromFirstMessage(displayPrompt ?? prompt);
+                const prepared = promptForActiveContext(prompt);
+                if (isPendingFork && activeContextId !== undefined) {
+                  // Main consumes the durable seed atomically when this request is
+                  // accepted. Mirror that one-shot transition immediately so local
+                  // clear/retry flows cannot offer the source branch again while the
+                  // refreshed context list is still in flight.
+                  setChatContexts((contexts) =>
+                    contexts.map((context) =>
+                      context.id === activeContextId
+                        ? {
+                            ...context,
+                            initialSessionId: null,
+                            forkSession: false,
+                            initialHarness: null,
+                            initialModel: null,
+                          }
+                        : context,
+                    ),
+                  );
+                }
+                return sendTurn(
+                  prepared.prompt,
+                  attachments,
+                  mode,
+                  isPendingFork
+                    ? (activeContext?.initialHarness ?? undefined)
+                    : harness,
+                  contextSessionId,
+                  isPendingFork
+                    ? (activeContext?.initialModel ?? undefined)
+                    : model,
+                  effort,
+                  activeContextId,
+                  prepared.recovered
+                    ? (displayPrompt ?? prompt)
+                    : displayPrompt,
+                  isPendingFork,
+                );
+              }}
+              onInterrupt={() => interrupt(activeContext?.id)}
+              onForceInterrupt={() => forceInterrupt(activeContext?.id)}
+              onClear={() => clear(activeContext?.id)}
+            />
+          </div>
+        </div>
       )}
     </div>
   );

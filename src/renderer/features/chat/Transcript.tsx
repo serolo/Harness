@@ -1,14 +1,8 @@
-// The scrolling transcript: renders each turn's AgentEvents and a status/usage divider.
-// Auto-scrolls to the bottom as new content streams in, but PAUSES auto-scroll when the
-// user has scrolled up (so reading history isn't yanked back down).
+// Transcript content: renders each turn's AgentEvents and a status/usage divider.
+// ChatPanel owns the full-height scroll surface so the composer participates in the
+// same page flow instead of creating a nested transcript-only scrollbar.
 
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FolderGit2,
   GitBranch,
@@ -362,7 +356,7 @@ function NewChatWorkspaceContext({
   );
 }
 
-function transcriptScrollKey(turns: RenderedTurn[]): string {
+export function transcriptScrollKey(turns: RenderedTurn[]): string {
   return turns
     .map((turn) => {
       const eventKey = turn.events
@@ -1367,15 +1361,12 @@ export function Transcript({
   workspacePr,
   jiraStatusColors,
 }: TranscriptProps): React.JSX.Element {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const pinnedToBottom = useRef(true);
   const readingTurnIdRef = useRef<string | null>(null);
   const [readingTurnId, setReadingTurnId] = useState<string | null>(null);
   const [slashCatalog, setSlashCatalog] = useState<{
     workspaceId: string;
     commands: SlashCommand[];
   } | null>(null);
-  const scrollKey = transcriptScrollKey(turns);
   const slashCommands =
     workspaceId !== null &&
     workspaceId !== undefined &&
@@ -1421,35 +1412,8 @@ export function Transcript({
     };
   }, [workspaceId]);
 
-  // Track whether the user is near the bottom; only auto-scroll when pinned.
-  function handleScroll(): void {
-    const el = containerRef.current;
-    if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    pinnedToBottom.current = distanceFromBottom < 40;
-  }
-
-  useLayoutEffect(() => {
-    if (!pinnedToBottom.current) return;
-    const el = containerRef.current;
-    if (!el) return;
-
-    const scrollToBottom = (): void => {
-      el.scrollTop = el.scrollHeight;
-    };
-
-    scrollToBottom();
-    const frame = window.requestAnimationFrame(scrollToBottom);
-    return () => window.cancelAnimationFrame(frame);
-  }, [scrollKey]);
-
   return (
-    <div
-      ref={containerRef}
-      onScroll={handleScroll}
-      className="scrollbar-bare min-h-0 flex-1 overflow-y-auto px-6 pb-8 pt-8"
-      data-testid="transcript"
-    >
+    <div className="flex-1 px-6 pb-8 pt-8" data-testid="transcript">
       <div className="mx-auto flex w-full max-w-[1120px] flex-col gap-8">
         {turns.length === 0 && workspace ? (
           <NewChatWorkspaceContext

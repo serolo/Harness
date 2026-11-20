@@ -1,10 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
+  act,
   render,
   cleanup,
   screen,
   fireEvent,
   waitFor,
+  within,
 } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createQueryClient } from '@renderer/app/providers';
@@ -133,11 +135,13 @@ function renderSidebar(): void {
 
 function resetStore(): void {
   window.localStorage.removeItem('harness:last-workspace-id');
+  window.localStorage.removeItem('harness:recent-workspace-ids');
   useWorkspacesStore.setState({
     projects: [],
     workspaces: [],
     selectedWorkspaceId: null,
     selectedProjectId: null,
+    recentWorkspaceIds: [],
   });
   useWorkspaceCreationStore.setState({ current: null });
   useUiStore.setState({ newWorkspaceOpen: false });
@@ -164,52 +168,142 @@ describe('Sidebar project tree', () => {
     expect(screen.getAllByTestId('project-group')).toHaveLength(2);
   });
 
-  it('expands each project to show that project’s sessions', async () => {
+  it('keeps every project open and shows all active sessions at once', async () => {
     installApi([PROJECT_ONE, PROJECT_TWO], [WORKSPACE_ONE, WORKSPACE_TWO]);
     renderSidebar();
 
     expect(await screen.findByText('paris')).toBeInTheDocument();
-    expect(screen.queryByText('tokyo')).not.toBeInTheDocument();
-    fireEvent.click(screen.getAllByTestId('project-toggle')[1]);
     expect(await screen.findByText('tokyo')).toBeInTheDocument();
+    expect(screen.queryByTestId('project-toggle')).not.toBeInTheDocument();
+    expect(screen.getAllByTestId('project-workspaces')).toHaveLength(2);
+    for (const workspaceList of screen.getAllByTestId('project-workspaces')) {
+      expect(workspaceList).not.toHaveClass('border-l');
+    }
   });
 
-  it('opens the project containing the restored current workspace', async () => {
+  it('restores the current workspace without hiding sibling projects', async () => {
     window.localStorage.setItem('harness:last-workspace-id', WORKSPACE_TWO.id);
     installApi([PROJECT_ONE, PROJECT_TWO], [WORKSPACE_ONE, WORKSPACE_TWO]);
     renderSidebar();
 
     expect(await screen.findByText('tokyo')).toBeInTheDocument();
+    expect(screen.getByText('paris')).toBeInTheDocument();
     expect(useWorkspacesStore.getState()).toMatchObject({
       selectedWorkspaceId: WORKSPACE_TWO.id,
       selectedProjectId: PROJECT_TWO.id,
     });
-    expect(screen.getAllByTestId('project-toggle')[1]).toHaveAttribute(
-      'aria-expanded',
-      'true',
-    );
-    expect(screen.getAllByTestId('project-toggle')[0]).toHaveAttribute(
-      'aria-expanded',
-      'false',
-    );
-    expect(screen.queryByText('paris')).not.toBeInTheDocument();
   });
 
-  it('closes the previous project when another project is opened', async () => {
+  it('keeps every project visible when selecting across projects', async () => {
     installApi([PROJECT_ONE, PROJECT_TWO], [WORKSPACE_ONE, WORKSPACE_TWO]);
     renderSidebar();
 
-    expect(await screen.findByText('paris')).toBeInTheDocument();
-    fireEvent.click(screen.getAllByTestId('project-toggle')[1]);
+    const workspaceRows = await screen.findAllByTestId('workspace-item');
+    fireEvent.click(within(workspaceRows[1]).getAllByRole('button')[0]);
 
-    expect(await screen.findByText('tokyo')).toBeInTheDocument();
-    await waitFor(() =>
-      expect(screen.getAllByTestId('project-toggle')[0]).toHaveAttribute(
-        'aria-expanded',
-        'false',
-      ),
+    expect(screen.getAllByText('tokyo')).not.toHaveLength(0);
+    expect(screen.getAllByText('paris')).not.toHaveLength(0);
+    expect(useWorkspacesStore.getState().selectedProjectId).toBe(
+      PROJECT_TWO.id,
     );
-    expect(screen.queryByText('paris')).not.toBeInTheDocument();
+  });
+
+  it('shows a default-open Recents section with a clear empty state', async () => {
+    installApi([PROJECT_ONE], [WORKSPACE_ONE]);
+    renderSidebar();
+
+    expect(
+      await screen.findByRole('heading', { name: 'Recents' }),
+    ).toBeVisible();
+    expect(screen.getByText('No recent workspaces yet.')).toBeVisible();
+    expect(
+      screen.getByRole('button', { name: 'Collapse recents' }),
+    ).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('orders recent shortcuts by selection, deduplicates them, and selects across projects', async () => {
+    installApi([PROJECT_ONE, PROJECT_TWO], [WORKSPACE_ONE, WORKSPACE_TWO]);
+    renderSidebar();
+
+    const workspaceRows = await screen.findAllByTestId('workspace-item');
+    const workspaceOneButton = within(workspaceRows[0]).getAllByRole(
+      'button',
+    )[0];
+    const workspaceTwoButton = within(workspaceRows[1]).getAllByRole(
+      'button',
+    )[0];
+    fireEvent.click(workspaceOneButton);
+    fireEvent.click(workspaceTwoButton);
+    fireEvent.click(workspaceOneButton);
+
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByTestId('recent-workspace-item')
+          .map((row) => row.getAttribute('data-workspace-id')),
+      ).toEqual([WORKSPACE_ONE.id, WORKSPACE_TWO.id]),
+    );
+
+    act(() => useWorkspacesStore.getState().selectWorkspace(null));
+    const recentWorkspaceTwo = screen
+      .getAllByTestId('recent-workspace-item')
+      .find(
+        (row) => row.getAttribute('data-workspace-id') === WORKSPACE_TWO.id,
+      );
+    expect(recentWorkspaceTwo).toBeDefined();
+    fireEvent.click(within(recentWorkspaceTwo!).getByRole('button'));
+
+    expect(useWorkspacesStore.getState()).toMatchObject({
+      selectedWorkspaceId: WORKSPACE_TWO.id,
+      selectedProjectId: PROJECT_TWO.id,
+    });
+    expect(within(recentWorkspaceTwo!).getByRole('button')).toHaveAttribute(
+      'aria-current',
+      'true',
+    );
+    expect(within(workspaceRows[1]).getAllByRole('button')[0]).toHaveAttribute(
+      'aria-current',
+      'true',
+    );
+  });
+
+  it('collapses only Recents while leaving every project workspace visible', async () => {
+    installApi([PROJECT_ONE, PROJECT_TWO], [WORKSPACE_ONE, WORKSPACE_TWO]);
+    renderSidebar();
+
+    const workspaceRows = await screen.findAllByTestId('workspace-item');
+    fireEvent.click(within(workspaceRows[0]).getAllByRole('button')[0]);
+    expect(await screen.findByTestId('recent-workspace-item')).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse recents' }));
+
+    expect(
+      screen.queryByTestId('recent-workspace-item'),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText('paris')).toBeInTheDocument();
+    expect(screen.getByText('tokyo')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Expand recents' }),
+    ).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('removes an archived workspace from Recents', async () => {
+    installApi([PROJECT_ONE], [WORKSPACE_ONE]);
+    renderSidebar();
+
+    const workspaceRow = await screen.findByTestId('workspace-item');
+    fireEvent.click(within(workspaceRow).getAllByRole('button')[0]);
+    expect(await screen.findByTestId('recent-workspace-item')).toHaveAttribute(
+      'data-workspace-id',
+      WORKSPACE_ONE.id,
+    );
+
+    act(() => useWorkspacesStore.getState().markArchived(WORKSPACE_ONE.id));
+
+    expect(
+      screen.queryByTestId('recent-workspace-item'),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText('No recent workspaces yet.')).toBeVisible();
   });
 
   it('omits archived workspaces from the project list', async () => {
@@ -352,6 +446,7 @@ describe('Sidebar project tree', () => {
     const alert = vi.spyOn(window, 'alert').mockImplementation(() => {});
     renderSidebar();
 
+    await screen.findByText('paris');
     fireEvent.click(await screen.findByLabelText('Remove project my-repo'));
 
     expect(alert).toHaveBeenCalledWith(

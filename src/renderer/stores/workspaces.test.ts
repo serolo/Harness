@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Workspace } from '@shared/models';
 import { useWorkspacesStore } from './workspaces';
@@ -32,6 +32,7 @@ function resetStore(): void {
     workspaces: [],
     selectedWorkspaceId: null,
     selectedProjectId: null,
+    recentWorkspaceIds: [],
   });
 }
 
@@ -105,6 +106,121 @@ describe('useWorkspacesStore workspace selection persistence', () => {
 
     expect(useWorkspacesStore.getState().selectedWorkspaceId).toBe('ws-2');
     expect(useWorkspacesStore.getState().selectedProjectId).toBe('project-2');
+  });
+
+  it('keeps a persisted, deduplicated most-recently-selected workspace list', () => {
+    useWorkspacesStore
+      .getState()
+      .setWorkspaces([
+        workspace('ws-1', 'project-1'),
+        workspace('ws-2', 'project-2'),
+      ]);
+
+    useWorkspacesStore.getState().selectWorkspace('ws-1');
+    useWorkspacesStore.getState().selectWorkspace('ws-2');
+    useWorkspacesStore.getState().selectWorkspace('ws-1');
+
+    expect(useWorkspacesStore.getState().recentWorkspaceIds).toEqual([
+      'ws-1',
+      'ws-2',
+    ]);
+    expect(
+      JSON.parse(
+        window.localStorage.getItem('harness:recent-workspace-ids') ?? '[]',
+      ),
+    ).toEqual(['ws-1', 'ws-2']);
+  });
+
+  it('bounds recent workspace history to the ten latest selections', () => {
+    const workspaces = Array.from({ length: 12 }, (_, index) =>
+      workspace(`ws-${index + 1}`, 'project-1'),
+    );
+    useWorkspacesStore.getState().setWorkspaces(workspaces);
+
+    for (const candidate of workspaces) {
+      useWorkspacesStore.getState().selectWorkspace(candidate.id);
+    }
+
+    expect(useWorkspacesStore.getState().recentWorkspaceIds).toEqual([
+      'ws-12',
+      'ws-11',
+      'ws-10',
+      'ws-9',
+      'ws-8',
+      'ws-7',
+      'ws-6',
+      'ws-5',
+      'ws-4',
+      'ws-3',
+    ]);
+  });
+
+  it('does not add null or unknown workspace selections to Recents', () => {
+    useWorkspacesStore
+      .getState()
+      .setWorkspaces([workspace('ws-1', 'project-1')]);
+    useWorkspacesStore.getState().selectWorkspace('ws-1');
+
+    useWorkspacesStore.getState().selectWorkspace(null);
+    useWorkspacesStore.getState().selectWorkspace('missing-workspace');
+
+    expect(useWorkspacesStore.getState().recentWorkspaceIds).toEqual(['ws-1']);
+  });
+
+  it('hydrates recent workspace history from local storage after a relaunch', async () => {
+    window.localStorage.setItem(
+      'harness:recent-workspace-ids',
+      JSON.stringify(['ws-2', 'ws-1', 'ws-2']),
+    );
+    vi.resetModules();
+
+    const { useWorkspacesStore: relaunchedStore } =
+      await import('./workspaces');
+
+    expect(relaunchedStore.getState().recentWorkspaceIds).toEqual([
+      'ws-2',
+      'ws-1',
+    ]);
+  });
+
+  it('removes archived workspaces from persisted recent history', () => {
+    useWorkspacesStore
+      .getState()
+      .setWorkspaces([
+        workspace('ws-1', 'project-1'),
+        workspace('ws-2', 'project-1'),
+      ]);
+    useWorkspacesStore.getState().selectWorkspace('ws-1');
+    useWorkspacesStore.getState().selectWorkspace('ws-2');
+
+    useWorkspacesStore.getState().markArchived('ws-2', null);
+
+    expect(useWorkspacesStore.getState().recentWorkspaceIds).toEqual(['ws-1']);
+    expect(
+      JSON.parse(
+        window.localStorage.getItem('harness:recent-workspace-ids') ?? '[]',
+      ),
+    ).toEqual(['ws-1']);
+  });
+
+  it('removes deleted project workspaces from persisted recent history', () => {
+    useWorkspacesStore
+      .getState()
+      .setWorkspaces([
+        workspace('ws-1', 'project-1'),
+        workspace('ws-2', 'project-2'),
+      ]);
+    useWorkspacesStore.getState().selectWorkspace('ws-1');
+    useWorkspacesStore.getState().selectWorkspace('ws-2');
+
+    useWorkspacesStore.getState().removeProject('project-2');
+
+    expect(useWorkspacesStore.getState().recentWorkspaceIds).toEqual(['ws-1']);
+    expect(
+      JSON.parse(
+        window.localStorage.getItem('harness:recent-workspace-ids') ?? '[]',
+      ),
+    ).toEqual(['ws-1']);
   });
 
   it('moves selection to another live workspace in the same project when archiving the selected workspace', () => {

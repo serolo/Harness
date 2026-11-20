@@ -6,9 +6,10 @@
 - Keep every project visible and make each workspace list an independent disclosure that starts
   open. Collapsing one project must not affect siblings or unmount its workspace query, and the
   indented workspace list has no tree guide line.
-- Keep the compact sidebar scrollbar scoped to the inner Projects + Recents list; the sidebar shell
-  must not inherit that scrollbar treatment. The Projects heading and add-project panel belong to
-  that same scroll region; workspace creation errors and modals remain outside it.
+- Keep scrolling scoped to the inner Projects + Recents list; the sidebar shell must not become a
+  second scroll owner. The Projects heading and add-project panel belong to that same scroll region;
+  workspace creation errors and modals remain outside it. Its compact scrollbar size is the
+  app-wide standard shared by chat, workbench, terminal, dialogs, and other scrolling surfaces.
 - Keep workspace rows compact and neutral. Idle has no lifecycle marker, working uses an accessible
   spinner, and needs-attention is presented as the accessible ready dot. Active workspace actions
   live in the hover/focus More menu; archived Restore remains inline.

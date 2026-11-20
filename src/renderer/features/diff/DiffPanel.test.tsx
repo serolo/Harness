@@ -43,6 +43,8 @@ vi.mock('@monaco-editor/react', () => ({
       scrollbar?: {
         verticalScrollbarSize?: number;
         verticalSliderSize?: number;
+        horizontalScrollbarSize?: number;
+        horizontalSliderSize?: number;
       };
       renderOverviewRuler?: boolean;
       overviewRulerLanes?: number;
@@ -69,6 +71,12 @@ vi.mock('@monaco-editor/react', () => ({
       )}
       data-vertical-slider-size={String(
         props.options?.scrollbar?.verticalSliderSize,
+      )}
+      data-horizontal-scrollbar-size={String(
+        props.options?.scrollbar?.horizontalScrollbarSize,
+      )}
+      data-horizontal-slider-size={String(
+        props.options?.scrollbar?.horizontalSliderSize,
       )}
       data-render-overview-ruler={String(props.options?.renderOverviewRuler)}
       data-overview-ruler-lanes={String(props.options?.overviewRulerLanes)}
@@ -507,8 +515,10 @@ describe('DiffPanel file list + diff view', () => {
     const detailHeader = screen.getByText('src/foo.ts').parentElement;
     expect(monaco).toHaveAttribute('data-modified', FILE_DIFF.newContent);
     expect(monaco).toHaveAttribute('data-compact-mode', 'true');
-    expect(monaco).toHaveAttribute('data-vertical-scrollbar-size', '8');
-    expect(monaco).toHaveAttribute('data-vertical-slider-size', '6');
+    expect(monaco).toHaveAttribute('data-vertical-scrollbar-size', '5');
+    expect(monaco).toHaveAttribute('data-vertical-slider-size', '5');
+    expect(monaco).toHaveAttribute('data-horizontal-scrollbar-size', '5');
+    expect(monaco).toHaveAttribute('data-horizontal-slider-size', '5');
     expect(monaco).toHaveAttribute('data-render-overview-ruler', 'false');
     expect(monaco).toHaveAttribute('data-overview-ruler-lanes', '0');
     expect(monaco).toHaveAttribute('data-glyph-margin', 'false');

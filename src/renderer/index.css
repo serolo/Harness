@@ -31,50 +31,55 @@ body,
   border-radius: 14px;
 }
 
+:root {
+  --app-scrollbar-size: 5px;
+}
+
+* {
+  scrollbar-color: var(--border-2) transparent;
+  scrollbar-width: thin;
+}
+
+*::-webkit-scrollbar {
+  height: var(--app-scrollbar-size);
+  width: var(--app-scrollbar-size);
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: var(--border-2);
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--fg-3);
+}
+
 .scrollbar-bare {
   scrollbar-color: rgba(255, 255, 255, 0.32) transparent;
   scrollbar-width: thin;
 }
 
-.scrollbar-bare::-webkit-scrollbar {
-  height: 12px;
-  width: 12px;
-}
-
-.scrollbar-bare::-webkit-scrollbar-track {
-  background: transparent;
-}
-
 .scrollbar-bare::-webkit-scrollbar-thumb {
-  background-clip: content-box;
   background-color: rgba(255, 255, 255, 0.32);
-  border: 3px solid transparent;
-  border-radius: 999px;
 }
 
 .scrollbar-bare::-webkit-scrollbar-thumb:hover {
   background-color: rgba(255, 255, 255, 0.42);
 }
 
-/* The sidebar list sits against the panel edge, so its local scroll affordance stays
-   compact without changing scrollbars elsewhere in the renderer. */
+/* The sidebar list established the app's compact scrollbar size. Its class retains
+   the semantic color treatment while every scroll owner now shares that size. */
 .sidebar-scrollbar {
   scrollbar-color: var(--border-2) transparent;
   scrollbar-width: thin;
 }
 
-.sidebar-scrollbar::-webkit-scrollbar {
-  height: 5px;
-  width: 5px;
-}
-
-.sidebar-scrollbar::-webkit-scrollbar-track {
-  background: transparent;
-}
-
 .sidebar-scrollbar::-webkit-scrollbar-thumb {
   background-color: var(--border-2);
-  border-radius: 999px;
 }
 
 .sidebar-scrollbar::-webkit-scrollbar-thumb:hover {
@@ -88,18 +93,8 @@ body,
   scrollbar-width: thin;
 }
 
-.git-file-list-scrollbar::-webkit-scrollbar {
-  height: 6px;
-  width: 6px;
-}
-
-.git-file-list-scrollbar::-webkit-scrollbar-track {
-  background: transparent;
-}
-
 .git-file-list-scrollbar::-webkit-scrollbar-thumb {
   background-color: var(--border-2);
-  border-radius: 999px;
 }
 
 .git-file-list-scrollbar::-webkit-scrollbar-thumb:hover {
@@ -149,16 +144,6 @@ body,
   scrollbar-width: thin;
 }
 
-.terminal-surface .xterm-viewport::-webkit-scrollbar {
-  height: 8px;
-  width: 8px;
-}
-
 .terminal-surface .xterm-viewport::-webkit-scrollbar-thumb {
   background: var(--border-2);
-  border-radius: 999px;
-}
-
-.terminal-surface .xterm-viewport::-webkit-scrollbar-track {
-  background: transparent;
 }

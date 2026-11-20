@@ -279,10 +279,10 @@ export function DiffView({
               // Monaco's defaults reserve a large scrollbar/overview gutter and a
               // glyph/folding gutter that this read-only diff does not need.
               scrollbar: {
-                verticalScrollbarSize: 8,
-                verticalSliderSize: 6,
-                horizontalScrollbarSize: 8,
-                horizontalSliderSize: 6,
+                verticalScrollbarSize: 5,
+                verticalSliderSize: 5,
+                horizontalScrollbarSize: 5,
+                horizontalSliderSize: 5,
                 useShadows: false,
               },
               // The diff overview ruler is a second, wide change map beside the real

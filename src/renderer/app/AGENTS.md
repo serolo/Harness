@@ -41,6 +41,9 @@
   tool, not only reveal the last-opened panel.
 - Below the shell breakpoint, the right workbench overlays the chat edge and hides its resize
   divider; it must not add its minimum width to the center pane and create horizontal overflow.
+- Every renderer scroll owner, including chat, dialogs, workbench panes, terminal history, and
+  embedded editors, uses the same compact scrollbar size established by the sidebar. Components may
+  retain purpose-specific thumb colors, but must not restore wider native or editor scrollbars.
 - Settings use a bounded, centered modal with a fixed header, searchable navigation rail, and an
   independently scrolling detail pane. Keep User and Projects as scopes inside the navigation rail;
   do not return settings to a full-window route or put scope tabs above the content.

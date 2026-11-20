@@ -9,6 +9,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import type { WorkspaceOpenApp } from '@shared/ipc';
+import { Tooltip } from '@renderer/components/ui';
 import { invoke } from '@renderer/ipc';
 
 export interface OpenInAppMenuProps {
@@ -86,23 +87,25 @@ export function OpenInAppMenu({
 
   return (
     <div className="relative" ref={rootRef}>
-      <button
-        type="button"
-        className="flex h-[30px] items-center gap-1 rounded-2 border border-border-1 px-2 text-xs text-fg-2 transition-colors hover:bg-bg-3 disabled:cursor-not-allowed disabled:opacity-45"
-        aria-label="Open project in application"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        disabled={workspaceId === null}
-        data-testid="open-app-menu"
-        onClick={() => {
-          setLaunchError(null);
-          setOpen((value) => !value);
-        }}
-      >
-        <AppWindow className="h-4 w-4" aria-hidden="true" />
-        <span>Open in</span>
-        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-      </button>
+      <Tooltip content="Open in" side="bottom">
+        <button
+          type="button"
+          className="flex h-[30px] items-center gap-1 rounded-2 border border-border-1 px-2 text-xs text-fg-2 transition-colors hover:bg-bg-3 disabled:cursor-not-allowed disabled:opacity-45"
+          aria-label="Open project in application"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          disabled={workspaceId === null}
+          data-testid="open-app-menu"
+          onClick={() => {
+            setLaunchError(null);
+            setOpen((value) => !value);
+          }}
+        >
+          <AppWindow className="h-4 w-4" aria-hidden="true" />
+          <span>Open in</span>
+          <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </Tooltip>
 
       {open ? (
         <div

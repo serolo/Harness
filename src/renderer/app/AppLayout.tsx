@@ -53,7 +53,7 @@ import { useAppUpdate } from '@renderer/features/update/useAppUpdate';
 import { OpenInAppMenu } from '@renderer/features/workspace/OpenInAppMenu';
 import { archiveWorkspaceWithConfirmation } from '@renderer/features/workspace/actions';
 import { CommandPalette } from '@renderer/features/palette/CommandPalette';
-import { Dialog, IconButton } from '@renderer/components/ui';
+import { Dialog, IconButton, Tooltip } from '@renderer/components/ui';
 import {
   useCommands,
   type CommandActions,
@@ -778,69 +778,81 @@ export function AppLayout(): React.JSX.Element {
             >
               <OpenInAppMenu workspaceId={selectedWorkspaceId} />
               {primaryTools.map(({ tool, label, icon }) => (
-                <IconButton
+                <Tooltip
                   key={tool}
-                  label={`${rightPaneOpen && activeRightTool === tool ? 'Close' : 'Open'} ${label}`}
-                  size="lg"
-                  active={rightPaneOpen && activeRightTool === tool}
-                  aria-pressed={rightPaneOpen && activeRightTool === tool}
-                  data-testid={`right-tool-${tool}`}
-                  onClick={(event) =>
-                    selectRightTool(tool, event.currentTarget)
-                  }
+                  content={tool === 'activity' ? 'Live Session' : label}
+                  side="bottom"
                 >
-                  {icon}
-                </IconButton>
+                  <IconButton
+                    label={`${rightPaneOpen && activeRightTool === tool ? 'Close' : 'Open'} ${label}`}
+                    title={undefined}
+                    size="lg"
+                    active={rightPaneOpen && activeRightTool === tool}
+                    aria-pressed={rightPaneOpen && activeRightTool === tool}
+                    data-testid={`right-tool-${tool}`}
+                    onClick={(event) =>
+                      selectRightTool(tool, event.currentTarget)
+                    }
+                  >
+                    {icon}
+                  </IconButton>
+                </Tooltip>
               ))}
-              <IconButton
-                label={`${rightPaneOpen && activeRightTool === 'metrics' ? 'Close' : 'Open'} workspace metrics`}
-                size="lg"
-                disabled={selectedWorkspace === undefined}
-                active={rightPaneOpen && activeRightTool === 'metrics'}
-                aria-pressed={rightPaneOpen && activeRightTool === 'metrics'}
-                data-testid="open-workspace-metrics"
-                onClick={(event) => {
-                  if (rightPaneOpen && activeRightTool === 'metrics') {
-                    selectRightTool('metrics', event.currentTarget);
-                    return;
-                  }
-                  if (!selectedWorkspace) return;
-                  setWorkspaceMetricsTarget({
-                    openId: (workspaceMetricsOpenId.current += 1),
-                    workspaceId: selectedWorkspace.id,
-                    workspaceName: selectedWorkspace.name,
-                    contextId: selectedWorkspaceContextId,
-                  });
-                  selectRightTool('metrics', event.currentTarget);
-                }}
-              >
-                <ChartNoAxesCombined className="h-4 w-4" aria-hidden="true" />
-              </IconButton>
-              <div className="relative" ref={moreToolsRef}>
+              <Tooltip content="Workspace Metrics" side="bottom">
                 <IconButton
-                  label="More workspace tools"
+                  label={`${rightPaneOpen && activeRightTool === 'metrics' ? 'Close' : 'Open'} workspace metrics`}
+                  title={undefined}
                   size="lg"
-                  active={
-                    moreToolsOpen ||
-                    (rightPaneOpen &&
-                      overflowTools.some(
-                        ({ tool }) => tool === activeRightTool,
-                      ))
-                  }
-                  aria-pressed={
-                    rightPaneOpen &&
-                    overflowTools.some(({ tool }) => tool === activeRightTool)
-                  }
-                  aria-expanded={moreToolsOpen}
-                  aria-haspopup="menu"
-                  data-testid="right-tool-more"
+                  disabled={selectedWorkspace === undefined}
+                  active={rightPaneOpen && activeRightTool === 'metrics'}
+                  aria-pressed={rightPaneOpen && activeRightTool === 'metrics'}
+                  data-testid="open-workspace-metrics"
                   onClick={(event) => {
-                    lastToolTriggerRef.current = event.currentTarget;
-                    setMoreToolsOpen((open) => !open);
+                    if (rightPaneOpen && activeRightTool === 'metrics') {
+                      selectRightTool('metrics', event.currentTarget);
+                      return;
+                    }
+                    if (!selectedWorkspace) return;
+                    setWorkspaceMetricsTarget({
+                      openId: (workspaceMetricsOpenId.current += 1),
+                      workspaceId: selectedWorkspace.id,
+                      workspaceName: selectedWorkspace.name,
+                      contextId: selectedWorkspaceContextId,
+                    });
+                    selectRightTool('metrics', event.currentTarget);
                   }}
                 >
-                  <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                  <ChartNoAxesCombined className="h-4 w-4" aria-hidden="true" />
                 </IconButton>
+              </Tooltip>
+              <div className="relative" ref={moreToolsRef}>
+                <Tooltip content="More" side="bottom">
+                  <IconButton
+                    label="More workspace tools"
+                    title={undefined}
+                    size="lg"
+                    active={
+                      moreToolsOpen ||
+                      (rightPaneOpen &&
+                        overflowTools.some(
+                          ({ tool }) => tool === activeRightTool,
+                        ))
+                    }
+                    aria-pressed={
+                      rightPaneOpen &&
+                      overflowTools.some(({ tool }) => tool === activeRightTool)
+                    }
+                    aria-expanded={moreToolsOpen}
+                    aria-haspopup="menu"
+                    data-testid="right-tool-more"
+                    onClick={(event) => {
+                      lastToolTriggerRef.current = event.currentTarget;
+                      setMoreToolsOpen((open) => !open);
+                    }}
+                  >
+                    <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                  </IconButton>
+                </Tooltip>
                 {moreToolsOpen ? (
                   <div
                     role="menu"

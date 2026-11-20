@@ -1,7 +1,13 @@
 // Renderer AppLayout structure and adjustable pane interactions.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 
 import { AppLayout } from '@renderer/app/AppLayout';
 import { Providers } from '@renderer/app/providers';
@@ -113,6 +119,67 @@ describe('AppLayout structure', () => {
     ).toEqual(['Tasks', 'Agents', 'Skills', 'Knowledge']);
     expect(screen.queryByText('Context panel')).not.toBeInTheDocument();
     expect(screen.queryByTestId('ipc-health')).not.toBeInTheDocument();
+  });
+
+  it('shows stable workspace-action tooltips on keyboard focus and pointer hover', async () => {
+    render(
+      <Providers>
+        <AppLayout />
+      </Providers>,
+    );
+
+    const focusTooltips = [
+      ['right-tool-activity', 'Live Session'],
+      ['right-tool-git', 'GitHub'],
+      ['right-tool-terminal', 'Terminal'],
+      ['right-tool-jira', 'Jira'],
+      ['right-tool-pull-request', 'Pull Request'],
+      ['right-tool-files', 'Files'],
+      ['right-tool-more', 'More'],
+    ] as const;
+
+    for (const [testId, label] of focusTooltips) {
+      const trigger = screen.getByTestId(testId);
+      expect(trigger).not.toHaveAttribute('title');
+      act(() => trigger.focus());
+      expect(await screen.findByRole('tooltip')).toHaveTextContent(label);
+      expect(document.activeElement).toBe(trigger);
+      act(() => trigger.blur());
+      await waitFor(() =>
+        expect(screen.queryByRole('tooltip')).not.toBeInTheDocument(),
+      );
+    }
+
+    const metrics = screen.getByTestId('open-workspace-metrics');
+    expect(metrics).toBeDisabled();
+    expect(metrics).not.toHaveAttribute('title');
+    fireEvent.pointerMove(metrics.parentElement as HTMLElement, {
+      pointerType: 'mouse',
+    });
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(
+      'Workspace Metrics',
+    );
+  });
+
+  it('keeps the tooltip name stable while the active tool action changes from open to close', async () => {
+    render(
+      <Providers>
+        <AppLayout />
+      </Providers>,
+    );
+
+    const liveSession = screen.getByTestId('right-tool-activity');
+    expect(liveSession).toHaveAccessibleName('Open Live session');
+
+    fireEvent.click(liveSession);
+    expect(liveSession).toHaveAccessibleName('Close Live session');
+    expect(liveSession).toHaveAttribute('aria-pressed', 'true');
+
+    act(() => liveSession.focus());
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(
+      'Live Session',
+    );
+    expect(document.activeElement).toBe(liveSession);
   });
 
   it('toggles the left pane and opens or closes a selected right tool', () => {

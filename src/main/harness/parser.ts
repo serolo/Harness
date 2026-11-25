@@ -429,7 +429,10 @@ function normalizeUser(
         const failed = block.is_error === true;
         const correlation = correlations?.take(operationId);
         const activity = sanitizeSessionActivityObservation({
-          operationId,
+          operationId:
+            correlation?.action === 'mcp_tool'
+              ? `claude:tool:${operationId}`
+              : operationId,
           parentOperationId: asString(obj.parent_tool_use_id),
           station: correlation?.station ?? 'model',
           status: failed ? 'failed' : 'completed',
@@ -470,7 +473,10 @@ function activityForToolUse(
   };
   const input = isRecord(block.input) ? block.input : undefined;
   const activity = sanitizeSessionActivityObservation({
-    operationId,
+    operationId:
+      correlation.action === 'mcp_tool'
+        ? `claude:tool:${operationId}`
+        : operationId,
     parentOperationId: asString(envelope.parent_tool_use_id),
     station,
     status: 'running',
@@ -496,6 +502,7 @@ function activityForToolUse(
 
 function actionForClaudeTool(name: string) {
   const value = name.toLowerCase();
+  if (value.startsWith('mcp__')) return 'mcp_tool' as const;
   if (value === 'agent' || value.includes('task'))
     return 'subagent_activity' as const;
   if (value.includes('skill')) return 'skill_invocation' as const;
@@ -528,8 +535,10 @@ function stationForClaudeTool(
   | 'browser'
   | 'agents'
   | 'skills'
-  | 'hooks' {
+  | 'hooks'
+  | 'mcp' {
   const value = name.toLowerCase();
+  if (value.startsWith('mcp__')) return 'mcp';
   if (value === 'agent' || value.includes('task')) return 'agents';
   if (value.includes('skill')) return 'skills';
   if (value.includes('hook')) return 'hooks';
@@ -563,6 +572,7 @@ function labelForActivityStation(
     agents: 'Agent task',
     skills: 'Skill invocation',
     hooks: 'Hook invocation',
+    mcp: 'MCP call',
   }[station];
 }
 

@@ -57,6 +57,57 @@ function runCorrelated(raw: string): {
   return { events, sessionIds };
 }
 
+it('correlates Claude MCP activity with its result without exposing tool data', () => {
+  const { events } = runCorrelated(
+    [
+      {
+        type: 'assistant',
+        message: {
+          content: [
+            {
+              type: 'tool_use',
+              id: 'mcp-1',
+              name: 'mcp__example__read_task',
+              input: { command: 'private argument' },
+            },
+          ],
+        },
+      },
+      {
+        type: 'user',
+        message: {
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'mcp-1',
+              is_error: true,
+              content: 'private result',
+            },
+          ],
+        },
+      },
+    ]
+      .map((event) => JSON.stringify(event))
+      .join('\n'),
+  );
+  const activity = events.filter((event) => event.kind === 'session_activity');
+  expect(activity).toMatchObject([
+    {
+      operationId: 'claude:tool:mcp-1',
+      station: 'mcp',
+      action: 'mcp_tool',
+      status: 'running',
+    },
+    {
+      operationId: 'claude:tool:mcp-1',
+      station: 'mcp',
+      action: 'mcp_tool',
+      status: 'failed',
+    },
+  ]);
+  expect(JSON.stringify(activity)).not.toMatch(/private|read_task/);
+});
+
 function collect(objects: unknown[]): {
   events: AgentEvent[];
   sessionIds: string[];

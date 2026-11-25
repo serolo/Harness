@@ -45,21 +45,25 @@ import type {
   SessionActivityStatus,
 } from '@shared/harness';
 import { formatUsdMicros } from '@shared/billing';
-import { reduceSessionActivity } from './sessionActivityBoard';
+import {
+  reduceSessionActivity,
+  SESSION_ACTIVITY_STATIONS,
+} from './sessionActivityBoard';
 
-const POSITIONS: Record<SessionActivityStation, { x: number; y: number }> = {
-  you: { x: 210, y: 34 },
-  model: { x: 319, y: 69 },
-  memory: { x: 386, y: 160 },
-  files: { x: 386, y: 270 },
-  shell: { x: 319, y: 361 },
-  network: { x: 210, y: 396 },
-  browser: { x: 101, y: 361 },
-  agents: { x: 34, y: 270 },
-  skills: { x: 34, y: 160 },
-  hooks: { x: 101, y: 69 },
-};
 const CENTER = { x: 210, y: 215 };
+const STATION_RADIUS = 178;
+const POSITIONS = Object.fromEntries(
+  SESSION_ACTIVITY_STATIONS.map((station, index) => {
+    const angle = (index * 2 * Math.PI) / SESSION_ACTIVITY_STATIONS.length;
+    return [
+      station,
+      {
+        x: Math.round(CENTER.x + STATION_RADIUS * Math.sin(angle)),
+        y: Math.round(CENTER.y - STATION_RADIUS * Math.cos(angle)),
+      },
+    ];
+  }),
+);
 const LIVE_STATUSES = new Set<SessionActivityStatus>(['running', 'waiting']);
 
 interface AgentActivityScope {
@@ -176,6 +180,8 @@ function stationIcon(station: SessionActivityStation): React.JSX.Element {
       return <Sparkles className={className} aria-hidden />;
     case 'hooks':
       return <Webhook className={className} aria-hidden />;
+    case 'mcp':
+      return <Plug className={className} aria-hidden />;
   }
 }
 
@@ -483,7 +489,7 @@ export const SessionActivityMap = memo(function SessionActivityMap({
                 viewBox="0 0 420 430"
                 className="h-full w-full overflow-visible"
                 role="img"
-                aria-label="Session activity map with ten stations around the current Harness session"
+                aria-label="Session activity map for the current Harness session"
                 data-testid="session-activity-map"
               >
                 <circle

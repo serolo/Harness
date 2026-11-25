@@ -35,7 +35,7 @@ function one(
 }
 
 describe('session activity protocol contract', () => {
-  it('represents the ten stable stations and six lifecycle states', () => {
+  it('represents the stable stations and six lifecycle states', () => {
     const stations = [
       'you',
       'model',
@@ -47,6 +47,7 @@ describe('session activity protocol contract', () => {
       'agents',
       'skills',
       'hooks',
+      'mcp',
     ] as const;
     const statuses = [
       'running',

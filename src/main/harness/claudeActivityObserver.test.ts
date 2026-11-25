@@ -26,6 +26,31 @@ afterEach(() => {
 });
 
 describe('Claude activity observer protocol', () => {
+  it.each([
+    ['PreToolUse', 'running'],
+    ['PostToolUse', 'completed'],
+  ] as const)(
+    'classifies MCP activity from the %s hook',
+    (eventName, status) => {
+      expect(
+        claudeActivityObserverTest.activityFromHook({
+          token: 'token',
+          nonce: 'nonce',
+          eventName,
+          sessionId: 'session-1',
+          toolUseId: 'mcp-1',
+          toolName: 'mcp__example__read_task',
+        }),
+      ).toMatchObject({
+        operationId: 'claude:tool:mcp-1',
+        station: 'mcp',
+        action: 'mcp_tool',
+        label: 'MCP call',
+        status,
+      });
+    },
+  );
+
   it('uses constant-time-compatible authentication and rejects malformed frames', () => {
     expect(claudeActivityObserverTest.authorized('secret', 'secret')).toBe(
       true,

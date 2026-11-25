@@ -16,6 +16,7 @@ export const SESSION_ACTIVITY_STATIONS = [
   'agents',
   'skills',
   'hooks',
+  'mcp',
 ] as const satisfies readonly SessionActivityStation[];
 
 export const SESSION_ACTIVITY_STATION_LABELS: Record<
@@ -32,6 +33,7 @@ export const SESSION_ACTIVITY_STATION_LABELS: Record<
   agents: 'Agents',
   skills: 'Skills',
   hooks: 'Hooks',
+  mcp: 'MCP',
 };
 
 const TERMINAL = new Set<SessionActivityStatus>([
@@ -127,6 +129,7 @@ const FALLBACK_ACTION_LABELS: Record<SessionActivityStation, string> = {
   agents: 'Agent task',
   skills: 'Skill invocation',
   hooks: 'Hook invocation',
+  mcp: 'MCP call',
 };
 
 const KNOWN_ACTIONS = new Set<SessionActivityAction>(
@@ -196,7 +199,14 @@ export function reduceSessionActivity(
   now: number,
 ): SessionActivityBoard {
   const ordered = input
-    .map((event, index) => ({ event, index }))
+    .map((event, index) => ({
+      // Older Codex histories recorded MCP calls under Hooks.
+      event:
+        event.station === 'hooks' && event.action === 'mcp_tool'
+          ? { ...event, station: 'mcp' as const }
+          : event,
+      index,
+    }))
     .filter(
       ({ event }) =>
         Number.isFinite(event.at) &&

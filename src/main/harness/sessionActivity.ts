@@ -26,6 +26,7 @@ const DEFAULT_LABELS: Record<SessionActivityStation, string> = {
   agents: 'Agent task',
   skills: 'Skill invocation',
   hooks: 'Hook invocation',
+  mcp: 'MCP call',
 };
 
 const ALLOWED_LABELS = new Set<string>([

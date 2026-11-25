@@ -1261,7 +1261,8 @@ type ActivityShape = {
     | 'network'
     | 'browser'
     | 'agents'
-    | 'hooks';
+    | 'hooks'
+    | 'mcp';
   label: string;
   action: SessionActivityAction;
 };
@@ -1294,8 +1295,8 @@ const CURRENT_ITEM_ACTIVITY: Readonly<Record<string, ActivityShape>> = {
     action: 'file_edit',
   },
   mcp_tool_call: {
-    station: 'hooks',
-    label: 'Hook invocation',
+    station: 'mcp',
+    label: 'MCP call',
     action: 'mcp_tool',
   },
   dynamic_tool_call: {

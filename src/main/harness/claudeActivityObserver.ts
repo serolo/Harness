@@ -342,6 +342,7 @@ function activityFromHook(frame: HookFrame): SessionActivityEvent | null {
 
 function actionForTool(toolName: string): SessionActivityEvent['action'] {
   const normalized = toolName.toLowerCase();
+  if (normalized.startsWith('mcp__')) return 'mcp_tool';
   if (normalized === 'agent' || normalized.includes('task'))
     return 'subagent_activity';
   if (normalized.includes('skill')) return 'skill_invocation';
@@ -365,6 +366,7 @@ function actionForTool(toolName: string): SessionActivityEvent['action'] {
 
 export function stationForTool(toolName: string): SessionActivityStation {
   const normalized = toolName.toLowerCase();
+  if (normalized.startsWith('mcp__')) return 'mcp';
   if (normalized === 'agent' || normalized.includes('task')) return 'agents';
   if (normalized.includes('skill')) return 'skills';
   if (normalized.includes('hook')) return 'hooks';
@@ -400,6 +402,7 @@ function labelForStation(station: SessionActivityStation): string {
     agents: 'Agent task',
     skills: 'Skill invocation',
     hooks: 'Hook invocation',
+    mcp: 'MCP call',
   }[station];
 }
 

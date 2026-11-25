@@ -184,7 +184,8 @@ export type SessionActivityStation =
   | 'browser'
   | 'agents'
   | 'skills'
-  | 'hooks';
+  | 'hooks'
+  | 'mcp';
 
 /** A lifecycle status reported by a structured provider or Harness itself. APPEND-ONLY. */
 export type SessionActivityStatus =

@@ -72,7 +72,7 @@ describe('SessionActivityMap', () => {
     );
   });
 
-  it('renders all ten stations with textual states', () => {
+  it('renders all stations with textual states', () => {
     render(
       <SessionActivityMap
         now={NOW}
@@ -98,6 +98,30 @@ describe('SessionActivityMap', () => {
         ),
       ).size,
     ).toBe(SESSION_ACTIVITY_STATIONS.length);
+  });
+
+  it('shows new and historical MCP calls under MCP in the map and feed', () => {
+    render(
+      <SessionActivityMap
+        now={NOW}
+        events={[
+          activity('new-call', 'mcp', 'running', { action: 'mcp_tool' }),
+          activity('old-call', 'hooks', 'completed', { action: 'mcp_tool' }),
+          activity('hook', 'hooks', 'failed', { action: 'hook_invocation' }),
+        ]}
+      />,
+    );
+    expect(screen.getByTestId('activity-station-mcp')).toHaveAttribute(
+      'data-status',
+      'running',
+    );
+    expect(screen.getByTestId('activity-station-hooks')).toHaveAttribute(
+      'data-status',
+      'failed',
+    );
+    const feed = within(screen.getByTestId('session-activity-feed'));
+    expect(feed.getAllByText('Invoke MCP tool')).toHaveLength(2);
+    expect(feed.getByText('Run hook')).toBeInTheDocument();
   });
 
   it('distinguishes actions that share a station and falls back for legacy events', () => {
@@ -526,11 +550,11 @@ describe('SessionActivityMap', () => {
     ).toHaveLength(3);
     expect(outbound?.querySelector('animateMotion')).toHaveAttribute(
       'path',
-      'M 210 215 L 34 160',
+      'M 210 215 L 34 240',
     );
     expect(returning?.querySelector('animateMotion')).toHaveAttribute(
       'path',
-      'M 386 270 L 210 215',
+      'M 386 240 L 210 215',
     );
     expect(
       screen.getByTestId('activity-station-signal-skills'),
@@ -565,11 +589,11 @@ describe('SessionActivityMap', () => {
     expect(container.querySelector('animate')).toBeNull();
     expect(screen.getByTestId('activity-route-particle')).toHaveAttribute(
       'cx',
-      '319',
+      '345',
     );
     expect(screen.getByTestId('activity-route-particle')).toHaveAttribute(
       'cy',
-      '361',
+      '332',
     );
     window.matchMedia = original;
   });

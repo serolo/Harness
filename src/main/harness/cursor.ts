@@ -62,6 +62,7 @@ const UNAVAILABLE_ACTIVITY_STATIONS = [
   'agents',
   'skills',
   'hooks',
+  'mcp',
 ] as const;
 
 export class CursorHarness implements Harness {

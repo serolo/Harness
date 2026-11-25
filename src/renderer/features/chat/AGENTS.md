@@ -82,6 +82,8 @@
 - In the embedded Live Session tool, stack topology above recent activity in two bounded rows. Keep
   both sections inside the panel height and let the recent-activity body own its vertical scrolling;
   do not return this view to a side-by-side split.
+- The MCP station shows structured call lifecycle only. Project older Codex MCP actions from Hooks
+  into MCP in the map and feed without rewriting stored history.
 - The chat body owns the full-height scrollbar at the far-right edge. The composer sticks to the
   bottom of that scroll surface and reserves its own space in the layout so the latest message
   scrolls fully into view. Keep the thumb visible in both themes with the shared compact styling.

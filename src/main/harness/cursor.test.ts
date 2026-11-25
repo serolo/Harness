@@ -134,6 +134,7 @@ describe('CursorHarness — capabilities & identity', () => {
           'agents',
           'skills',
           'hooks',
+          'mcp',
         ],
       },
     });

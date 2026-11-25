@@ -82,6 +82,8 @@
   never be reused for execution. Never include prompts, responses, raw tool I/O, stderr, hook
   payloads, permission reasons, or provider error text. Observer failure is fail-open and must not
   affect execution, permissions, interruption, or turn outcome.
+- Classify structured MCP calls before generic tool categories. Claude's hook and stream records
+  use the same operation ID for an MCP call so the activity tracker can coalesce the lifecycle.
 - Claude activity hooks are authenticated per-turn local capabilities with owner-only temporary
   material, bounded messages, replay rejection, short timeouts, and cleanup on every terminal or
   start-failure path. Merge their settings groups additively with worker-routing hooks; never mutate

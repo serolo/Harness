@@ -12,7 +12,7 @@ describe('Codex structured activity', () => {
   it.each([
     ['command_execution', 'shell', 'Shell operation', 'shell_command'],
     ['file_change', 'files', 'File operation', 'file_edit'],
-    ['mcp_tool_call', 'hooks', 'Hook invocation', 'mcp_tool'],
+    ['mcp_tool_call', 'mcp', 'MCP call', 'mcp_tool'],
     ['web_search', 'network', 'Network request', 'web_search'],
     ['collab_tool_call', 'agents', 'Agent task', 'agent_dispatch'],
   ] as const)(
@@ -47,6 +47,29 @@ describe('Codex structured activity', () => {
       });
     },
   );
+
+  it('tracks app-server MCP calls with bounded activity details', () => {
+    const item = {
+      id: 'mcp-1',
+      type: 'mcpToolCall',
+      server: 'private server',
+      tool: 'private tool',
+      arguments: { key: 'private argument' },
+    };
+    for (const [method, status] of [
+      ['item/started', 'running'],
+      ['item/completed', 'failed'],
+    ]) {
+      const activity = events({
+        method,
+        params: { item: { ...item, status } },
+      }).filter((event) => event.kind === 'session_activity');
+      expect(activity).toMatchObject([
+        { operationId: 'mcp-1', station: 'mcp', action: 'mcp_tool', status },
+      ]);
+      expect(JSON.stringify(activity)).not.toContain('private');
+    }
+  });
 
   it('retains bounded parent, subagent, and background identity', () => {
     expect(

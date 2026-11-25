@@ -202,6 +202,39 @@ test('send a prompt → tokens stream → turn ends → history reconstructs', a
     'completed',
   );
   await expect(page.getByTestId('todo-list')).toHaveCount(0);
+
+  const chatScroll = page.getByTestId('chat-scroll');
+  // Give the reconstructed turn enough history above it to scroll on any window size.
+  await page.getByTestId('transcript').evaluate((element) => {
+    element.style.paddingTop = '200vh';
+  });
+  const scrollAndMeasure = async (fraction: number) =>
+    chatScroll.evaluate((element, position) => {
+      const range = element.scrollHeight - element.clientHeight;
+      element.scrollTop = range * position;
+      const composer = element.querySelector('[data-testid="composer"]')!;
+      const turn = element.querySelector('[data-testid="turn-divider"]')!;
+      return {
+        scrollTop: element.scrollTop,
+        range,
+        footerOffset:
+          element.getBoundingClientRect().bottom -
+          composer.getBoundingClientRect().bottom,
+        turnClearance:
+          composer.getBoundingClientRect().top -
+          turn.getBoundingClientRect().bottom,
+      };
+    }, fraction);
+
+  for (const fraction of [0, 0.5, 1]) {
+    const position = await scrollAndMeasure(fraction);
+    expect(position.range).toBeGreaterThan(0);
+    expect(
+      Math.abs(position.scrollTop - position.range * fraction),
+    ).toBeLessThan(2);
+    expect(Math.abs(position.footerOffset)).toBeLessThan(2);
+    if (fraction === 1) expect(position.turnClearance).toBeGreaterThan(0);
+  }
 });
 
 test('inserts a nested workspace file from the @ mention browser', async () => {

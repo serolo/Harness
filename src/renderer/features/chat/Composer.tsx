@@ -1587,7 +1587,7 @@ export function Composer({
   return (
     <div
       ref={composerRef}
-      className="relative z-40 shrink-0 bg-surface-app px-6 pb-5 pt-4"
+      className="sticky bottom-0 z-40 shrink-0 bg-surface-app px-6 pb-5 pt-4"
       data-testid="composer"
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}

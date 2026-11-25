@@ -1071,7 +1071,8 @@ export function ChatPanel({
   const chatScrollContext = useRef<string | null>(null);
   const chatScrollKey = transcriptScrollKey(contextTurns);
 
-  // The complete chat body scrolls as one page. Auto-scroll follows streaming output
+  // The chat body owns the full-height scrollbar and the composer sticks to its bottom.
+  // Auto-scroll follows streaming output
   // only while the reader remains near the bottom, and resets for a context switch.
   const handleChatScroll = (): void => {
     const element = chatScrollRef.current;

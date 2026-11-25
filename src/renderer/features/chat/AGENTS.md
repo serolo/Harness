@@ -82,10 +82,9 @@
 - In the embedded Live Session tool, stack topology above recent activity in two bounded rows. Keep
   both sections inside the panel height and let the recent-activity body own its vertical scrolling;
   do not return this view to a side-by-side split.
-- The full chat body owns vertical scrolling: transcript, progress terminals, and composer remain in
-  one full-height scroll surface whose bar sits on the far-right edge. Keep its thumb visible in both
-  themes using shared token-based contrast and the app-wide compact size; do not return scrolling to
-  the inner transcript or use translucent white that disappears on the light chat surface.
+- The chat body owns the full-height scrollbar at the far-right edge. The composer sticks to the
+  bottom of that scroll surface and reserves its own space in the layout so the latest message
+  scrolls fully into view. Keep the thumb visible in both themes with the shared compact styling.
 - Keep the radial topology entirely on semantic color tokens (`surface-*`, `fg-*`, `border-*`,
   accent, and status colors). Do not hard-code the dark reference palette: the same routes, rings,
   icons, labels, and core must retain contrast under both root dark tokens and `data-theme=light`.

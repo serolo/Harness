@@ -873,7 +873,12 @@ describe('ChatPanel reconstruction', () => {
     expect(chatScroll).toHaveClass('flex-1', 'overflow-y-auto');
     expect(screen.getByTestId('transcript')).toHaveClass('pb-8');
     expect(screen.getByTestId('transcript')).not.toHaveClass('overflow-y-auto');
-    expect(screen.getByTestId('composer')).toHaveClass('pt-4', 'px-6');
+    expect(screen.getByTestId('composer')).toHaveClass(
+      'sticky',
+      'bottom-0',
+      'pt-4',
+      'px-6',
+    );
     expect(chatScroll).toContainElement(screen.getByTestId('composer'));
     const context = await screen.findByTestId('new-chat-workspace-context');
     expect(context).toHaveTextContent('FeatureFlag Context');

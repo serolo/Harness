@@ -21,3 +21,7 @@
 - Recents is a renderer-local shortcut list of the ten most recently selected active workspaces.
   Persist its unique IDs locally, keep it collapsible, and never duplicate workspace-side queries or
   destructive actions in the shortcut rows.
+- Learn Jira workspace suggestions per project from the persisted creation frame. Reuse the
+  checkout location, source, branch mode, and available new-branch base ref. Rebuild naming
+  patterns with the new issue's key and title. Never preselect a previous PR, issue, or existing
+  branch, and keep explicit checkout/source/branch selections in the current dialog.

@@ -50,8 +50,12 @@ import {
   useWorkspaceCreationStore,
 } from '@renderer/stores/workspaceCreation';
 import { Button, Input } from '@renderer/components/ui';
-
-type SourceTab = 'branch' | 'pr' | 'issue';
+import {
+  applyJiraNamePattern,
+  readJiraWorkspacePreferences,
+  rememberJiraWorkspacePreferences,
+  type SourceTab,
+} from './jiraWorkspacePreferences';
 
 const TABS: { id: SourceTab; label: string }[] = [
   { id: 'pr', label: 'PRs' },
@@ -172,6 +176,12 @@ function normalizeWorktreeName(
     );
 }
 
+function jiraNameDefaults(issue: JiraIssueSummary, slug: string) {
+  const name = `${issue.key}-${slug}`.slice(0, 96);
+  const gitName = normalizeWorktreeName(name);
+  return { name, worktreeName: gitName, branch: gitName };
+}
+
 export interface NewWorkspaceDialogProps {
   /** The project to create the workspace under. Must be set before submission. */
   projectId: string | null;
@@ -193,7 +203,7 @@ export function NewWorkspaceDialog({
   const creation = useWorkspaceCreationStore((s) => s.current);
 
   // Form state
-  const [activeTab, setActiveTab] = useState<SourceTab>('branch');
+  const [sourceOverride, setActiveTab] = useState<SourceTab>();
   const [baseBranches, setBaseBranches] = useState<string[]>([]);
   const [branchListLoading, setBranchListLoading] = useState(false);
   const [branchListError, setBranchListError] = useState<string | null>(null);
@@ -201,7 +211,7 @@ export function NewWorkspaceDialog({
     null,
   );
   const [sourceFilter, setSourceFilter] = useState('');
-  const [selectedBranch, setSelectedBranch] = useState<BranchChoice | null>(
+  const [branchOverride, setSelectedBranch] = useState<BranchChoice | null>(
     null,
   );
   const [selectedPr, setSelectedPr] = useState<PrListItem | null>(null);
@@ -211,11 +221,27 @@ export function NewWorkspaceDialog({
   const [selectedJira, setSelectedJira] = useState<JiraIssueSummary | null>(
     null,
   );
-  const [location, setLocation] = useState<'project' | 'worktree'>('worktree');
+  const [jiraPreferences, setJiraPreferences] =
+    useState<ReturnType<typeof readJiraWorkspacePreferences>>();
+  const [locationOverride, setLocation] = useState<'project' | 'worktree'>();
   const [workspaceName, setWorkspaceName] = useState('');
   const [worktreeName, setWorktreeName] = useState('');
   const [branchName, setBranchName] = useState('');
-  const [branchMode, setBranchMode] = useState<'new' | 'existing'>('new');
+  const [branchModeOverride, setBranchMode] = useState<'new' | 'existing'>();
+  const learned = selectedJira ? jiraPreferences : undefined;
+  const activeTab = sourceOverride ?? learned?.source ?? 'branch';
+  const location = locationOverride ?? learned?.location ?? 'worktree';
+  const branchMode = branchModeOverride ?? learned?.branchMode ?? 'new';
+  const availableBranches = useMemo(
+    () => branchChoices(baseBranches),
+    [baseBranches],
+  );
+  const selectedBranch =
+    branchOverride ??
+    (!branchListLoading && branchMode === 'new' && learned?.baseRef
+      ? availableBranches.find(({ ref }) => ref === learned.baseRef)
+      : undefined) ??
+    null;
   const [currentBranch, setCurrentBranch] = useState<string | null>(null);
   const [currentBranchError, setCurrentBranchError] = useState<string | null>(
     null,
@@ -432,17 +458,32 @@ export function NewWorkspaceDialog({
       if (projectId === null || isStreaming) return;
 
       setIsStreaming(true);
-      const runId = createWorkspaceInBackground(
-        { projectId, ...req },
-        (workspaceId) => {
-          onCreated?.(workspaceId);
-          selectWorkspace(workspaceId);
-          onClose();
-        },
-      );
+      const request = { projectId, ...req };
+      const runId = createWorkspaceInBackground(request, (workspaceId) => {
+        if (selectedJira && request.jiraIssueKeyOrUrl === selectedJira.key) {
+          const slug = normalizeWorktreeName(selectedJira.title) || 'issue';
+          rememberJiraWorkspacePreferences(
+            request,
+            selectedJira,
+            slug,
+            branchMode,
+            jiraNameDefaults(selectedJira, slug),
+          );
+        }
+        onCreated?.(workspaceId);
+        selectWorkspace(workspaceId);
+        onClose();
+      });
       setCreationRunId(runId);
     },
-    [projectId, isStreaming, selectWorkspace, onClose],
+    [
+      projectId,
+      isStreaming,
+      selectedJira,
+      branchMode,
+      selectWorkspace,
+      onClose,
+    ],
   );
 
   function locationOptions(): Pick<
@@ -485,14 +526,40 @@ export function NewWorkspaceDialog({
   }
 
   function handleSelectJira(issue: JiraIssueSummary): void {
+    const preferences = projectId
+      ? readJiraWorkspacePreferences(projectId)
+      : undefined;
     setSelectedJira(issue);
+    setJiraPreferences(preferences);
     setJiraExpanded(false);
     const titleSlug = normalizeWorktreeName(issue.title) || 'issue';
-    const displayName = `${issue.key}-${titleSlug}`.slice(0, 96);
-    const gitName = normalizeWorktreeName(displayName);
-    setWorkspaceName(displayName);
-    setWorktreeName(gitName);
-    setBranchName(gitName);
+    const defaults = jiraNameDefaults(issue, titleSlug);
+    const displayName = applyJiraNamePattern(
+      preferences?.names.name,
+      issue,
+      titleSlug,
+    )?.trim();
+    const directory = applyJiraNamePattern(
+      preferences?.names.worktreeName,
+      issue,
+      titleSlug,
+    );
+    const branch = applyJiraNamePattern(
+      preferences?.names.branch,
+      issue,
+      titleSlug,
+    );
+    setWorkspaceName(
+      displayName && !/[\p{Cc}\p{Cf}]/u.test(displayName)
+        ? displayName.slice(0, 96)
+        : defaults.name,
+    );
+    setWorktreeName(
+      normalizeWorktreeName(directory ?? '') || defaults.worktreeName,
+    );
+    setBranchName(
+      branch && isValidBranchName(branch) ? branch : defaults.branch,
+    );
   }
 
   async function loadExactJira(): Promise<void> {
@@ -605,10 +672,10 @@ export function NewWorkspaceDialog({
     !isValidBranchName(branchName.trim());
   const branchRows = useMemo(
     () =>
-      branchChoices(baseBranches).filter((branch) =>
+      availableBranches.filter((branch) =>
         matchesFilter(branch.label, sourceFilter),
       ),
-    [baseBranches, sourceFilter],
+    [availableBranches, sourceFilter],
   );
   const prRows = useMemo(
     () =>

@@ -69,6 +69,9 @@ function installApi(opts?: {
   githubCliAuthenticated?: boolean;
   createdId?: string;
   fetchWarning?: string;
+  jiraIssues?: JiraIssueSummary[];
+  branches?: string[];
+  createError?: boolean;
 }): ApiStub {
   const createdId = opts?.createdId ?? 'ws-new';
   // GitHub starts unconnected iff either GitHub list should reject; a successful
@@ -80,7 +83,7 @@ function installApi(opts?: {
     if (channel === 'project:listBranches') {
       return Promise.resolve({
         defaultBranch: 'main',
-        branches: BRANCHES,
+        branches: opts?.branches ?? BRANCHES,
         ...(opts?.fetchWarning ? { fetchWarning: opts.fetchWarning } : {}),
       });
     }
@@ -123,7 +126,8 @@ function installApi(opts?: {
         ? Promise.reject(new Error('no GitHub account'))
         : Promise.resolve(ISSUES);
     }
-    if (channel === 'jira:listIssues') return Promise.resolve(JIRA_ISSUES);
+    if (channel === 'jira:listIssues')
+      return Promise.resolve(opts?.jiraIssues ?? JIRA_ISSUES);
     if (channel === 'jira:getIssue') return Promise.resolve(JIRA_ISSUES[0]);
     return Promise.resolve(undefined);
   });
@@ -137,6 +141,8 @@ function installApi(opts?: {
       onChunk: (chunk: unknown) => void,
     ): Promise<void> => {
       if (channel === 'workspace:create') {
+        if (opts?.createError)
+          return Promise.reject(new Error('Create failed'));
         onChunk({
           kind: 'created',
           workspace: { id: createdId, projectId: PROJECT_ID },
@@ -167,6 +173,7 @@ function resetStores(): void {
 
 beforeEach(() => {
   resetStores();
+  localStorage.removeItem(`harness:jira-workspace-preferences:${PROJECT_ID}`);
   // jsdom has no layout engine — SetupLogPanel calls scrollIntoView once streaming
   // starts, so provide a no-op to keep the effect from throwing.
   Element.prototype.scrollIntoView = vi.fn();
@@ -680,6 +687,144 @@ describe('NewWorkspaceDialog — From issue tab', () => {
 });
 
 describe('NewWorkspaceDialog — separate Jira association', () => {
+  const secondIssue = {
+    ...JIRA_ISSUES[0]!,
+    key: 'TEAM-456',
+    title: 'Improve Branch Defaults',
+    url: 'https://example.atlassian.net/browse/TEAM-456',
+  };
+
+  async function linkJira(): Promise<void> {
+    fireEvent.click(screen.getByTestId('jira-link-toggle'));
+    fireEvent.click(await screen.findByTestId('jira-issue-item'));
+  }
+
+  it('learns successful Jira naming patterns and reuses an available base branch for the next ticket', async () => {
+    installApi();
+    const onClose = vi.fn();
+    const first = render(
+      <NewWorkspaceDialog projectId={PROJECT_ID} onClose={onClose} />,
+    );
+    await linkJira();
+    fireEvent.change(screen.getByTestId('workspace-name-input'), {
+      target: { value: 'TEAM-123 | Fix Workspace Integration' },
+    });
+    fireEvent.change(screen.getByTestId('worktree-name-input'), {
+      target: { value: 'work-team-123' },
+    });
+    fireEvent.change(screen.getByTestId('branch-name-input'), {
+      target: { value: 'feature/team-123-fix-workspace-integration' },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'release' }));
+    fireEvent.click(screen.getByTestId('create-workspace-submit'));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    first.unmount();
+
+    installApi({ jiraIssues: [secondIssue] });
+    const next = render(
+      <NewWorkspaceDialog projectId={PROJECT_ID} onClose={vi.fn()} />,
+    );
+    expect(screen.getByTestId('create-workspace-submit')).toBeDisabled();
+    await linkJira();
+    expect(screen.getByTestId('workspace-name-input')).toHaveValue(
+      'TEAM-456 | Improve Branch Defaults',
+    );
+    expect(screen.getByTestId('worktree-name-input')).toHaveValue(
+      'work-team-456',
+    );
+    expect(screen.getByTestId('branch-name-input')).toHaveValue(
+      'feature/team-456-improve-branch-defaults',
+    );
+    expect(
+      await screen.findByRole('button', { name: 'release' }),
+    ).toHaveAttribute('aria-pressed', 'true');
+    next.unmount();
+
+    installApi({ jiraIssues: [secondIssue], branches: ['origin/main'] });
+    render(<NewWorkspaceDialog projectId={PROJECT_ID} onClose={vi.fn()} />);
+    await linkJira();
+    expect(await screen.findByRole('button', { name: 'main' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+    expect(screen.getByTestId('create-workspace-submit')).toBeDisabled();
+  });
+
+  it('learns the current checkout only after a successful Jira-linked creation', async () => {
+    for (const createError of [true, false]) {
+      const api = installApi({ createError });
+      const view = render(
+        <NewWorkspaceDialog projectId={PROJECT_ID} onClose={vi.fn()} />,
+      );
+      await linkJira();
+      expect(screen.getByTestId('location-worktree')).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+      fireEvent.click(screen.getByTestId('location-project'));
+      fireEvent.click(screen.getByTestId('create-workspace-submit'));
+      await waitFor(() => expect(api.stream).toHaveBeenCalled());
+      view.unmount();
+    }
+
+    installApi({ jiraIssues: [secondIssue] });
+    render(<NewWorkspaceDialog projectId={PROJECT_ID} onClose={vi.fn()} />);
+    await linkJira();
+    expect(screen.getByTestId('location-project')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    fireEvent.click(screen.getByTestId('jira-unlink'));
+    expect(screen.getByTestId('location-worktree')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+  });
+
+  it('suggests the previously used source per project without selecting the old PR', async () => {
+    installApi();
+    const onClose = vi.fn();
+    const first = render(
+      <NewWorkspaceDialog projectId={PROJECT_ID} onClose={onClose} />,
+    );
+    await linkJira();
+    fireEvent.click(screen.getByTestId('source-tab-pr'));
+    fireEvent.click((await screen.findAllByTestId('pr-item'))[0]);
+    fireEvent.click(screen.getByTestId('create-workspace-submit'));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    first.unmount();
+
+    installApi({ jiraIssues: [secondIssue] });
+    const next = render(
+      <NewWorkspaceDialog projectId={PROJECT_ID} onClose={vi.fn()} />,
+    );
+    await linkJira();
+    expect(screen.getByTestId('source-tab-pr')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.getByTestId('create-workspace-submit')).toBeDisabled();
+    next.unmount();
+
+    const other = render(
+      <NewWorkspaceDialog projectId="another-project" onClose={vi.fn()} />,
+    );
+    await linkJira();
+    expect(screen.getByTestId('source-tab-branch')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    other.unmount();
+
+    render(<NewWorkspaceDialog projectId={PROJECT_ID} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('source-tab-issue'));
+    await linkJira();
+    expect(screen.getByTestId('source-tab-issue')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+  });
+
   it('keeps Jira outside Create From and combines it with the selected Git source', async () => {
     const api = installApi({ createdId: 'ws-jira' });
     render(<NewWorkspaceDialog projectId={PROJECT_ID} onClose={() => {}} />);

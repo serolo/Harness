@@ -75,6 +75,7 @@ function installApi(opts: {
    * persisted — see the manual-tab-persistence regression tests below).
    */
   history?: ChatHistory | ((req: { workspaceId: string }) => ChatHistory);
+  harnesses?: HarnessInfo[];
   stream?: ApiStub['stream'];
   slashCommands?: SlashCommand[] | (() => SlashCommand[]);
   slashError?: Error;
@@ -202,7 +203,8 @@ function installApi(opts: {
       }
       return Promise.resolve(undefined);
     }
-    if (channel === 'harness:list') return Promise.resolve(HARNESS_LIST);
+    if (channel === 'harness:list')
+      return Promise.resolve(opts.harnesses ?? HARNESS_LIST);
     if (channel === 'turn:interrupt' || channel === 'turn:interruptContext') {
       return Promise.resolve(undefined);
     }
@@ -6318,6 +6320,20 @@ describe('ChatPanel streaming', () => {
     expect(window.localStorage.getItem('harness:model-preferences')).toBe(
       savedPreferences,
     );
+
+    fireEvent.change(screen.getByTestId('composer-input'), {
+      target: { value: 'Try the suggested model once' },
+    });
+    fireEvent.click(screen.getByTestId('composer-send'));
+    await waitFor(() =>
+      expect(api.stream).toHaveBeenCalledWith(
+        'turn:start',
+        expect.objectContaining({ model: 'claude-haiku-5-5' }),
+        expect.any(Function),
+        expect.anything(),
+      ),
+    );
+    expect(screen.getByTestId('composer-model')).toHaveTextContent('Fable 5.2');
   });
 
   it('sends the exact Claude version selected in the catalogue', async () => {
@@ -6347,28 +6363,61 @@ describe('ChatPanel streaming', () => {
     );
   });
 
-  it('keeps the selected model across contexts, workspaces, and prompt submission', async () => {
-    const api = installApi({});
-    const { rerender } = render(<ChatPanel workspaceId="ws1" />);
+  it('restores an independent model per chat and workspace after switching and remounting', async () => {
+    writeModelPreferences({
+      ...DEFAULT_MODEL_PREFERENCES,
+      defaultModel: 'claude-opus-5-5',
+    });
+    const api = installApi({
+      harnesses: [...HARNESS_LIST, { ...HARNESS_LIST[0]!, id: 'codex' }],
+    });
+    const firstMount = render(<ChatPanel workspaceId="ws1" />);
 
-    fireEvent.click(await screen.findByTestId('composer-model'));
-    fireEvent.click(
-      await screen.findByTestId('composer-model-option-claude-fable-5-2'),
-    );
-    expect(screen.getByTestId('composer-model')).toHaveTextContent('Fable 5.2');
+    const modelButton = () => screen.getByTestId('composer-model');
+    const choose = async (model: string) => {
+      await waitFor(() => expect(modelButton()).toBeEnabled());
+      fireEvent.click(modelButton());
+      fireEvent.click(
+        await screen.findByTestId(`composer-model-option-${model}`),
+      );
+    };
+    await choose('claude-fable-5-2');
 
     fireEvent.click(screen.getByTestId('chat-new'));
-    expect(await screen.findByTestId('composer-model')).toHaveTextContent(
-      'Fable 5.2',
-    );
+    await screen.findByTestId('chat-context-tab');
+    expect(modelButton()).toHaveTextContent('Opus 5.5');
+    await choose('claude-haiku-5-5');
 
-    rerender(<ChatPanel workspaceId="ws2" />);
-    expect(await screen.findByTestId('composer-model')).toHaveTextContent(
-      'Fable 5.2',
+    fireEvent.click(
+      within(screen.getByTestId('chat-tab')).getByRole('button', {
+        name: 'Untitled',
+      }),
     );
+    expect(modelButton()).toHaveTextContent('Fable 5.2');
+    fireEvent.click(
+      within(screen.getByTestId('chat-context-tab')).getByRole('button', {
+        name: 'Untitled',
+      }),
+    );
+    expect(modelButton()).toHaveTextContent('Haiku 5.5');
+
+    firstMount.rerender(<ChatPanel workspaceId="ws2" />);
+    await waitFor(() => expect(modelButton()).toBeEnabled());
+    expect(modelButton()).toHaveTextContent('Opus 5.5');
+    await choose('codex-gpt-5-6-sol');
+    firstMount.unmount();
+
+    const secondMount = render(<ChatPanel workspaceId="ws2" />);
+    await waitFor(() => expect(modelButton()).toHaveTextContent('GPT-5.6 Sol'));
+    secondMount.rerender(<ChatPanel workspaceId="ws1" />);
+    const primaryTab = await screen.findByTestId('chat-tab');
+    fireEvent.click(
+      within(primaryTab).getByRole('button', { name: 'Untitled' }),
+    );
+    await waitFor(() => expect(modelButton()).toHaveTextContent('Fable 5.2'));
 
     fireEvent.change(screen.getByTestId('composer-input'), {
-      target: { value: 'Keep using my selected model' },
+      target: { value: 'Use the saved model for this chat' },
     });
     fireEvent.click(screen.getByTestId('composer-send'));
 
@@ -6376,7 +6425,7 @@ describe('ChatPanel streaming', () => {
       expect(api.stream).toHaveBeenCalledWith(
         'turn:start',
         expect.objectContaining({
-          workspaceId: 'ws2',
+          workspaceId: 'ws1',
           harness: 'claude_code',
           model: 'claude-fable-5-2',
         }),

@@ -52,6 +52,11 @@ import { calculateTurnBilling, formatUsdMicros } from '@shared/billing';
 import { AttachmentBar } from './AttachmentBar';
 import { readModelPreferences } from '../settings/modelPreferences';
 import {
+  readChatModelSelection,
+  writeChatModelSelection,
+  type ChatModelSelection,
+} from './chatModelSelection';
+import {
   contextWindowTokensForModel,
   isOpenCodeConfigured,
   PROVIDER_MODEL_GROUPS,
@@ -715,7 +720,9 @@ export function Composer({
   const [mentionDismissed, setMentionDismissed] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
   const [modelSwitchNotice, setModelSwitchNotice] = useState(false);
-  const [coachTrialNotice, setCoachTrialNotice] = useState<string | null>(null);
+  const [modelTrial, setModelTrial] = useState<
+    (ChatModelSelection & { key: string; notice?: string }) | null
+  >(null);
   const [effortOpen, setEffortOpen] = useState(false);
   const [effort, setEffort] = useState<EffortOption>(CLAUDE_EFFORT_OPTIONS[2]);
   const [plusOpen, setPlusOpen] = useState(false);
@@ -747,12 +754,9 @@ export function Composer({
     void onInterrupt();
   };
   const [issueOptions, setIssueOptions] = useState<ComposerIssue[]>([]);
-  const [selectedHarness, setSelectedHarness] = useState<HarnessId | undefined>(
-    undefined,
-  );
-  const [selectedProviderModel, setSelectedProviderModel] = useState<
-    string | undefined
-  >(undefined);
+  const [modelSelections, setModelSelections] = useState<
+    Record<string, ChatModelSelection>
+  >({});
   const modelPickerRef = useRef<HTMLDivElement>(null);
   const effortPickerRef = useRef<HTMLDivElement>(null);
   const plusPickerRef = useRef<HTMLDivElement>(null);
@@ -767,7 +771,6 @@ export function Composer({
   const selectedSlashCommandRef = useRef<SlashCommand | null>(null);
   const slashRequestRef = useRef(0);
   const slashWasOpenRef = useRef(false);
-  const modelSelectionInitializedRef = useRef(false);
   const activeDraftContextRef = useRef<string | null>(null);
   const activeModeContextRef = useRef<string | null>(null);
   const modesByContextRef = useRef<Record<string, AgentMode>>({});
@@ -936,7 +939,6 @@ export function Composer({
 
   useEffect(() => {
     setModelSwitchNotice(false);
-    setCoachTrialNotice(null);
   }, [contextId, selectedWorkspaceId]);
 
   useEffect(() => {
@@ -970,25 +972,18 @@ export function Composer({
     return () => window.clearTimeout(timeout);
   }, [modelSwitchNotice]);
 
-  useEffect(() => {
-    if (initialHarness === undefined) return;
-    const initialOption = PROVIDER_MODEL_GROUPS.flatMap(
-      (group) => group.options,
-    ).find(
-      (option) =>
-        option.harness === initialHarness &&
-        (option.id === initialModel || option.model === initialModel),
-    );
-    setSelectedHarness(initialHarness);
-    setSelectedProviderModel(
-      initialOption?.id ??
-        initialModel ??
-        defaultModelIdForHarness(initialHarness),
-    );
-    modelSelectionInitializedRef.current = true;
-  }, [contextId, initialHarness, initialModel]);
-
-  useEffect(() => {
+  const modelSelectionKey =
+    selectedWorkspaceId !== null
+      ? `harness:chat-model:${JSON.stringify([selectedWorkspaceId, contextId ?? null])}`
+      : null;
+  const savedModelSelection = useMemo(
+    () =>
+      modelSelectionKey === null
+        ? undefined
+        : readChatModelSelection(modelSelectionKey),
+    [modelSelectionKey],
+  );
+  const { defaultSelection, defaultEffort } = useMemo(() => {
     const preferences = readModelPreferences();
     const preferred = PROVIDER_MODEL_GROUPS.flatMap(
       (group) => group.options,
@@ -997,25 +992,56 @@ export function Composer({
         option.id === preferences.defaultModel ||
         option.model === preferences.defaultModel,
     );
-    const harness = preferred?.harness ?? selectedWorkspace?.harness;
-    const initialProviderModel =
-      preferred?.id ?? defaultModelIdForHarness(selectedWorkspace?.harness);
-    // The saved preference seeds a newly mounted composer, but an explicit model
-    // choice is sticky while navigating between chat contexts and workspaces. Those
-    // transitions reuse this component and must not silently restore the default.
-    if (
-      !modelSelectionInitializedRef.current &&
-      initialProviderModel !== undefined
-    ) {
-      modelSelectionInitializedRef.current = true;
-      setSelectedHarness(harness);
-      setSelectedProviderModel(initialProviderModel);
-    }
+    return {
+      defaultSelection: {
+        harness: preferred?.harness ?? selectedWorkspace?.harness,
+        model:
+          preferred?.id ?? defaultModelIdForHarness(selectedWorkspace?.harness),
+      },
+      defaultEffort: preferences.defaultEffort,
+    };
+  }, [modelSelectionKey, selectedWorkspace?.harness]);
+  const forkSelection =
+    initialHarness === undefined
+      ? undefined
+      : {
+          harness: initialHarness,
+          model:
+            PROVIDER_MODEL_GROUPS.flatMap((group) => group.options).find(
+              (option) =>
+                option.harness === initialHarness &&
+                (option.id === initialModel || option.model === initialModel),
+            )?.id ??
+            initialModel ??
+            defaultModelIdForHarness(initialHarness),
+        };
+  const activeModelTrial =
+    modelTrial?.key === modelSelectionKey ? modelTrial : null;
+  const coachTrialNotice = activeModelTrial?.notice;
+  const { harness: selectedHarness, model: selectedProviderModel } =
+    forkSelection ??
+    activeModelTrial ??
+    (modelSelectionKey === null
+      ? undefined
+      : modelSelections[modelSelectionKey]) ??
+    savedModelSelection ??
+    defaultSelection;
+
+  function rememberModelSelection(selection: ChatModelSelection): void {
+    if (modelSelectionKey === null) return;
+    setModelSelections((previous) => ({
+      ...previous,
+      [modelSelectionKey]: selection,
+    }));
+    writeChatModelSelection(modelSelectionKey, selection);
+  }
+
+  useEffect(() => {
     const preferredEffort = (
-      harness === 'codex' ? CODEX_EFFORT_OPTIONS : CLAUDE_EFFORT_OPTIONS
-    ).find((option) => option.id === preferences.defaultEffort);
+      selectedHarness === 'codex' ? CODEX_EFFORT_OPTIONS : CLAUDE_EFFORT_OPTIONS
+    ).find((option) => option.id === defaultEffort);
     if (preferredEffort) setEffort(preferredEffort);
-  }, [contextId, selectedWorkspace?.id, selectedWorkspace?.harness]);
+  }, [modelSelectionKey, defaultEffort, selectedHarness]);
 
   const selectedModel = selectedHarness ?? selectedWorkspace?.harness;
   const effortOptions =
@@ -1118,6 +1144,7 @@ export function Composer({
   useEffect(() => {
     if (
       pendingModelTrial === undefined ||
+      modelSelectionKey === null ||
       selectedWorkspaceId === null ||
       contextId === undefined ||
       pendingModelTrial.contextId !== contextId ||
@@ -1145,11 +1172,12 @@ export function Composer({
     }
     const trial = takePendingModelTrial(selectedWorkspaceId);
     if (trial === undefined) return;
-    setSelectedHarness(trial.harness);
-    setSelectedProviderModel(option.id);
-    setCoachTrialNotice(
-      `${option.label} is selected for this next unsent turn only. Saved defaults are unchanged.`,
-    );
+    setModelTrial({
+      key: modelSelectionKey,
+      harness: trial.harness,
+      model: option.id,
+      notice: `${option.label} is selected for this next unsent turn only. Saved defaults are unchanged.`,
+    });
     window.requestAnimationFrame(() =>
       composerRef.current?.querySelector('textarea')?.focus(),
     );
@@ -1159,6 +1187,7 @@ export function Composer({
     harnessInfoById,
     isBusy,
     modelSelectionLocked,
+    modelSelectionKey,
     pendingModelTrial,
     selectedWorkspaceId,
     takePendingModelTrial,
@@ -1353,6 +1382,8 @@ export function Composer({
     sentTextHistoryRef.current.push(text);
     sentTextHistoryIndexRef.current = -1;
     preHistoryDraftRef.current = '';
+    if (forkSelection) rememberModelSelection(forkSelection);
+    if (activeModelTrial) setModelTrial(null);
     void onSend(
       prompt,
       attachments,
@@ -1607,7 +1638,13 @@ export function Composer({
               type="button"
               className="rounded-1 p-1 text-fg-3 hover:bg-bg-3 hover:text-fg-1"
               aria-label="Dismiss model trial notice"
-              onClick={() => setCoachTrialNotice(null)}
+              onClick={() =>
+                setModelTrial((trial) =>
+                  trial?.key === modelSelectionKey
+                    ? { ...trial, notice: undefined }
+                    : trial,
+                )
+              }
             >
               <X className="h-4 w-4" aria-hidden />
             </button>
@@ -2010,7 +2047,11 @@ export function Composer({
                     aria-label="Select model"
                     aria-expanded={modelOpen}
                     title="Select model"
-                    disabled={modelSelectionLocked}
+                    disabled={
+                      disabled ||
+                      modelSelectionLocked ||
+                      modelSelectionKey === null
+                    }
                     onClick={() => setModelOpen((open) => !open)}
                   >
                     <Zap className="h-5 w-5 text-fg-3" aria-hidden />
@@ -2069,8 +2110,11 @@ export function Composer({
                                   ) {
                                     setModelSwitchNotice(true);
                                   }
-                                  setSelectedHarness(option.harness);
-                                  setSelectedProviderModel(option.id);
+                                  if (activeModelTrial) setModelTrial(null);
+                                  rememberModelSelection({
+                                    harness: option.harness,
+                                    model: option.id,
+                                  });
                                   setModelOpen(false);
                                 }}
                               >

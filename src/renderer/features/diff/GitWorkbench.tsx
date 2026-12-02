@@ -432,7 +432,10 @@ export function GitWorkbench({
             data-testid="git-file-changes"
           >
             {error ? (
-              <div className="absolute inset-x-3 top-2 z-10 rounded-2 border border-danger bg-danger-muted px-3 py-2 text-xs text-danger">
+              <div
+                role="alert"
+                className="absolute inset-x-3 top-2 z-10 whitespace-pre-wrap break-words rounded-2 border border-danger bg-danger-muted px-3 py-2 text-xs text-danger"
+              >
                 {error}
               </div>
             ) : null}

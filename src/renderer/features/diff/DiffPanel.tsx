@@ -92,7 +92,10 @@ export function DiffPanel({
   const workingCount =
     (workingState?.unstaged.length ?? 0) + (workingState?.staged.length ?? 0);
   const dirty = workingCount > 0;
-  const publishRef = workingState?.publishRef ?? workingState?.upstream ?? null;
+  const publishRef =
+    workingState?.publishRef === undefined
+      ? (workingState?.upstream ?? null)
+      : workingState.publishRef;
   const publishAhead = workingState?.publishAhead ?? workingState?.ahead ?? 0;
   const publishBehind =
     workingState?.publishBehind ?? workingState?.behind ?? 0;
@@ -269,7 +272,7 @@ export function DiffPanel({
             loading={workbench.loading}
             loadingFileDiff={workbench.loadingFileDiff}
             busy={workbench.busy}
-            error={workbench.error}
+            error={workbench.error ?? workingState?.comparisonWarning ?? null}
             comments={comments}
             openCommentCount={openComments.length}
             onSelect={workbench.select}

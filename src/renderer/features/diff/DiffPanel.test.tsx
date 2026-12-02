@@ -205,6 +205,7 @@ function installApi(opts: {
   pull?: () => Promise<void>;
   pullBase?: () => Promise<void>;
   workingState?: GitWorkingState;
+  workingChangesError?: Error;
   stage?: (paths?: string[]) => Promise<void>;
   unstage?: (paths?: string[]) => Promise<void>;
   commit?: (subject: string, description?: string) => Promise<{ sha: string }>;
@@ -309,6 +310,8 @@ function installApi(opts: {
       case 'git:pullBase':
         return opts.pullBase?.() ?? Promise.resolve(undefined);
       case 'git:workingChanges': {
+        if (opts.workingChangesError)
+          return Promise.reject(opts.workingChangesError);
         if (opts.workingState) return Promise.resolve(opts.workingState);
         const files = opts.diffSet?.files ?? UNCOMMITTED_DIFF_SET.files;
         const clean = opts.uncommittedFileCount === 0 || files.length === 0;
@@ -413,6 +416,43 @@ afterEach(() => {
 });
 
 describe('DiffPanel file list + diff view', () => {
+  it('shows the Git comparison error alongside usable local changes', async () => {
+    const warning =
+      'fatal: Invalid symmetric difference expression origin/qa/153...HEAD';
+    const stage = vi.fn(async () => {});
+    installApi({
+      stage,
+      workingState: {
+        branch: 'feature',
+        upstream: 'origin/qa/153',
+        ahead: 0,
+        behind: 0,
+        unstaged: UNCOMMITTED_DIFF_SET.files,
+        staged: [],
+        publishRef: null,
+        baseRef: null,
+        comparisonWarning: warning,
+      },
+    });
+    renderDiffPanel({ workspaceId: 'ws1' });
+    expect(await screen.findByRole('alert')).toHaveTextContent(warning);
+    expect(
+      await screen.findByTestId('git-file-unstaged-src/pending.ts'),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Stage all' }));
+    await waitFor(() => expect(stage).toHaveBeenCalledOnce());
+  });
+
+  it('shows the returned error when local changes cannot be read', async () => {
+    installApi({
+      workingChangesError: new Error('workspace checkout is unavailable'),
+    });
+    renderDiffPanel({ workspaceId: 'ws1' });
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'workspace checkout is unavailable',
+    );
+  });
+
   it('renders the four-part workbench and stages, commits, pushes, and stashes through typed IPC', async () => {
     const stage = vi.fn(async () => {});
     const commit = vi.fn(async () => ({ sha: 'abc123' }));

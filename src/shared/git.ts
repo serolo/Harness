@@ -46,6 +46,8 @@ export interface GitWorkingState {
   baseRef?: string | null;
   /** Commits the checked-out branch is behind `baseRef`. APPEND-ONLY. */
   baseBehind?: number;
+  /** Sanitized Git diagnostic when comparison metadata is unavailable. APPEND-ONLY. */
+  comparisonWarning?: string;
 }
 
 /** One entry in the workspace's local Git stash stack. APPEND-ONLY. */

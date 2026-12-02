@@ -371,6 +371,44 @@ describe('Git workbench IPC', () => {
     expect(workingChanges).toHaveBeenCalledWith('/managed/worktree');
   });
 
+  it('returns local changes and a sanitized diagnostic when the remote base is broken', async () => {
+    const gitError =
+      'fatal: Invalid symmetric difference expression origin/qa/153...HEAD';
+    registerIpc({
+      git: {
+        aheadBehind: async (_path: string, ref: string) => {
+          if (ref === 'origin/qa/153')
+            throw new Error(`${gitError}\n/tmp/private-checkout/details`);
+          return { ahead: 2, behind: 1 };
+        },
+        listBranches: async () => ['origin/feature', 'origin/qa/153'],
+        workingChanges: async () => ({
+          unstaged: [{ path: 'src/dirty.ts' }],
+          staged: [{ path: 'src/ready.ts' }],
+        }),
+        status: async () => ({ branch: 'feature', ahead: 2, behind: 1 }),
+        upstreamBranch: async () => 'origin/qa/153',
+      },
+      workspaces: {
+        get: async () => ({
+          baseBranch: 'qa/153',
+          worktreePath: '/managed/worktree',
+        }),
+      },
+    } as unknown as AppContext);
+
+    const state = await invoke('git:workingChanges', { workspaceId: 'ws1' });
+    expect(state).toMatchObject({
+      unstaged: [{ path: 'src/dirty.ts' }],
+      staged: [{ path: 'src/ready.ts' }],
+      publishRef: 'origin/feature',
+      publishBehind: 1,
+      baseRef: null,
+      comparisonWarning: expect.stringContaining(gitError),
+    });
+    expect(JSON.stringify(state)).not.toContain('/tmp/private-checkout');
+  });
+
   it('fetches the selected index-aware file comparison', async () => {
     const workingFileDiff = vi.fn(async () => ({
       path: 'src/ready.ts',

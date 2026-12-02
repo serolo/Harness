@@ -68,9 +68,13 @@ export function useGitWorkbench(workspaceId: string | null): UseGitWorkbench {
         setState(next);
         setError(null);
       }
-    } catch {
+    } catch (error) {
       if (request === refreshRequest.current) {
-        setError('Could not refresh Git changes.');
+        setError(
+          error instanceof Error
+            ? error.message
+            : 'Could not refresh Git changes.',
+        );
       }
     } finally {
       if (request === refreshRequest.current) setLoading(false);

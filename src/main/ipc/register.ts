@@ -3489,12 +3489,38 @@ export function registerIpc(ctx: AppContext): void {
       throw new AppError('not_found', 'workspace checkout is unavailable');
     }
     const worktreePath = workspace.worktreePath;
-    const [status, changes, upstream, branches] = await Promise.all([
+    const [status, changes] = await Promise.all([
       ctx.git.status(worktreePath),
       ctx.git.workingChanges(worktreePath),
-      ctx.git.upstreamBranch(worktreePath),
-      ctx.git.listBranches(worktreePath),
+    ]).catch((error: unknown) => {
+      throw new AppError(
+        'git',
+        sanitizeErrorMessage(error, 'Could not read local Git changes.'),
+      );
+    });
+    const warnings: string[] = [];
+    const compareSafely = async <T>(
+      label: string,
+      operation: () => Promise<T>,
+    ): Promise<T | null> => {
+      try {
+        return await operation();
+      } catch (error) {
+        const reason = sanitizeErrorMessage(error, 'Git comparison failed.');
+        warnings.push(`${label}: ${reason}`);
+        logger.warn(`[ipc:git:workingChanges] ${label}: ${reason}`);
+        return null;
+      }
+    };
+    const [upstream, branchList] = await Promise.all([
+      compareSafely('Could not resolve the upstream branch', () =>
+        ctx.git.upstreamBranch(worktreePath),
+      ),
+      compareSafely('Could not list comparison branches', () =>
+        ctx.git.listBranches(worktreePath),
+      ),
     ]);
+    const branches = branchList ?? [];
     const publishCandidate =
       status.branch === null ? null : originTrackingRef(status.branch);
     const publishRef =
@@ -3507,15 +3533,19 @@ export function registerIpc(ctx: AppContext): void {
       ? workspace.baseBranch
       : null;
     const publishComparisonRef = publishRef ?? baseRef ?? localBaseRef;
-    const publishCounts = publishComparisonRef
-      ? await ctx.git.aheadBehind(worktreePath, publishComparisonRef)
-      : { ahead: 0, behind: 0 };
-    const baseCounts =
-      baseRef === null
-        ? { ahead: 0, behind: 0 }
-        : baseRef === publishComparisonRef
-          ? publishCounts
-          : await ctx.git.aheadBehind(worktreePath, baseRef);
+    const compare = (ref: string | null) =>
+      ref === null
+        ? Promise.resolve(null)
+        : compareSafely('Could not compare branches', () =>
+            ctx.git.aheadBehind(worktreePath, ref),
+          );
+    const publishComparison = compare(publishComparisonRef);
+    const [publishCounts, baseCounts] = await Promise.all([
+      publishComparison,
+      baseRef !== null && baseRef === publishComparisonRef
+        ? publishComparison
+        : compare(baseRef),
+    ]);
     return {
       branch: status.branch,
       upstream,
@@ -3523,11 +3553,14 @@ export function registerIpc(ctx: AppContext): void {
       behind: status.behind,
       unstaged: changes.unstaged,
       staged: changes.staged,
-      publishRef,
-      publishAhead: publishCounts.ahead,
-      publishBehind: publishRef === null ? 0 : publishCounts.behind,
-      baseRef,
-      baseBehind: baseCounts.behind,
+      publishRef: publishCounts === null ? null : publishRef,
+      publishAhead: publishCounts?.ahead ?? 0,
+      publishBehind: publishRef === null ? 0 : (publishCounts?.behind ?? 0),
+      baseRef: baseCounts === null ? null : baseRef,
+      baseBehind: baseCounts?.behind ?? 0,
+      ...(warnings.length > 0
+        ? { comparisonWarning: warnings.join('\n') }
+        : {}),
     };
   });
 

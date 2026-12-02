@@ -12,6 +12,8 @@
 - The primary Pull targets `origin/<current-branch>`; its split-menu action separately targets the
   persisted `origin/<base-branch>`, also fast-forward-only. Pull/Push badges compare against the
   same-named origin branch, not the review target/configured upstream.
+- Keep staged and unstaged changes available when branch comparisons fail. Show the main-process
+  sanitized Git error and withhold Pull targets whose comparison could not be computed.
 - Keep every Git toolbar action wrapped in the shared styled tooltip, including disabled controls
   and the stash-menu chevron. Disabled-state copy should explain why the action is unavailable.
 - Stash is a split action: its primary button saves changes and its chevron lazily lists recent

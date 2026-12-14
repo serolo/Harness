@@ -21,3 +21,28 @@
   completes setup while the stream continues carrying each server's output until it exits.
 - For the Run a PR locally preset, checkout completes before the project's lifecycle setup
   starts. The lifecycle command has its own run tab, followed by the selected scripts.
+- Folder reuse is opt-in via `workspace.reuseFolders` and runs before lifecycle setup on
+  creation/recreated restores. Never overwrite existing paths or reuse tracked folders.
+  Generic sources live in the project checkout; dependency sources are app-owned snapshots.
+- npm and Yarn `node_modules` are clone-only. Match the dependency fingerprint before reuse,
+  seed only after successful setup with unchanged inputs, and serialize snapshot reads and
+  replacement per project. Keep one variant, outside worktrees, so archive cannot delete it.
+- macOS Node forced reflinks return ENOSYS: use native clone copying only after APFS and
+  same-device checks. Other platforms require forced reflinks. Preserve only confined relative
+  links when cloning; reject linked ancestors and metadata paths. Native cp may fall back on
+  individual clone failures. Document any changes to these filesystem assumptions.
+- Setup still runs; `HARNESS_REUSED_FOLDERS` describes reuse for managed lifecycle scripts.
+  Recreated restores with reuse enabled run setup and surface failure as `needs_attention`.
+  The separately managed PR preset can read snapshots but does not seed them. See
+  `docs/workspace-folder-reuse.md` for configuration and supported dependency layouts.
+- Yarn 2–4 with `nodeLinker: node-modules` includes every discovered workspace manifest,
+  pinned runner/configuration/plugins/patches and runtime in the fingerprint. Config maps
+  use Yarn's `valueDefinition` representation; unset config values may omit `effective`.
+- Snapshot root and workspace-local dependency directories as one installation. Restore
+  none if any target dependency folder exists; remove owned earlier clones if a later clone
+  fails. Keep source files out of snapshots: only empty workspace/bin placeholders allow
+  cached links to resolve. Rebase only declared workspace/bin links and links between
+  dependency roots; validate targets against the freshly discovered profile on restore.
+- Keep node_modules/.yarn-state.yml with its relative locations, but do not copy Yarn's
+  transient .yarn/install-state.gz. Normal `yarn install --immutable` refreshes that state.
+  Do not suggest skipping Yarn setup solely because root node_modules exists.

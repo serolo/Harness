@@ -38,6 +38,7 @@ import type {
 
 import { legacyWorktreePath, worktreesDir } from '../paths';
 import { buildEnv } from '../process/env';
+import { prepareFolderReuse, saveDependencySnapshot } from './folderReuse';
 import type { GitService, GitStatus } from '../git';
 import type { ProjectsRepo } from '../db/repos/projects';
 import type { WorkspacesRepo } from '../db/repos/workspaces';
@@ -559,6 +560,18 @@ export class WorkspaceManager {
     // dialog can select the workspace and close without waiting for setup.
     onCreated?.(workspace);
 
+    const reuseContext = {
+      repoPath: project.repoPath,
+      worktreePath,
+      directoryName: project.directoryName,
+      settings,
+      onLog: onSetupLog,
+    };
+    const reuse =
+      location === 'worktree'
+        ? await prepareFolderReuse(reuseContext)
+        : { reused: [], dependencyKey: undefined };
+
     // Run the optional setup script with the allocated port in the env. A
     // non-zero exit flags the workspace for attention but does not throw.
     const setupCmd =
@@ -574,11 +587,16 @@ export class WorkspaceManager {
       });
       const { exitCode } = await this.deps.runSetup(
         setupCmd,
-        { cwd: worktreePath, env },
+        {
+          cwd: worktreePath,
+          env: { ...env, HARNESS_REUSED_FOLDERS: JSON.stringify(reuse.reused) },
+        },
         onSetupLog,
       );
       if (exitCode !== 0) {
         await this.setStatus(workspace.id, 'needs_attention');
+      } else {
+        await saveDependencySnapshot(reuseContext, reuse.dependencyKey);
       }
     }
 
@@ -1049,7 +1067,43 @@ export class WorkspaceManager {
     });
 
     // Route the terminal state change through the sole status emitter.
-    await this.setStatus(id, 'idle');
+    const settings = this.deps.settingsForProject
+      ? await this.deps.settingsForProject(project)
+      : this.deps.settings.get();
+    let restoredStatus: Workspace['status'] = 'idle';
+    if ((settings.workspace?.reuseFolders.length ?? 0) > 0) {
+      const context = {
+        repoPath: project.repoPath,
+        worktreePath,
+        directoryName: project.directoryName,
+        settings,
+      };
+      const reuse = await prepareFolderReuse(context);
+      if (settings.scripts.setup) {
+        try {
+          const { exitCode } = await this.deps.runSetup(
+            settings.scripts.setup,
+            {
+              cwd: worktreePath,
+              env: {
+                ...buildEnv({
+                  worktreePath,
+                  name: ws.name,
+                  port: ws.port ?? undefined,
+                  settingsEnv: settings.env,
+                }),
+                HARNESS_REUSED_FOLDERS: JSON.stringify(reuse.reused),
+              },
+            },
+          );
+          if (exitCode !== 0) restoredStatus = 'needs_attention';
+          else await saveDependencySnapshot(context, reuse.dependencyKey);
+        } catch {
+          restoredStatus = 'needs_attention';
+        }
+      }
+    }
+    await this.setStatus(id, restoredStatus);
 
     return (await this.deps.repos.workspaces.getById(id)) ?? ws;
   }

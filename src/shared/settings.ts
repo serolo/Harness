@@ -187,6 +187,8 @@ export interface EffectiveSettings {
   jira: JiraSettings;
   /** `[delegation]` — opt-in bounded worker routing. APPEND-ONLY. */
   delegation: DelegationSettings;
+  /** Opt-in folder reuse for newly created/recreated worktrees. APPEND-ONLY. */
+  workspace?: WorkspaceStorageSettings;
 }
 
 /**
@@ -285,4 +287,33 @@ export interface CodeWriterDelegationSettings {
 export interface DelegationSettings {
   bulkReader: BulkReaderDelegationSettings;
   codeWriter: CodeWriterDelegationSettings;
+}
+
+/** Relative folder in both the project checkout and its worktrees. */
+export interface WorkspaceReuseFolder {
+  path: string;
+  mode: 'clone' | 'symlink';
+}
+
+export interface WorkspaceStorageSettings {
+  reuseFolders: WorkspaceReuseFolder[];
+}
+
+/** Portable, confined paths only; no Git metadata or dependency subdirectories. */
+export function isWorkspaceReusePath(path: string): boolean {
+  const parts = path.split('/');
+  return (
+    path.length > 0 &&
+    path.length <= 240 &&
+    parts.every(
+      (part) =>
+        /^[A-Za-z0-9._-]+$/.test(part) &&
+        part !== '.' &&
+        part !== '..' &&
+        !part.endsWith('.') &&
+        !['.git', '.harness'].includes(part.toLowerCase()),
+    ) &&
+    (!parts.some((part) => part.toLowerCase() === 'node_modules') ||
+      path === 'node_modules')
+  );
 }

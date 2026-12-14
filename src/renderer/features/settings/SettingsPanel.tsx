@@ -49,6 +49,7 @@ import {
   type ProjectSettingsSnapshot,
   type SettingLayer,
   type SettingsIssue,
+  type WorkspaceReuseFolder,
 } from '@shared/settings';
 import type { GitSshKey } from '@shared/git';
 import { Button, Input, Select, Switch } from '@renderer/components/ui';
@@ -58,6 +59,7 @@ import { SETTINGS_SECTIONS, getAtPath } from './fields';
 import { SettingRow } from './SettingRow';
 import { RunScriptEditor } from './RunScriptEditor';
 import { RepoScriptsEditor } from './RepoScriptsEditor';
+import { FolderReuseEditor } from './FolderReuseEditor';
 import {
   readModelPreferences,
   writeModelPreferences,
@@ -80,6 +82,8 @@ export interface SettingsPanelProps {
   /** Open directly on one project's Actions settings. */
   initialProjectId?: string | null;
 }
+
+const EMPTY_REUSE_FOLDERS: WorkspaceReuseFolder[] = [];
 
 export function SettingsPanel({
   onClose,
@@ -1112,6 +1116,13 @@ function RepoSettingsContent({
         <div role="tabpanel" aria-label="Actions">
           <RepoScriptsEditor
             scripts={snapshot.settings.scripts}
+            onSet={onSet}
+          />
+          <FolderReuseEditor
+            key={project.id}
+            folders={
+              snapshot.settings.workspace?.reuseFolders ?? EMPTY_REUSE_FOLDERS
+            }
             onSet={onSet}
           />
         </div>

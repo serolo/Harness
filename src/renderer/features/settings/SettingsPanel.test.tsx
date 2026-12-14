@@ -768,6 +768,23 @@ describe('SettingsPanel rendering', () => {
 });
 
 describe('SettingsPanel writes', () => {
+  it('persists folder reuse through the existing project settings channel', async () => {
+    const { api } = installApi();
+    render(<SettingsPanel initialProjectId="project-1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Add folder' }));
+    fireEvent.change(screen.getByLabelText('Folder 1'), {
+      target: { value: 'node_modules' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save folder reuse' }));
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('settings:setProject', {
+        projectId: 'project-1',
+        keyPath: 'workspace.reuseFolders',
+        value: [{ path: 'node_modules', mode: 'clone' }],
+      }),
+    );
+  });
+
   it('opens directly on the requested project Actions settings', async () => {
     installApi();
     render(<SettingsPanel initialProjectId="project-1" />);

@@ -32,6 +32,7 @@ import {
   COMPLETION_SOUNDS,
   DEFAULT_JIRA_STATUS_COLORS,
   JIRA_STATUS_COLORS,
+  isWorkspaceReusePath,
   type EffectiveSettings as SharedEffectiveSettings,
 } from '@shared/settings';
 
@@ -360,6 +361,51 @@ const delegationSchema = z
 
 // --- Top-level EffectiveSettings ---------------------------------------------
 
+export const workspaceReuseFoldersSchema = z
+  .array(
+    z
+      .object({
+        path: z
+          .string()
+          .refine(
+            isWorkspaceReusePath,
+            'Use a relative folder path without traversal or Git metadata',
+          ),
+        mode: z.enum(['clone', 'symlink']),
+      })
+      .strict(),
+  )
+  .max(20)
+  .superRefine((folders, ctx) => {
+    folders.forEach((folder, index) => {
+      if (folder.path === 'node_modules' && folder.mode !== 'clone') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [index, 'mode'],
+          message:
+            'node_modules requires clone mode to isolate dependency changes',
+        });
+      }
+      const path = folder.path.toLowerCase();
+      if (
+        folders.slice(0, index).some((other) => {
+          const previous = other.path.toLowerCase();
+          return (
+            path === previous ||
+            path.startsWith(`${previous}/`) ||
+            previous.startsWith(`${path}/`)
+          );
+        })
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [index, 'path'],
+          message: 'Folders must not overlap or repeat',
+        });
+      }
+    });
+  });
+
 /**
  * The full merged settings object. Parsing `{}` through this schema yields every
  * section fully populated with defaults — the invariant the layered merge relies
@@ -384,6 +430,9 @@ export const EffectiveSettingsSchema = z
     jira: jiraSchema,
     /** `[delegation]` — disabled-by-default bounded worker routing. */
     delegation: delegationSchema,
+    workspace: z
+      .object({ reuseFolders: workspaceReuseFoldersSchema.default([]) })
+      .optional(),
   })
   .default({});
 

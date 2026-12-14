@@ -248,6 +248,11 @@ export function worktreesDir(directoryName: string): string {
   return ensureDir(join(projectDir(directoryName), 'worktrees'));
 }
 
+/** One replaceable dependency snapshot per project, outside all worktrees. */
+export function workspaceReuseDir(directoryName: string): string {
+  return join(projectDir(directoryName), 'workspace-reuse');
+}
+
 /** `<managed-root>/projects/<project-name>/worktrees/<name>` — one worktree. */
 export function worktreeDir(directoryName: string, name: string): string {
   return ensureDir(join(worktreesDir(directoryName), name));

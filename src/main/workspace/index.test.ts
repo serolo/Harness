@@ -19,6 +19,8 @@ import {
   writeFileSync,
   mkdirSync,
   renameSync,
+  readFileSync,
+  lstatSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -33,7 +35,7 @@ import { allocate as allocateName } from './naming';
 import { allocate as allocatePort } from './ports';
 import { runSetup } from './setup';
 import { WorkspaceManager } from './index';
-import { setUserDataRoot, worktreesDir } from '../paths';
+import { setUserDataRoot, worktreesDir, workspaceReuseDir } from '../paths';
 import type { SettingsService } from '../settings';
 import type { WorkspaceManagerDeps } from './index';
 import type { EffectiveSettings } from '../settings/schema';
@@ -181,9 +183,13 @@ function makeSettings(setupScript: string): EffectiveSettings {
 function buildManager(
   setupScript: string,
   deleteWorktreeOnArchive = true,
+  reuseFolders: NonNullable<
+    EffectiveSettings['workspace']
+  >['reuseFolders'] = [],
 ): WorkspaceManager {
   const settingsSnapshot = makeSettings(setupScript);
   settingsSnapshot.git.deleteWorktreeOnArchive = deleteWorktreeOnArchive;
+  settingsSnapshot.workspace = { reuseFolders };
 
   const deps: WorkspaceManagerDeps = {
     repos: { projects: projectsRepo, workspaces: workspacesRepo },
@@ -252,6 +258,78 @@ afterEach(async () => {
 // ---------------------------------------------------------------------------
 
 describe('WorkspaceManager.create', () => {
+  it('never publishes dependency snapshots after a failed install', async () => {
+    writeFileSync(join(sourceRepoPath, 'package.json'), '{"name":"example"}');
+    writeFileSync(
+      join(sourceRepoPath, 'package-lock.json'),
+      '{"lockfileVersion":3,"packages":{"":{"name":"example"}}}',
+    );
+    await execa('git', ['-C', sourceRepoPath, 'add', '.']);
+    await execa('git', [
+      '-C',
+      sourceRepoPath,
+      '-c',
+      'user.email=test@example.com',
+      '-c',
+      'user.name=test',
+      'commit',
+      '-m',
+      'npm fixture',
+    ]);
+    const manager = buildManager(
+      'mkdir node_modules && echo incomplete > node_modules/partial && exit 1',
+      true,
+      [{ path: 'node_modules', mode: 'clone' }],
+    );
+    const workspace = await manager.create({ projectId });
+    expect(workspace.status).toBe('needs_attention');
+    const project = (await projectsRepo.getById(projectId))!;
+    expect(
+      existsSync(join(workspaceReuseDir(project.directoryName), 'current')),
+    ).toBe(false);
+  });
+
+  it('reuses a folder before setup and restores it without deleting the shared source on archive', async () => {
+    mkdirSync(join(sourceRepoPath, 'assets'));
+    writeFileSync(join(sourceRepoPath, 'assets/data.txt'), 'persistent');
+    const manager = buildManager(
+      'test -f assets/data.txt && echo ready > setup-ready',
+      true,
+      [{ path: 'assets', mode: 'symlink' }],
+    );
+    const workspace = await manager.create({ projectId });
+    expect(workspace.status).toBe('idle');
+    expect(
+      lstatSync(join(workspace.worktreePath!, 'assets')).isSymbolicLink(),
+    ).toBe(true);
+    expect(
+      readFileSync(join(workspace.worktreePath!, 'setup-ready'), 'utf8'),
+    ).toContain('ready');
+    await manager.archive(workspace.id);
+    expect(readFileSync(join(sourceRepoPath, 'assets/data.txt'), 'utf8')).toBe(
+      'persistent',
+    );
+    const restored = await manager.restore(workspace.id);
+    expect(restored.status).toBe('idle');
+    expect(
+      lstatSync(join(restored.worktreePath!, 'assets')).isSymbolicLink(),
+    ).toBe(true);
+    expect(
+      readFileSync(join(restored.worktreePath!, 'setup-ready'), 'utf8'),
+    ).toContain('ready');
+  });
+
+  it('marks a recreated workspace for attention when opt-in setup fails', async () => {
+    const manager = buildManager('exit 1', true, [
+      { path: 'assets', mode: 'symlink' },
+    ]);
+    const workspace = await manager.create({ projectId });
+    await manager.archive(workspace.id);
+    expect((await manager.restore(workspace.id)).status).toBe(
+      'needs_attention',
+    );
+  });
+
   it('recovers a missing checkout tree and blob before adding the worktree', async () => {
     const origin = join(tmpRoot, 'repair-origin');
     await execa('git', ['clone', '--bare', sourceRepoPath, origin]);

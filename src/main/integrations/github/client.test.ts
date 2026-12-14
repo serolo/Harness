@@ -260,6 +260,60 @@ describe('GithubClient PRs', () => {
     expect(params).toMatchObject({ pull_number: 7 });
   });
 
+  it('looks up a specific open PR and excludes closed or missing PRs', async () => {
+    const octokit = fakeOctokit();
+    octokit.request
+      .mockResolvedValueOnce(ok(restPull({ number: 9271, state: 'open' })))
+      .mockResolvedValueOnce(ok(restPull({ number: 9272, state: 'closed' })))
+      .mockRejectedValueOnce({ status: 404 });
+    const client = makeClient(octokit);
+    await expect(client.findOpenPr(9271)).resolves.toMatchObject({
+      number: 9271,
+    });
+    await expect(client.findOpenPr(9272)).resolves.toBeNull();
+    await expect(client.findOpenPr(9273)).resolves.toBeNull();
+    expect(octokit.request.mock.calls[0][1]).toMatchObject({
+      pull_number: 9271,
+    });
+  });
+
+  it('keeps review involvement until the authenticated user has an active approval', async () => {
+    const octokit = fakeOctokit();
+    octokit.request.mockResolvedValueOnce(ok({ login: 'reviewer-example' }));
+    octokit.graphql.mockResolvedValueOnce({
+      search: {
+        nodes: [
+          [9271, 'OPEN', []],
+          [9272, 'OPEN', [{ state: 'CHANGES_REQUESTED' }]],
+          [9273, 'OPEN', [{ state: 'APPROVED' }]],
+          [9274, 'CLOSED', []],
+        ].map(([number, state, nodes]) => ({
+          number,
+          state,
+          title: `PR ${number}`,
+          url: `https://github.com/org/repo/pull/${number}`,
+          author: { login: 'contributor' },
+          reviews: { nodes },
+        })),
+      },
+    });
+    await expect(
+      makeClient(octokit).listUnapprovedReviewPrs(),
+    ).resolves.toMatchObject([{ number: 9271 }, { number: 9272 }]);
+    expect(octokit.request.mock.calls[0][0]).toBe('GET /user');
+    expect(octokit.graphql).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'reviews(author: $author, states: [APPROVED, CHANGES_REQUESTED], last: 1)',
+      ),
+      {
+        search: expect.stringContaining(
+          'is:pr is:open review-involves:reviewer-example',
+        ),
+        author: 'reviewer-example',
+      },
+    );
+  });
+
   it('createPr sends head/base/title/body/draft and maps the result', async () => {
     const octokit = fakeOctokit();
     octokit.request.mockResolvedValueOnce(

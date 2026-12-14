@@ -2,8 +2,7 @@
 //
 // NOT a Radix Dialog. There is no @radix-ui/react-dialog in this project.
 //
-// Location and worktree naming are shared by every source and stay mounted above the
-// source picker. Switching source changes only the source-specific content below it.
+// Manual setup shows location and worktree naming. Presets ask for their source first.
 // Git source tabs:
 //   - Branch  : base branch.
 //   - From PR : lists the project's open PRs (`github:listPrs`); selecting one creates
@@ -12,8 +11,7 @@
 //               creates a normal (branch-from-base) workspace tagged `github_issue` AND
 //               seeds a one-time `pendingPrompt` (the issue text) for the chat composer.
 //
-// Jira is deliberately separate from those tabs: it is an optional workspace
-// association and can be combined with any Git source (or the current checkout).
+// The Jira preset links its selected issue while creating a branch worktree.
 // All sources funnel through `runCreate`, which drives the `workspace:create` stream.
 // Creation is handed to the app-level workspace-creation store. The dialog closes only
 // after successful creation, explicit cancellation, or a click outside the modal panel.
@@ -30,7 +28,14 @@
 // tabs (data-testid + aria-pressed + per-tab disabled) and the location/base-branch/PR/issue
 // controls stay hand-rolled or adopt `Input`/`Select`/`Button`/`IconButton` where useful.
 
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import {
+  useState,
+  useEffect,
+  useLayoutEffect,
+  useCallback,
+  useMemo,
+  useRef,
+} from 'react';
 import { createPortal } from 'react-dom';
 import {
   GitBranch,
@@ -50,6 +55,10 @@ import {
   useWorkspaceCreationStore,
 } from '@renderer/stores/workspaceCreation';
 import { Button, Input } from '@renderer/components/ui';
+import {
+  readSavedWorkspaceSetups,
+  type WorkspaceSetup,
+} from './workspaceSetups';
 import {
   applyJiraNamePattern,
   readJiraWorkspacePreferences,
@@ -198,9 +207,18 @@ export function NewWorkspaceDialog({
   onClose,
 }: NewWorkspaceDialogProps): React.JSX.Element {
   const outsidePointerDownRef = useRef<boolean | null>(null);
+  const branchListRef = useRef<HTMLDivElement>(null);
+  const rememberedBranchRowRef = useRef<HTMLButtonElement>(null);
+  const jiraLookupGeneration = useRef(0);
   const selectWorkspace = useWorkspacesStore((s) => s.selectWorkspace);
   const setPendingPrompt = useComposerStore((s) => s.setPendingPrompt);
   const creation = useWorkspaceCreationStore((s) => s.current);
+  const savedSetups = useMemo(
+    () => readSavedWorkspaceSetups(projectId),
+    [projectId],
+  );
+  const [setupChoice, setSetupChoice] = useState('');
+  const [setup, setSetup] = useState<WorkspaceSetup | null>(null);
 
   // Form state
   const [sourceOverride, setActiveTab] = useState<SourceTab>();
@@ -228,10 +246,15 @@ export function NewWorkspaceDialog({
   const [worktreeName, setWorktreeName] = useState('');
   const [branchName, setBranchName] = useState('');
   const [branchModeOverride, setBranchMode] = useState<'new' | 'existing'>();
-  const learned = selectedJira ? jiraPreferences : undefined;
-  const activeTab = sourceOverride ?? learned?.source ?? 'branch';
-  const location = locationOverride ?? learned?.location ?? 'worktree';
-  const branchMode = branchModeOverride ?? learned?.branchMode ?? 'new';
+  const learned =
+    setup?.source === 'jira' && selectedJira ? jiraPreferences : undefined;
+  const activeTab = setup
+    ? setup.source === 'pr'
+      ? 'pr'
+      : 'branch'
+    : (sourceOverride ?? 'branch');
+  const location = setup ? 'worktree' : (locationOverride ?? 'worktree');
+  const branchMode = setup ? 'new' : (branchModeOverride ?? 'new');
   const availableBranches = useMemo(
     () => branchChoices(baseBranches),
     [baseBranches],
@@ -242,13 +265,45 @@ export function NewWorkspaceDialog({
       ? availableBranches.find(({ ref }) => ref === learned.baseRef)
       : undefined) ??
     null;
+  const rememberedBranchRef =
+    branchOverride === null &&
+    !sourceFilter.trim() &&
+    selectedBranch?.ref === learned?.baseRef
+      ? learned?.baseRef
+      : undefined;
+  useLayoutEffect(() => {
+    const list = branchListRef.current;
+    const row = rememberedBranchRowRef.current;
+    if (!rememberedBranchRef || !list || !row) return;
+    const listBounds = list.getBoundingClientRect();
+    const rowBounds = row.getBoundingClientRect();
+    if (
+      rowBounds.top < listBounds.top ||
+      rowBounds.bottom > listBounds.bottom
+    ) {
+      list.scrollTop +=
+        rowBounds.top -
+        listBounds.top -
+        (listBounds.height - rowBounds.height) / 2;
+    }
+  }, [rememberedBranchRef, selectedJira?.key]);
   const [currentBranch, setCurrentBranch] = useState<string | null>(null);
   const [currentBranchError, setCurrentBranchError] = useState<string | null>(
     null,
   );
 
   // PR / issue list state (loaded lazily when the matching tab opens).
-  const [prs, setPrs] = useState<PrListItem[] | null>(null);
+  const [prList, setPrList] = useState<{
+    projectId: string;
+    recommended: boolean;
+    rows: PrListItem[];
+  }>();
+  const [exactPr, setExactPr] = useState<{
+    projectId: string;
+    number: number;
+    result: PrListItem | null;
+    error?: string;
+  }>();
   const [issues, setIssues] = useState<IssueListItem[] | null>(null);
   const [jiraIssues, setJiraIssues] = useState<JiraIssueSummary[] | null>(null);
   const [jiraExpanded, setJiraExpanded] = useState(false);
@@ -260,6 +315,25 @@ export function NewWorkspaceDialog({
   const [listLoading, setListLoading] = useState(false);
   // Set when a list fetch rejects (typically "no account connected") → empty state.
   const [listError, setListError] = useState<string | null>(null);
+  const numberFilter = /^#?(\d+)$/.exec(sourceFilter.trim());
+  const number = numberFilter ? Number(numberFilter[1]) : 0;
+  const prNumber =
+    activeTab === 'pr' && Number.isSafeInteger(number) && number > 0
+      ? number
+      : null;
+  const recommendPrs =
+    setup?.source === 'pr' && (sourceFilter.trim() === '' || prNumber !== null);
+  const prs =
+    prList?.projectId === projectId && prList?.recommended === recommendPrs
+      ? prList.rows
+      : undefined;
+  const listedPr =
+    prNumber === null ? undefined : prs?.find((pr) => pr.number === prNumber);
+  const exactPrMatch =
+    exactPr?.projectId === projectId && exactPr?.number === prNumber
+      ? exactPr
+      : undefined;
+  const needsPrLookup = prNumber !== null && listedPr === undefined;
 
   // GitHub inline-connect affordance (shown in the GitHub empty state — no account yet).
   // `githubReload` bumps to re-run the list-load effect after a successful connect.
@@ -311,7 +385,12 @@ export function NewWorkspaceDialog({
   // Load base branches for the Branch tab. The main command fetches origin before
   // returning refs so the select reflects the latest local + remote branch list.
   useEffect(() => {
-    if (projectId === null || activeTab !== 'branch') return;
+    if (
+      projectId === null ||
+      activeTab !== 'branch' ||
+      (setup?.source === 'jira' && selectedJira === null)
+    )
+      return;
 
     let active = true;
     setBranchListLoading(true);
@@ -342,7 +421,7 @@ export function NewWorkspaceDialog({
     return () => {
       active = false;
     };
-  }, [activeTab, projectId]);
+  }, [activeTab, projectId, setup?.source, selectedJira]);
 
   useEffect(() => {
     if (projectId === null || location !== 'project') return;
@@ -383,8 +462,11 @@ export function NewWorkspaceDialog({
       }
 
       if (activeTab === 'pr') {
-        const rows = await invoke('github:listPrs', { projectId });
-        if (active) setPrs(rows);
+        const rows = await invoke(
+          recommendPrs ? 'github:listWorkspacePrs' : 'github:listPrs',
+          { projectId },
+        );
+        if (active) setPrList({ projectId, recommended: recommendPrs, rows });
         return;
       }
 
@@ -410,17 +492,55 @@ export function NewWorkspaceDialog({
     return () => {
       active = false;
     };
-  }, [activeTab, projectId, githubReload]);
+  }, [activeTab, projectId, githubReload, recommendPrs]);
 
-  // Jira is an optional association, not a Git source. Load its bounded picker
-  // independently when the separate Jira section is expanded.
   useEffect(() => {
-    if (projectId === null || !jiraExpanded) return;
+    if (
+      projectId === null ||
+      prNumber === null ||
+      !needsPrLookup ||
+      listLoading ||
+      listError !== null
+    )
+      return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void invoke('github:findOpenPr', { projectId, number: prNumber }).then(
+        (result) => {
+          if (active) setExactPr({ projectId, number: prNumber, result });
+        },
+        (error: unknown) => {
+          if (active)
+            setExactPr({
+              projectId,
+              number: prNumber,
+              result: null,
+              error: error instanceof Error ? error.message : String(error),
+            });
+        },
+      );
+    }, 250);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [
+    projectId,
+    prNumber,
+    needsPrLookup,
+    listLoading,
+    listError,
+    githubReload,
+  ]);
+
+  // Jira recommendations are only fetched while the Jira preset picker is open.
+  useEffect(() => {
+    if (projectId === null || !jiraExpanded || setup?.source !== 'jira') return;
 
     let active = true;
     setJiraListLoading(true);
     setJiraListError(null);
-    void invoke('jira:listIssues', { projectId })
+    void invoke('jira:listWorkspaceRecommendations', { projectId })
       .then((rows) => {
         if (active) setJiraIssues(rows);
       })
@@ -439,10 +559,27 @@ export function NewWorkspaceDialog({
     return () => {
       active = false;
     };
-  }, [jiraExpanded, projectId]);
+  }, [jiraExpanded, projectId, setup?.source]);
 
   function handleClose(): void {
     onClose();
+  }
+
+  function chooseSetup(choice: string): void {
+    jiraLookupGeneration.current++;
+    setJiraExactLoading(false);
+    setSetupChoice(choice);
+    setSelectedPr(null);
+    setSelectedJira(null);
+    setSourceFilter('');
+    const next =
+      choice === 'pr' || choice === 'jira'
+        ? ({ source: choice } satisfies WorkspaceSetup)
+        : choice.startsWith('saved:')
+          ? (savedSetups.find(({ name }) => name === choice.slice(6)) ?? null)
+          : null;
+    setSetup(next);
+    setJiraExpanded(next?.source === 'jira');
   }
 
   /**
@@ -458,7 +595,11 @@ export function NewWorkspaceDialog({
       if (projectId === null || isStreaming) return;
 
       setIsStreaming(true);
-      const request = { projectId, ...req };
+      const request = {
+        projectId,
+        ...req,
+        ...(setup ? { setupSteps: [] } : {}),
+      };
       const runId = createWorkspaceInBackground(request, (workspaceId) => {
         if (selectedJira && request.jiraIssueKeyOrUrl === selectedJira.key) {
           const slug = normalizeWorktreeName(selectedJira.title) || 'issue';
@@ -483,6 +624,7 @@ export function NewWorkspaceDialog({
       branchMode,
       selectWorkspace,
       onClose,
+      setup,
     ],
   );
 
@@ -565,14 +707,21 @@ export function NewWorkspaceDialog({
   async function loadExactJira(): Promise<void> {
     const value = jiraExact.trim();
     if (value === '' || jiraExactLoading) return;
+    const generation = ++jiraLookupGeneration.current;
     setJiraExactLoading(true);
     setJiraListError(null);
     try {
-      handleSelectJira(await invoke('jira:getIssue', { issueKeyOrUrl: value }));
+      const issue = await invoke('jira:getIssue', { issueKeyOrUrl: value });
+      if (jiraLookupGeneration.current === generation) handleSelectJira(issue);
     } catch (error) {
-      setJiraListError(error instanceof Error ? error.message : String(error));
+      if (jiraLookupGeneration.current === generation) {
+        setJiraListError(
+          error instanceof Error ? error.message : String(error),
+        );
+      }
     } finally {
-      setJiraExactLoading(false);
+      if (jiraLookupGeneration.current === generation)
+        setJiraExactLoading(false);
     }
   }
 
@@ -583,9 +732,10 @@ export function NewWorkspaceDialog({
       customBranchInvalid
     )
       return;
-    const jiraAssociation = selectedJira
-      ? { jiraIssueKeyOrUrl: selectedJira.key }
-      : {};
+    const jiraAssociation =
+      selectedJira && setup?.source === 'jira'
+        ? { jiraIssueKeyOrUrl: selectedJira.key }
+        : {};
     if (selectedLocation === 'project') {
       runCreate({
         ...locationOptions(),
@@ -594,10 +744,13 @@ export function NewWorkspaceDialog({
       });
       return;
     }
-    if (activeTab === 'branch' && selectedBranch !== null) {
+    if (
+      activeTab === 'branch' &&
+      (selectedBranch !== null || setup?.source === 'jira')
+    ) {
       runCreate({
         ...locationOptions(),
-        baseBranch: selectedBranch.ref,
+        baseBranch: selectedBranch?.ref,
         sourceKind: 'branch',
         ...jiraAssociation,
       });
@@ -677,16 +830,18 @@ export function NewWorkspaceDialog({
       ),
     [availableBranches, sourceFilter],
   );
-  const prRows = useMemo(
-    () =>
-      (prs ?? []).filter((pr) =>
-        matchesFilter(
-          `${pr.title} ${pr.number} ${pr.author ?? ''}`,
-          sourceFilter,
-        ),
+  const prRows = useMemo(() => {
+    if (prNumber !== null) {
+      const match = listedPr ?? exactPrMatch?.result;
+      return match ? [match] : [];
+    }
+    return (prs ?? []).filter((pr) =>
+      matchesFilter(
+        `${pr.title} ${pr.number} ${pr.author ?? ''}`,
+        sourceFilter,
       ),
-    [prs, sourceFilter],
-  );
+    );
+  }, [prs, sourceFilter, prNumber, listedPr, exactPrMatch]);
   const issueRows = useMemo(
     () =>
       (issues ?? []).filter((issue) =>
@@ -709,10 +864,487 @@ export function NewWorkspaceDialog({
     !customWorkspaceNameInvalid &&
     !customWorktreeNameInvalid &&
     !customBranchInvalid &&
+    (setup?.source !== 'jira' || selectedJira !== null) &&
     (selectedLocation === 'project' ||
       (activeTab === 'branch' && selectedBranch !== null) ||
+      (setup?.source === 'jira' && selectedJira !== null) ||
       (activeTab === 'pr' && selectedPr !== null) ||
       (activeTab === 'issue' && selectedIssue !== null));
+
+  const showWorkspaceFields =
+    setup === null ||
+    (setup.source === 'pr' ? selectedPr !== null : selectedJira !== null);
+  const sourcePicker =
+    selectedLocation === 'worktree' ? (
+      <>
+        <div
+          className="mb-4"
+          data-testid={setup?.source === 'pr' ? undefined : 'source-section'}
+        >
+          <h3 className="mb-2 text-xs font-medium uppercase tracking-caps text-fg-3">
+            {setup?.source === 'pr' ? 'Pull request' : 'Create From'}
+          </h3>
+          {setup?.source !== 'pr' ? (
+            <div className="mb-3 flex gap-1 border-y border-border-1 py-2">
+              {TABS.map(({ id, label }) => (
+                <button
+                  key={id}
+                  type="button"
+                  disabled={isStreaming || (setup !== null && activeTab !== id)}
+                  onClick={() => setActiveTab(id)}
+                  data-testid={`source-tab-${id}`}
+                  className={`rounded-2 px-3 py-2 text-sm font-medium transition-colors duration-fast ease-out disabled:cursor-not-allowed disabled:opacity-50 ${
+                    activeTab === id
+                      ? 'bg-bg-4 text-fg-1'
+                      : 'text-fg-2 hover:text-fg-1'
+                  }`}
+                  aria-pressed={activeTab === id}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          <Input
+            value={sourceFilter}
+            onChange={(e) => setSourceFilter(e.target.value)}
+            placeholder={
+              activeTab === 'pr'
+                ? 'Search by title or PR number'
+                : 'Search by name'
+            }
+            disabled={isStreaming}
+            data-testid="source-filter"
+            className="h-12 rounded-3 border-border-1 px-4 text-sm"
+          />
+        </div>
+
+        {/* --- Branch tab --- */}
+        {activeTab === 'branch' && (
+          <div
+            ref={branchListRef}
+            className="h-64 overflow-y-auto"
+            data-testid="branch-results"
+          >
+            {branchListLoading && (
+              <p className="py-4 text-center text-xs text-fg-3">
+                Loading branches...
+              </p>
+            )}
+
+            {branchListError !== null && (
+              <p
+                data-testid="branch-list-error"
+                className="mb-3 rounded-2 border border-danger/30 bg-danger-muted px-2 py-1.5 text-xs text-danger"
+              >
+                {branchListError}
+              </p>
+            )}
+
+            {branchListWarning !== null && (
+              <p
+                data-testid="branch-list-warning"
+                className="mb-3 rounded-2 border border-warning/30 bg-warning-muted px-2 py-1.5 text-xs text-warning"
+              >
+                {branchListWarning}
+              </p>
+            )}
+
+            {!branchListLoading &&
+              branchListError === null &&
+              (branchRows.length > 0 ? (
+                <ul className="space-y-1">
+                  {branchRows.map((branch) => (
+                    <li key={branch.ref}>
+                      <button
+                        type="button"
+                        disabled={
+                          isStreaming ||
+                          customWorkspaceNameInvalid ||
+                          customWorktreeNameInvalid ||
+                          customBranchInvalid
+                        }
+                        onClick={() => handleSelectBranch(branch)}
+                        data-testid="branch-item"
+                        data-branch-ref={branch.ref}
+                        ref={
+                          branch.ref === rememberedBranchRef
+                            ? rememberedBranchRowRef
+                            : undefined
+                        }
+                        aria-pressed={selectedBranch?.ref === branch.ref}
+                        className={`group flex w-full items-center gap-3 rounded-2 border px-3 py-2 text-left transition-colors duration-fast ease-out disabled:cursor-not-allowed disabled:opacity-50 ${
+                          selectedBranch?.ref === branch.ref
+                            ? 'border-accent bg-accent-muted'
+                            : 'border-transparent bg-surface-well hover:bg-bg-4'
+                        }`}
+                      >
+                        <GitBranch
+                          className="h-4 w-4 shrink-0 text-fg-3"
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0 flex-1 truncate text-sm text-fg-1">
+                          {branch.label}
+                        </span>
+                        {selectedBranch?.ref === branch.ref ? (
+                          <Check className="h-4 w-4 text-accent" aria-hidden />
+                        ) : null}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="py-4 text-center text-xs text-fg-3">
+                  No branches found.
+                </p>
+              ))}
+          </div>
+        )}
+
+        {/* --- From PR / From issue tabs --- */}
+        {activeTab !== 'branch' && (
+          <div
+            className="h-64 overflow-y-auto"
+            data-testid={`${activeTab}-list`}
+          >
+            {listLoading && (
+              <p className="py-4 text-center text-xs text-fg-3">Loading…</p>
+            )}
+
+            {/* No-account (or error) empty state — the invoke rejected. */}
+            {!listLoading &&
+              listError !== null &&
+              (listError === 'no GitHub account connected' ? (
+                <div
+                  data-testid="github-empty"
+                  className="rounded-2 border border-border-1 bg-surface-well px-3 py-4"
+                >
+                  <p className="text-sm text-fg-2 text-center">
+                    Connect GitHub to list{' '}
+                    {activeTab === 'pr' ? 'pull requests' : 'issues'}.
+                  </p>
+                  <p className="mt-1 text-center text-xs text-fg-3">
+                    Paste a GitHub personal access token with repo access.
+                  </p>
+                  <div className="mt-2 flex gap-2">
+                    <Input
+                      type="password"
+                      value={githubToken}
+                      onChange={(e) => setGithubToken(e.target.value)}
+                      placeholder="github_pat_…"
+                      disabled={connecting}
+                      data-testid="github-token-input"
+                      className="flex-1"
+                    />
+                    <Button
+                      type="button"
+                      variant="primary"
+                      onClick={() => void handleConnectGithub()}
+                      disabled={connecting || githubToken.trim() === ''}
+                      data-testid="github-connect-submit"
+                    >
+                      {connecting ? 'Connecting…' : 'Connect'}
+                    </Button>
+                  </div>
+                  {connectError && (
+                    <p
+                      data-testid="github-connect-error"
+                      className="mt-2 text-xs text-danger"
+                    >
+                      {connectError}
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div
+                  data-testid="github-list-error"
+                  className="rounded-2 border border-danger/30 bg-danger-muted px-3 py-4"
+                >
+                  <p className="text-xs text-danger">{listError}</p>
+                </div>
+              ))}
+
+            {/* PR list */}
+            {!listLoading &&
+              listError === null &&
+              activeTab === 'pr' &&
+              (prRows.length > 0 ? (
+                <ul className="space-y-1">
+                  {prRows.map((pr) => (
+                    <li key={pr.number}>
+                      <button
+                        type="button"
+                        disabled={
+                          isStreaming ||
+                          (setup?.source !== 'pr' &&
+                            (customWorkspaceNameInvalid ||
+                              customWorktreeNameInvalid ||
+                              customBranchInvalid))
+                        }
+                        onClick={() => handleSelectPr(pr)}
+                        data-testid="pr-item"
+                        data-pr-number={pr.number}
+                        aria-pressed={selectedPr?.number === pr.number}
+                        className={`group flex w-full items-center gap-3 rounded-2 border px-3 py-2 text-left transition-colors duration-fast ease-out disabled:cursor-not-allowed disabled:opacity-50 ${
+                          selectedPr?.number === pr.number
+                            ? 'border-accent bg-accent-muted'
+                            : 'border-transparent bg-surface-well hover:bg-bg-4'
+                        }`}
+                      >
+                        <GitPullRequest
+                          className="h-4 w-4 shrink-0 text-fg-3"
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm text-fg-1">
+                            {pr.title}
+                          </span>
+                          <span className="text-xs text-fg-3">
+                            #{pr.number}
+                            {pr.author ? ` · ${pr.author}` : ''}
+                          </span>
+                        </span>
+                        {selectedPr?.number === pr.number ? (
+                          <Check className="h-4 w-4 text-accent" aria-hidden />
+                        ) : null}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p
+                  role={exactPrMatch?.error ? 'alert' : 'status'}
+                  className="py-4 text-center text-xs text-fg-3"
+                >
+                  {exactPrMatch?.error ??
+                    (needsPrLookup
+                      ? exactPrMatch
+                        ? `No open pull request #${prNumber} found.`
+                        : `Looking up PR #${prNumber}…`
+                      : recommendPrs
+                        ? 'No PRs in your review list. Search by title or PR number to find another.'
+                        : 'No matching open pull requests.')}
+                </p>
+              ))}
+
+            {/* Issue list */}
+            {!listLoading &&
+              listError === null &&
+              activeTab === 'issue' &&
+              (issueRows.length > 0 ? (
+                <ul className="space-y-1">
+                  {issueRows.map((issue) => (
+                    <li key={issue.number}>
+                      <button
+                        type="button"
+                        disabled={
+                          isStreaming ||
+                          customWorkspaceNameInvalid ||
+                          customWorktreeNameInvalid ||
+                          customBranchInvalid
+                        }
+                        onClick={() => handleSelectIssue(issue)}
+                        data-testid="issue-item"
+                        data-issue-number={issue.number}
+                        aria-pressed={selectedIssue?.number === issue.number}
+                        className={`group flex w-full items-center gap-3 rounded-2 border px-3 py-2 text-left transition-colors duration-fast ease-out disabled:cursor-not-allowed disabled:opacity-50 ${
+                          selectedIssue?.number === issue.number
+                            ? 'border-accent bg-accent-muted'
+                            : 'border-transparent bg-surface-well hover:bg-bg-4'
+                        }`}
+                      >
+                        <CircleDot
+                          className="h-4 w-4 shrink-0 text-fg-3"
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm text-fg-1">
+                            {issue.title}
+                          </span>
+                          <span className="text-xs text-fg-3">
+                            #{issue.number}
+                          </span>
+                        </span>
+                        {selectedIssue?.number === issue.number ? (
+                          <Check className="h-4 w-4 text-accent" aria-hidden />
+                        ) : null}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="py-4 text-center text-xs text-fg-3">
+                  No open issues.
+                </p>
+              ))}
+          </div>
+        )}
+      </>
+    ) : null;
+
+  const jiraPicker =
+    setup?.source === 'jira' ? (
+      <section
+        className="mt-4 border-t border-border-1 pt-4"
+        data-testid="jira-section"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h3 className="text-xs font-medium uppercase tracking-caps text-fg-3">
+              Jira issue
+            </h3>
+            <p className="mt-1 text-xs text-fg-3">
+              Select the issue for this workspace.
+            </p>
+          </div>
+          {selectedJira ? (
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={isStreaming}
+              onClick={() => setJiraExpanded((expanded) => !expanded)}
+              data-testid="jira-link-toggle"
+            >
+              {jiraExpanded ? 'Done' : 'Change'}
+            </Button>
+          ) : null}
+        </div>
+
+        {selectedJira ? (
+          <div
+            className="mt-3 flex items-center gap-3 rounded-2 border border-accent bg-accent-muted px-3 py-2"
+            data-testid="selected-jira-issue"
+          >
+            <Ticket className="h-4 w-4 shrink-0 text-accent" aria-hidden />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm text-fg-1">
+                {selectedJira.title}
+              </span>
+              <span className="text-xs text-fg-3">
+                {selectedJira.key} · {selectedJira.status}
+              </span>
+            </span>
+            <button
+              type="button"
+              className="text-xs font-medium text-fg-2 hover:text-fg-1 disabled:opacity-50"
+              disabled={isStreaming}
+              onClick={() => {
+                setSelectedJira(null);
+                setJiraExpanded(true);
+              }}
+              data-testid="jira-unlink"
+            >
+              Remove
+            </button>
+          </div>
+        ) : null}
+
+        {jiraExpanded ? (
+          <div
+            className="mt-3 rounded-2 border border-border-1 bg-surface-well p-3"
+            data-testid="jira-picker"
+          >
+            <label className="text-xs font-medium text-fg-2">
+              Exact issue key or active-site URL
+            </label>
+            <div className="mt-2 flex gap-2">
+              <Input
+                value={jiraExact}
+                onChange={(event) => setJiraExact(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    void loadExactJira();
+                  }
+                }}
+                placeholder="TEAM-123"
+                disabled={isStreaming || jiraExactLoading}
+                data-testid="jira-exact-input"
+                className="min-w-0 flex-1"
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => void loadExactJira()}
+                disabled={
+                  isStreaming || jiraExactLoading || jiraExact.trim() === ''
+                }
+                data-testid="jira-exact-load"
+              >
+                {jiraExactLoading ? 'Loading…' : 'Load'}
+              </Button>
+            </div>
+
+            <Input
+              value={jiraFilter}
+              onChange={(event) => setJiraFilter(event.target.value)}
+              placeholder="Filter issues assigned to you"
+              disabled={isStreaming}
+              data-testid="jira-filter"
+              className="mt-3"
+            />
+
+            <h4 className="mt-3 text-xs font-medium text-fg-2">
+              Assigned to you
+            </h4>
+            {jiraListLoading ? (
+              <p className="py-4 text-center text-xs text-fg-3">
+                Loading Jira issues…
+              </p>
+            ) : null}
+
+            {!jiraListLoading && jiraListError ? (
+              <p
+                className="mt-3 rounded-2 border border-danger/30 bg-danger-muted px-3 py-2 text-xs text-danger"
+                data-testid="jira-list-error"
+              >
+                {jiraListError}
+              </p>
+            ) : null}
+
+            {!jiraListLoading && jiraListError === null ? (
+              jiraRows.length > 0 ? (
+                <ul
+                  className="mt-3 max-h-40 space-y-1 overflow-y-auto"
+                  data-testid="jira-issue-list"
+                >
+                  {jiraRows.map((issue) => (
+                    <li key={issue.key}>
+                      <button
+                        type="button"
+                        disabled={isStreaming}
+                        onClick={() => handleSelectJira(issue)}
+                        data-testid="jira-issue-item"
+                        data-issue-key={issue.key}
+                        className="group flex w-full items-center gap-3 rounded-2 border border-transparent bg-surface-overlay px-3 py-2 text-left transition-colors duration-fast ease-out hover:bg-bg-4 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Ticket
+                          className="h-4 w-4 shrink-0 text-fg-3"
+                          aria-hidden
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm text-fg-1">
+                            {issue.title}
+                          </span>
+                          <span className="text-xs text-fg-3">
+                            {issue.key} · {issue.status}
+                          </span>
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="py-4 text-center text-xs text-fg-3">
+                  No unlinked Jira issues assigned to you. You can load an issue
+                  by key or URL.
+                </p>
+              )
+            ) : null}
+          </div>
+        ) : null}
+      </section>
+    ) : null;
 
   return createPortal(
     <>
@@ -754,643 +1386,225 @@ export function NewWorkspaceDialog({
           </div>
 
           {/* Body */}
-          <div className="p-4">
-            <fieldset className="mb-4">
-              <legend className="mb-1.5 text-xs font-medium uppercase tracking-caps text-fg-3">
-                Location
-              </legend>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  data-testid="location-project"
-                  aria-pressed={selectedLocation === 'project'}
-                  disabled={isStreaming}
-                  onClick={() => setLocation('project')}
-                  className={`rounded-2 border px-3 py-2 text-left text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                    selectedLocation === 'project'
-                      ? 'border-accent bg-accent-muted text-fg-1'
-                      : 'border-border-1 bg-surface-well text-fg-2'
-                  }`}
-                >
-                  <span className="block font-medium">Current workspace</span>
-                  <span className="mt-0.5 block text-fg-3">
-                    {selectedLocation === 'project' && currentBranch
-                      ? `Use checked-out branch: ${currentBranch}`
-                      : 'Work in the project folder'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="location-worktree"
-                  aria-pressed={selectedLocation === 'worktree'}
-                  disabled={isStreaming}
-                  onClick={() => setLocation('worktree')}
-                  className={`rounded-2 border px-3 py-2 text-left text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                    selectedLocation === 'worktree'
-                      ? 'border-accent bg-accent-muted text-fg-1'
-                      : 'border-border-1 bg-surface-well text-fg-2'
-                  }`}
-                >
-                  <span className="block font-medium">Add worktree</span>
-                  <span className="mt-0.5 block text-fg-3">
-                    Create an isolated checkout
-                  </span>
-                </button>
-              </div>
-              {selectedLocation === 'project' ? (
-                <p
-                  className={`mt-2 text-xs ${
-                    currentBranchError ? 'text-danger' : 'text-fg-3'
-                  }`}
-                  data-testid="current-workspace-branch"
-                >
-                  {currentBranchError ??
-                    (currentBranch
-                      ? `New workspace will use the currently checked-out branch: ${currentBranch}.`
-                      : 'Reading the currently checked-out branch…')}
-                </p>
-              ) : null}
-            </fieldset>
-
-            <fieldset className="mb-4">
-              <legend className="mb-1 text-xs text-fg-2">Workspace name</legend>
-              <Input
-                className="w-full"
-                value={workspaceName}
-                onChange={(event) => setWorkspaceName(event.target.value)}
-                placeholder="Generating name…"
+          <div className="p-4 [&_input]:bg-transparent [&_select]:bg-transparent">
+            <label className="mb-4 block space-y-1 text-xs text-fg-2">
+              <span>Creation mode</span>
+              <select
+                className="w-full rounded-2 border border-border-1 px-2 py-2 text-sm text-fg-1"
+                value={setupChoice}
                 disabled={isStreaming}
-                data-testid="workspace-name-input"
-                aria-invalid={customWorkspaceNameInvalid}
-              />
-              {customWorkspaceNameInvalid && workspaceName.trim() !== '' ? (
-                <p className="mt-1 text-xs text-danger">
-                  Workspace name is required.
-                </p>
-              ) : null}
-            </fieldset>
-
-            {selectedLocation === 'worktree' ? (
+                onChange={({ target }) => chooseSetup(target.value)}
+              >
+                <option value="">Manual setup</option>
+                <option value="pr">Run a PR locally</option>
+                <option value="jira">Start a Jira ticket</option>
+                {savedSetups.map(({ name }) => (
+                  <option key={name} value={`saved:${name}`}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {setup?.source === 'pr' ? sourcePicker : null}
+            {jiraPicker}
+            {setup?.source === 'pr' && selectedPr ? (
+              <h3 className="mb-3 mt-4 border-t border-border-1 pt-4 text-sm font-semibold text-fg-1">
+                Workspace setup
+              </h3>
+            ) : null}
+            {setup === null ? (
               <fieldset className="mb-4">
-                <legend className="mb-1 text-xs text-fg-2">
-                  Worktree name
+                <legend className="mb-1.5 text-xs font-medium uppercase tracking-caps text-fg-3">
+                  Location
                 </legend>
-                <Input
-                  className="w-full"
-                  value={worktreeName}
-                  onChange={(event) =>
-                    setWorktreeName(
-                      normalizeWorktreeName(event.target.value, true),
-                    )
-                  }
-                  onBlur={() =>
-                    setWorktreeName((current) => normalizeWorktreeName(current))
-                  }
-                  onPaste={(event) => {
-                    event.preventDefault();
-                    const input = event.currentTarget;
-                    const start = input.selectionStart ?? input.value.length;
-                    const end = input.selectionEnd ?? start;
-                    const pasted = event.clipboardData.getData('text/plain');
-                    setWorktreeName(
-                      normalizeWorktreeName(
-                        `${input.value.slice(0, start)}${pasted}${input.value.slice(end)}`,
-                      ),
-                    );
-                  }}
-                  placeholder="Generating name…"
-                  disabled={isStreaming}
-                  data-testid="worktree-name-input"
-                  aria-invalid={customWorktreeNameInvalid}
-                />
-                {customWorktreeNameInvalid && worktreeName.trim() !== '' ? (
-                  <p className="mt-1 text-xs text-danger">
-                    Use 1–63 lowercase letters, numbers, or hyphens.
-                  </p>
-                ) : null}
-              </fieldset>
-            ) : null}
-
-            {selectedLocation === 'worktree' ? (
-              <fieldset className="mb-4">
-                <legend className="mb-1 text-xs text-fg-2">Branch name</legend>
-                {activeTab === 'branch' ? (
-                  <div className="mb-2 flex gap-3 text-xs text-fg-2">
-                    <label className="flex items-center gap-1.5">
-                      <input
-                        type="radio"
-                        name="branch-mode"
-                        checked={branchMode === 'new'}
-                        onChange={() => setBranchMode('new')}
-                        disabled={isStreaming}
-                        data-testid="branch-mode-new"
-                      />
-                      Create new branch
-                    </label>
-                    <label className="flex items-center gap-1.5">
-                      <input
-                        type="radio"
-                        name="branch-mode"
-                        checked={branchMode === 'existing'}
-                        onChange={() => setBranchMode('existing')}
-                        disabled={isStreaming}
-                        data-testid="branch-mode-existing"
-                      />
-                      Use selected branch
-                    </label>
-                  </div>
-                ) : null}
-                {activeTab === 'branch' && branchMode === 'existing' ? (
-                  <div
-                    className="w-full rounded-2 border border-border-1 bg-surface-well px-3 py-2 text-sm text-fg-2"
-                    data-testid="existing-branch-name"
-                  >
-                    {selectedBranch?.label ??
-                      'Select an existing branch below.'}
-                  </div>
-                ) : (
-                  <>
-                    <Input
-                      className="w-full"
-                      value={branchName}
-                      onChange={(event) => setBranchName(event.target.value)}
-                      placeholder="Generating name…"
-                      disabled={isStreaming}
-                      data-testid="branch-name-input"
-                      aria-invalid={customBranchInvalid}
-                    />
-                    {customBranchInvalid && branchName.trim() !== '' ? (
-                      <p className="mt-1 text-xs text-danger">
-                        Enter a valid Git branch name without spaces, double
-                        dots, or consecutive slashes.
-                      </p>
-                    ) : null}
-                  </>
-                )}
-              </fieldset>
-            ) : null}
-
-            {/* A project-checkout workspace always uses its already checked-out branch,
-                so source selection only applies to isolated worktrees. */}
-            {selectedLocation === 'worktree' ? (
-              <>
-                <div className="mb-4" data-testid="source-section">
-                  <h3 className="mb-2 text-xs font-medium uppercase tracking-caps text-fg-3">
-                    Create From
-                  </h3>
-                  <div className="mb-3 flex gap-1 border-y border-border-1 py-2">
-                    {TABS.map(({ id, label }) => (
-                      <button
-                        key={id}
-                        type="button"
-                        disabled={isStreaming}
-                        onClick={() => setActiveTab(id)}
-                        data-testid={`source-tab-${id}`}
-                        className={`rounded-2 px-3 py-2 text-sm font-medium transition-colors duration-fast ease-out disabled:cursor-not-allowed disabled:opacity-50 ${
-                          activeTab === id
-                            ? 'bg-bg-4 text-fg-1'
-                            : 'text-fg-2 hover:text-fg-1'
-                        }`}
-                        aria-pressed={activeTab === id}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                  <Input
-                    value={sourceFilter}
-                    onChange={(e) => setSourceFilter(e.target.value)}
-                    placeholder="Search by name"
-                    disabled={isStreaming}
-                    data-testid="source-filter"
-                    className="h-12 rounded-3 border-border-1 bg-surface-overlay px-4 text-sm"
-                  />
-                </div>
-
-                {/* --- Branch tab --- */}
-                {activeTab === 'branch' && (
-                  <div
-                    className="h-64 overflow-y-auto"
-                    data-testid="branch-results"
-                  >
-                    {branchListLoading && (
-                      <p className="py-4 text-center text-xs text-fg-3">
-                        Loading branches...
-                      </p>
-                    )}
-
-                    {branchListError !== null && (
-                      <p
-                        data-testid="branch-list-error"
-                        className="mb-3 rounded-2 border border-danger/30 bg-danger-muted px-2 py-1.5 text-xs text-danger"
-                      >
-                        {branchListError}
-                      </p>
-                    )}
-
-                    {branchListWarning !== null && (
-                      <p
-                        data-testid="branch-list-warning"
-                        className="mb-3 rounded-2 border border-warning/30 bg-warning-muted px-2 py-1.5 text-xs text-warning"
-                      >
-                        {branchListWarning}
-                      </p>
-                    )}
-
-                    {!branchListLoading &&
-                      branchListError === null &&
-                      (branchRows.length > 0 ? (
-                        <ul className="space-y-1">
-                          {branchRows.map((branch) => (
-                            <li key={branch.ref}>
-                              <button
-                                type="button"
-                                disabled={
-                                  isStreaming ||
-                                  customWorkspaceNameInvalid ||
-                                  customWorktreeNameInvalid ||
-                                  customBranchInvalid
-                                }
-                                onClick={() => handleSelectBranch(branch)}
-                                data-testid="branch-item"
-                                data-branch-ref={branch.ref}
-                                aria-pressed={
-                                  selectedBranch?.ref === branch.ref
-                                }
-                                className={`group flex w-full items-center gap-3 rounded-2 border px-3 py-2 text-left transition-colors duration-fast ease-out disabled:cursor-not-allowed disabled:opacity-50 ${
-                                  selectedBranch?.ref === branch.ref
-                                    ? 'border-accent bg-accent-muted'
-                                    : 'border-transparent bg-surface-well hover:bg-bg-4'
-                                }`}
-                              >
-                                <GitBranch
-                                  className="h-4 w-4 shrink-0 text-fg-3"
-                                  aria-hidden="true"
-                                />
-                                <span className="min-w-0 flex-1 truncate text-sm text-fg-1">
-                                  {branch.label}
-                                </span>
-                                {selectedBranch?.ref === branch.ref ? (
-                                  <Check
-                                    className="h-4 w-4 text-accent"
-                                    aria-hidden
-                                  />
-                                ) : null}
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <p className="py-4 text-center text-xs text-fg-3">
-                          No branches found.
-                        </p>
-                      ))}
-                  </div>
-                )}
-
-                {/* --- From PR / From issue tabs --- */}
-                {activeTab !== 'branch' && (
-                  <div
-                    className="h-64 overflow-y-auto"
-                    data-testid={`${activeTab}-list`}
-                  >
-                    {listLoading && (
-                      <p className="py-4 text-center text-xs text-fg-3">
-                        Loading…
-                      </p>
-                    )}
-
-                    {/* No-account (or error) empty state — the invoke rejected. */}
-                    {!listLoading &&
-                      listError !== null &&
-                      (listError === 'no GitHub account connected' ? (
-                        <div
-                          data-testid="github-empty"
-                          className="rounded-2 border border-border-1 bg-surface-well px-3 py-4"
-                        >
-                          <p className="text-sm text-fg-2 text-center">
-                            Connect GitHub to list{' '}
-                            {activeTab === 'pr' ? 'pull requests' : 'issues'}.
-                          </p>
-                          <p className="mt-1 text-center text-xs text-fg-3">
-                            Paste a GitHub personal access token with repo
-                            access.
-                          </p>
-                          <div className="mt-2 flex gap-2">
-                            <Input
-                              type="password"
-                              value={githubToken}
-                              onChange={(e) => setGithubToken(e.target.value)}
-                              placeholder="github_pat_…"
-                              disabled={connecting}
-                              data-testid="github-token-input"
-                              className="flex-1"
-                            />
-                            <Button
-                              type="button"
-                              variant="primary"
-                              onClick={() => void handleConnectGithub()}
-                              disabled={connecting || githubToken.trim() === ''}
-                              data-testid="github-connect-submit"
-                            >
-                              {connecting ? 'Connecting…' : 'Connect'}
-                            </Button>
-                          </div>
-                          {connectError && (
-                            <p
-                              data-testid="github-connect-error"
-                              className="mt-2 text-xs text-danger"
-                            >
-                              {connectError}
-                            </p>
-                          )}
-                        </div>
-                      ) : (
-                        <div
-                          data-testid="github-list-error"
-                          className="rounded-2 border border-danger/30 bg-danger-muted px-3 py-4"
-                        >
-                          <p className="text-xs text-danger">{listError}</p>
-                        </div>
-                      ))}
-
-                    {/* PR list */}
-                    {!listLoading &&
-                      listError === null &&
-                      activeTab === 'pr' &&
-                      (prRows.length > 0 ? (
-                        <ul className="space-y-1">
-                          {prRows.map((pr) => (
-                            <li key={pr.number}>
-                              <button
-                                type="button"
-                                disabled={
-                                  isStreaming ||
-                                  customWorkspaceNameInvalid ||
-                                  customWorktreeNameInvalid ||
-                                  customBranchInvalid
-                                }
-                                onClick={() => handleSelectPr(pr)}
-                                data-testid="pr-item"
-                                data-pr-number={pr.number}
-                                aria-pressed={selectedPr?.number === pr.number}
-                                className={`group flex w-full items-center gap-3 rounded-2 border px-3 py-2 text-left transition-colors duration-fast ease-out disabled:cursor-not-allowed disabled:opacity-50 ${
-                                  selectedPr?.number === pr.number
-                                    ? 'border-accent bg-accent-muted'
-                                    : 'border-transparent bg-surface-well hover:bg-bg-4'
-                                }`}
-                              >
-                                <GitPullRequest
-                                  className="h-4 w-4 shrink-0 text-fg-3"
-                                  aria-hidden="true"
-                                />
-                                <span className="min-w-0 flex-1">
-                                  <span className="block truncate text-sm text-fg-1">
-                                    {pr.title}
-                                  </span>
-                                  <span className="text-xs text-fg-3">
-                                    #{pr.number}
-                                    {pr.author ? ` · ${pr.author}` : ''}
-                                  </span>
-                                </span>
-                                {selectedPr?.number === pr.number ? (
-                                  <Check
-                                    className="h-4 w-4 text-accent"
-                                    aria-hidden
-                                  />
-                                ) : null}
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <p className="py-4 text-center text-xs text-fg-3">
-                          No open pull requests.
-                        </p>
-                      ))}
-
-                    {/* Issue list */}
-                    {!listLoading &&
-                      listError === null &&
-                      activeTab === 'issue' &&
-                      (issueRows.length > 0 ? (
-                        <ul className="space-y-1">
-                          {issueRows.map((issue) => (
-                            <li key={issue.number}>
-                              <button
-                                type="button"
-                                disabled={
-                                  isStreaming ||
-                                  customWorkspaceNameInvalid ||
-                                  customWorktreeNameInvalid ||
-                                  customBranchInvalid
-                                }
-                                onClick={() => handleSelectIssue(issue)}
-                                data-testid="issue-item"
-                                data-issue-number={issue.number}
-                                aria-pressed={
-                                  selectedIssue?.number === issue.number
-                                }
-                                className={`group flex w-full items-center gap-3 rounded-2 border px-3 py-2 text-left transition-colors duration-fast ease-out disabled:cursor-not-allowed disabled:opacity-50 ${
-                                  selectedIssue?.number === issue.number
-                                    ? 'border-accent bg-accent-muted'
-                                    : 'border-transparent bg-surface-well hover:bg-bg-4'
-                                }`}
-                              >
-                                <CircleDot
-                                  className="h-4 w-4 shrink-0 text-fg-3"
-                                  aria-hidden="true"
-                                />
-                                <span className="min-w-0 flex-1">
-                                  <span className="block truncate text-sm text-fg-1">
-                                    {issue.title}
-                                  </span>
-                                  <span className="text-xs text-fg-3">
-                                    #{issue.number}
-                                  </span>
-                                </span>
-                                {selectedIssue?.number === issue.number ? (
-                                  <Check
-                                    className="h-4 w-4 text-accent"
-                                    aria-hidden
-                                  />
-                                ) : null}
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <p className="py-4 text-center text-xs text-fg-3">
-                          No open issues.
-                        </p>
-                      ))}
-                  </div>
-                )}
-              </>
-            ) : null}
-
-            <section
-              className="mt-4 border-t border-border-1 pt-4"
-              data-testid="jira-section"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h3 className="text-xs font-medium uppercase tracking-caps text-fg-3">
-                    Jira issue
-                  </h3>
-                  <p className="mt-1 text-xs text-fg-3">
-                    Optional link, independent of the Git source above.
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={isStreaming}
-                  onClick={() => setJiraExpanded((expanded) => !expanded)}
-                  data-testid="jira-link-toggle"
-                >
-                  {jiraExpanded
-                    ? 'Done'
-                    : selectedJira
-                      ? 'Change'
-                      : 'Link issue'}
-                </Button>
-              </div>
-
-              {selectedJira ? (
-                <div
-                  className="mt-3 flex items-center gap-3 rounded-2 border border-accent bg-accent-muted px-3 py-2"
-                  data-testid="selected-jira-issue"
-                >
-                  <Ticket
-                    className="h-4 w-4 shrink-0 text-accent"
-                    aria-hidden
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm text-fg-1">
-                      {selectedJira.title}
-                    </span>
-                    <span className="text-xs text-fg-3">
-                      {selectedJira.key} · {selectedJira.status}
-                    </span>
-                  </span>
+                <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    className="text-xs font-medium text-fg-2 hover:text-fg-1 disabled:opacity-50"
+                    data-testid="location-project"
+                    aria-pressed={selectedLocation === 'project'}
                     disabled={isStreaming}
-                    onClick={() => setSelectedJira(null)}
-                    data-testid="jira-unlink"
+                    onClick={() => setLocation('project')}
+                    className={`rounded-2 border px-3 py-2 text-left text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                      selectedLocation === 'project'
+                        ? 'border-accent bg-accent-muted text-fg-1'
+                        : 'border-border-1 bg-surface-well text-fg-2'
+                    }`}
                   >
-                    Remove
+                    <span className="block font-medium">Current workspace</span>
+                    <span className="mt-0.5 block text-fg-3">
+                      {selectedLocation === 'project' && currentBranch
+                        ? `Use checked-out branch: ${currentBranch}`
+                        : 'Work in the project folder'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="location-worktree"
+                    aria-pressed={selectedLocation === 'worktree'}
+                    disabled={isStreaming}
+                    onClick={() => setLocation('worktree')}
+                    className={`rounded-2 border px-3 py-2 text-left text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                      selectedLocation === 'worktree'
+                        ? 'border-accent bg-accent-muted text-fg-1'
+                        : 'border-border-1 bg-surface-well text-fg-2'
+                    }`}
+                  >
+                    <span className="block font-medium">Add worktree</span>
+                    <span className="mt-0.5 block text-fg-3">
+                      Create an isolated checkout
+                    </span>
                   </button>
                 </div>
-              ) : null}
+                {selectedLocation === 'project' ? (
+                  <p
+                    className={`mt-2 text-xs ${
+                      currentBranchError ? 'text-danger' : 'text-fg-3'
+                    }`}
+                    data-testid="current-workspace-branch"
+                  >
+                    {currentBranchError ??
+                      (currentBranch
+                        ? `New workspace will use the currently checked-out branch: ${currentBranch}.`
+                        : 'Reading the currently checked-out branch…')}
+                  </p>
+                ) : null}
+              </fieldset>
+            ) : null}
 
-              {jiraExpanded ? (
-                <div
-                  className="mt-3 rounded-2 border border-border-1 bg-surface-well p-3"
-                  data-testid="jira-picker"
-                >
-                  <label className="text-xs font-medium text-fg-2">
-                    Exact issue key or active-site URL
-                  </label>
-                  <div className="mt-2 flex gap-2">
-                    <Input
-                      value={jiraExact}
-                      onChange={(event) => setJiraExact(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter') {
-                          event.preventDefault();
-                          void loadExactJira();
-                        }
-                      }}
-                      placeholder="TEAM-123"
-                      disabled={isStreaming || jiraExactLoading}
-                      data-testid="jira-exact-input"
-                      className="min-w-0 flex-1"
-                    />
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      onClick={() => void loadExactJira()}
-                      disabled={
-                        isStreaming ||
-                        jiraExactLoading ||
-                        jiraExact.trim() === ''
-                      }
-                      data-testid="jira-exact-load"
-                    >
-                      {jiraExactLoading ? 'Loading…' : 'Load'}
-                    </Button>
-                  </div>
-
+            {showWorkspaceFields ? (
+              <>
+                <fieldset className="mb-4">
+                  <legend className="mb-1 text-xs text-fg-2">
+                    Workspace name
+                  </legend>
                   <Input
-                    value={jiraFilter}
-                    onChange={(event) => setJiraFilter(event.target.value)}
-                    placeholder="Search recent Jira issues"
+                    className="w-full"
+                    value={workspaceName}
+                    onChange={(event) => setWorkspaceName(event.target.value)}
+                    placeholder="Generating name…"
                     disabled={isStreaming}
-                    data-testid="jira-filter"
-                    className="mt-3"
+                    data-testid="workspace-name-input"
+                    aria-invalid={customWorkspaceNameInvalid}
                   />
-
-                  {jiraListLoading ? (
-                    <p className="py-4 text-center text-xs text-fg-3">
-                      Loading Jira issues…
+                  {customWorkspaceNameInvalid && workspaceName.trim() !== '' ? (
+                    <p className="mt-1 text-xs text-danger">
+                      Workspace name is required.
                     </p>
                   ) : null}
+                </fieldset>
 
-                  {!jiraListLoading && jiraListError ? (
-                    <p
-                      className="mt-3 rounded-2 border border-danger/30 bg-danger-muted px-3 py-2 text-xs text-danger"
-                      data-testid="jira-list-error"
-                    >
-                      {jiraListError}
-                    </p>
-                  ) : null}
-
-                  {!jiraListLoading && jiraListError === null ? (
-                    jiraRows.length > 0 ? (
-                      <ul
-                        className="mt-3 max-h-40 space-y-1 overflow-y-auto"
-                        data-testid="jira-issue-list"
-                      >
-                        {jiraRows.map((issue) => (
-                          <li key={issue.key}>
-                            <button
-                              type="button"
-                              disabled={isStreaming}
-                              onClick={() => handleSelectJira(issue)}
-                              data-testid="jira-issue-item"
-                              data-issue-key={issue.key}
-                              className="group flex w-full items-center gap-3 rounded-2 border border-transparent bg-surface-overlay px-3 py-2 text-left transition-colors duration-fast ease-out hover:bg-bg-4 disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                              <Ticket
-                                className="h-4 w-4 shrink-0 text-fg-3"
-                                aria-hidden
-                              />
-                              <span className="min-w-0 flex-1">
-                                <span className="block truncate text-sm text-fg-1">
-                                  {issue.title}
-                                </span>
-                                <span className="text-xs text-fg-3">
-                                  {issue.key} · {issue.status}
-                                </span>
-                              </span>
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <p className="py-4 text-center text-xs text-fg-3">
-                        No recent Jira work items. Configure project keys in
-                        Project Settings or load an exact issue above.
+                {selectedLocation === 'worktree' ? (
+                  <fieldset className="mb-4">
+                    <legend className="mb-1 text-xs text-fg-2">
+                      Worktree name
+                    </legend>
+                    <Input
+                      className="w-full"
+                      value={worktreeName}
+                      onChange={(event) =>
+                        setWorktreeName(
+                          normalizeWorktreeName(event.target.value, true),
+                        )
+                      }
+                      onBlur={() =>
+                        setWorktreeName((current) =>
+                          normalizeWorktreeName(current),
+                        )
+                      }
+                      onPaste={(event) => {
+                        event.preventDefault();
+                        const input = event.currentTarget;
+                        const start =
+                          input.selectionStart ?? input.value.length;
+                        const end = input.selectionEnd ?? start;
+                        const pasted =
+                          event.clipboardData.getData('text/plain');
+                        setWorktreeName(
+                          normalizeWorktreeName(
+                            `${input.value.slice(0, start)}${pasted}${input.value.slice(end)}`,
+                          ),
+                        );
+                      }}
+                      placeholder="Generating name…"
+                      disabled={isStreaming}
+                      data-testid="worktree-name-input"
+                      aria-invalid={customWorktreeNameInvalid}
+                    />
+                    {customWorktreeNameInvalid && worktreeName.trim() !== '' ? (
+                      <p className="mt-1 text-xs text-danger">
+                        Use 1–63 lowercase letters, numbers, or hyphens.
                       </p>
-                    )
-                  ) : null}
-                </div>
-              ) : null}
-            </section>
+                    ) : null}
+                  </fieldset>
+                ) : null}
 
+                {selectedLocation === 'worktree' ? (
+                  <fieldset className="mb-4">
+                    <legend className="mb-1 text-xs text-fg-2">
+                      Branch name
+                    </legend>
+                    {activeTab === 'branch' ? (
+                      <div className="mb-2 flex gap-3 text-xs text-fg-2">
+                        <label className="flex items-center gap-1.5">
+                          <input
+                            type="radio"
+                            name="branch-mode"
+                            checked={branchMode === 'new'}
+                            onChange={() => setBranchMode('new')}
+                            disabled={isStreaming}
+                            data-testid="branch-mode-new"
+                          />
+                          Create new branch
+                        </label>
+                        <label className="flex items-center gap-1.5">
+                          <input
+                            type="radio"
+                            name="branch-mode"
+                            checked={branchMode === 'existing'}
+                            onChange={() => setBranchMode('existing')}
+                            disabled={isStreaming || setup !== null}
+                            data-testid="branch-mode-existing"
+                          />
+                          Use selected branch
+                        </label>
+                      </div>
+                    ) : null}
+                    {activeTab === 'branch' && branchMode === 'existing' ? (
+                      <div
+                        className="w-full rounded-2 border border-border-1 px-3 py-2 text-sm text-fg-2"
+                        data-testid="existing-branch-name"
+                      >
+                        {selectedBranch?.label ??
+                          'Select an existing branch below.'}
+                      </div>
+                    ) : (
+                      <>
+                        <Input
+                          className="w-full"
+                          value={branchName}
+                          onChange={(event) =>
+                            setBranchName(event.target.value)
+                          }
+                          placeholder="Generating name…"
+                          disabled={isStreaming}
+                          data-testid="branch-name-input"
+                          aria-invalid={customBranchInvalid}
+                        />
+                        {customBranchInvalid && branchName.trim() !== '' ? (
+                          <p className="mt-1 text-xs text-danger">
+                            Enter a valid Git branch name without spaces, double
+                            dots, or consecutive slashes.
+                          </p>
+                        ) : null}
+                      </>
+                    )}
+                  </fieldset>
+                ) : null}
+              </>
+            ) : null}
+            {setup?.source !== 'pr' && showWorkspaceFields
+              ? sourcePicker
+              : null}
             <div className="mt-4 flex justify-end gap-2 border-t border-border-1 pt-4">
               {creationRunId !== null && creation?.runId === creationRunId ? (
                 <p
@@ -1409,15 +1623,17 @@ export function NewWorkspaceDialog({
               <Button type="button" variant="ghost" onClick={handleClose}>
                 Cancel
               </Button>
-              <Button
-                type="button"
-                variant="primary"
-                disabled={!canCreate}
-                onClick={handleCreate}
-                data-testid="create-workspace-submit"
-              >
-                Create
-              </Button>
+              {showWorkspaceFields ? (
+                <Button
+                  type="button"
+                  variant="primary"
+                  disabled={!canCreate}
+                  onClick={handleCreate}
+                  data-testid="create-workspace-submit"
+                >
+                  Create
+                </Button>
+              ) : null}
             </div>
           </div>
         </div>

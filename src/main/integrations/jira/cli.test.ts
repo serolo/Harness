@@ -111,6 +111,24 @@ describe('Jira ACLI boundary', () => {
     ).toThrow(/project keys/i);
   });
 
+  it('recommends unresolved issues for the signed-in Jira account without project keys', async () => {
+    queueAuthenticated();
+    execaMock.mockResolvedValueOnce({
+      exitCode: 0,
+      stdout: `[${issueJson()}]`,
+      stderr: '',
+    });
+    await expect(listJiraIssues([], true)).resolves.toHaveLength(1);
+    expect(execaMock).toHaveBeenLastCalledWith(
+      'acli',
+      expect.arrayContaining([
+        '--jql',
+        'assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC',
+      ]),
+      expect.objectContaining({ shell: false }),
+    );
+  });
+
   it('accepts only issue keys or browse URLs on the active site', () => {
     expect(
       jiraIssueKeyFromInput(

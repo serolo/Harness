@@ -82,6 +82,7 @@ describe('Jira IPC boundary', () => {
     comment: ReturnType<typeof vi.fn>;
     transition: ReturnType<typeof vi.fn>;
     details: ReturnType<typeof vi.fn>;
+    listIssues: ReturnType<typeof vi.fn>;
   };
 
   beforeEach(() => {
@@ -96,6 +97,10 @@ describe('Jira IPC boundary', () => {
       comment: vi.fn(async () => workspace),
       transition: vi.fn(async () => workspace),
       details: vi.fn(async () => ({ key: 'TEAM-123' })),
+      listIssues: vi.fn(async () => [
+        jiraIssue,
+        { ...jiraIssue, key: 'TEAM-456' },
+      ]),
     };
     const db = {
       selectFrom: (table: string) => {
@@ -103,6 +108,8 @@ describe('Jira IPC boundary', () => {
           selectAll: () => query,
           select: () => query,
           where: () => query,
+          execute: async () =>
+            table === 'workspaces' ? [{ jira_issue_key: 'TEAM-123' }] : [],
           executeTakeFirst: async () =>
             table === 'projects'
               ? {
@@ -144,6 +151,7 @@ describe('Jira IPC boundary', () => {
       'jira:cliStatus',
       'jira:logout',
       'jira:listIssues',
+      'jira:listWorkspaceRecommendations',
       'jira:getIssue',
       'jira:attach',
       'jira:detach',
@@ -155,6 +163,13 @@ describe('Jira IPC boundary', () => {
     ]) {
       expect(capturedHandlers.has(channel), channel).toBe(true);
     }
+  });
+
+  it('excludes assigned Jira recommendations linked to another workspace', async () => {
+    await expect(
+      call('jira:listWorkspaceRecommendations', { projectId: 'project-1' }),
+    ).resolves.toMatchObject([{ key: 'TEAM-456' }]);
+    expect(jira.listIssues).toHaveBeenCalledWith([], true);
   });
 
   it('resolves detail field mappings from the workspace project in main', async () => {

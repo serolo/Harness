@@ -11,12 +11,19 @@
 
 import { create } from 'zustand';
 
+export interface StartupRun {
+  output: string;
+  runId?: string;
+  status: string;
+}
+
 /** One open terminal tab as the UI tracks it (client-side identity + display title). */
 export interface TerminalTabInfo {
   id: string;
   title: string;
   /** A saved project action to submit once this tab's PTY reports ready. */
   initialCommand?: string;
+  startupRun?: StartupRun;
 }
 
 export interface OpenTerminalTabOptions {
@@ -24,6 +31,7 @@ export interface OpenTerminalTabOptions {
   title?: string;
   /** Command submitted once, after the PTY's leading `started` frame. */
   initialCommand?: string;
+  startupRun?: StartupRun;
 }
 
 export interface TerminalState {
@@ -38,6 +46,11 @@ export interface TerminalState {
   openTab: (workspaceId: string, options?: OpenTerminalTabOptions) => string;
   /** Close a tab; if it was active, focus the last remaining tab (or none). */
   closeTab: (workspaceId: string, tabId: string) => void;
+  updateStartupRun: (
+    workspaceId: string,
+    tabId: string,
+    update: (run: StartupRun) => StartupRun,
+  ) => void;
   /** Focus an existing tab. */
   setActiveTab: (workspaceId: string, tabId: string) => void;
   /** Flip the big-terminal (maximize) state. */
@@ -75,6 +88,7 @@ export const useTerminalStore = create<TerminalState>((set) => ({
         id,
         title: requestedTitle || nextLocalTitle(tabs),
         initialCommand: options?.initialCommand,
+        ...(options?.startupRun ? { startupRun: options.startupRun } : {}),
       };
       return {
         tabsByWorkspace: {
@@ -106,6 +120,18 @@ export const useTerminalStore = create<TerminalState>((set) => ({
         },
       };
     }),
+
+  updateStartupRun: (workspaceId, tabId, update) =>
+    set((state) => ({
+      tabsByWorkspace: {
+        ...state.tabsByWorkspace,
+        [workspaceId]: (state.tabsByWorkspace[workspaceId] ?? []).map((tab) =>
+          tab.id === tabId && tab.startupRun
+            ? { ...tab, startupRun: update(tab.startupRun) }
+            : tab,
+        ),
+      },
+    })),
 
   setActiveTab: (workspaceId, tabId) =>
     set((state) => ({

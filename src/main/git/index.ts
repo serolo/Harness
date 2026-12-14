@@ -466,6 +466,141 @@ function toGitError(e: unknown, fallbackCmd: string): AppError {
   return new AppError('git', message, { stderr, cmd });
 }
 
+/** Remove a failed fetch's dangling origin-tracking ref if it still has the same missing object. */
+async function repairDanglingOriginRef(
+  repoPath: string,
+  error: unknown,
+): Promise<boolean> {
+  const stderr = (error as { stderr?: unknown } | null)?.stderr;
+  if (
+    typeof stderr !== 'string' ||
+    !stderr.includes('did not send all necessary objects')
+  ) {
+    return false;
+  }
+  const ref = /^fatal: bad object (refs\/remotes\/origin\/\S+)\s*$/m.exec(
+    stderr,
+  )?.[1];
+  if (!ref || ref === 'refs/remotes/origin/HEAD') return false;
+
+  try {
+    const { stdout } = await gitExeca(
+      [
+        '-C',
+        repoPath,
+        'for-each-ref',
+        '--format=%(refname)%09%(objectname)%09%(symref)',
+        '--',
+        ref,
+      ],
+      { stripFinalNewline: false },
+    );
+    const entry = stdout
+      .split(/\r?\n/)
+      .map((line) => line.split('\t'))
+      .find(([name]) => name === ref);
+    if (!entry) return false;
+    const [, oid, symref] = entry;
+    if (symref !== '' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(oid))
+      return false;
+
+    const objectMissing = await gitExeca(
+      ['-C', repoPath, '--no-replace-objects', 'cat-file', '-e', oid],
+      { env: { GIT_NO_LAZY_FETCH: '1' } },
+    ).then(
+      () => false,
+      (failure: unknown) =>
+        (failure as { exitCode?: unknown } | null)?.exitCode === 1,
+    );
+    if (!objectMissing) return false;
+
+    await gitExeca([
+      '-C',
+      repoPath,
+      'update-ref',
+      '--no-deref',
+      '-d',
+      ref,
+      oid,
+    ]);
+    return true;
+  } catch {
+    // A concurrent ref update or a failed inspection leaves Git's original error intact.
+    return false;
+  }
+}
+
+const GIT_OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+const REPAIR_FETCH_FLAGS = [
+  'fetch',
+  '--no-tags',
+  '--no-write-fetch-head',
+  '--no-auto-maintenance',
+  '--refmap=',
+];
+const REPAIR_ENV = {
+  LC_ALL: 'C',
+  GIT_NO_LAZY_FETCH: '1',
+  GIT_TERMINAL_PROMPT: '0',
+};
+
+function isBrokenFetchPack(error: unknown): boolean {
+  const stderr = (error as { stderr?: unknown } | null)?.stderr;
+  return (
+    typeof stderr === 'string' && /pack has \d+ unresolved delta/.test(stderr)
+  );
+}
+
+async function missingCheckoutObjects(
+  repoPath: string,
+  objectId: string,
+  signal: AbortSignal,
+): Promise<string[]> {
+  const options = { env: REPAIR_ENV, cancelSignal: signal };
+  try {
+    await gitExeca(
+      ['-C', repoPath, '--no-replace-objects', 'cat-file', '-e', objectId],
+      options,
+    );
+  } catch (error) {
+    if ((error as { exitCode?: unknown } | null)?.exitCode === 1)
+      return [objectId];
+    throw error;
+  }
+  const commit = await gitExeca(
+    ['-C', repoPath, 'cat-file', 'commit', objectId],
+    options,
+  );
+  const tree = commit.stdout.split('\n', 1)[0]?.replace(/^tree /, '') ?? '';
+  if (!GIT_OBJECT_ID.test(tree)) {
+    throw new AppError(
+      'git',
+      'Git could not determine the workspace checkout tree.',
+    );
+  }
+  const { stdout } = await gitExeca(
+    [
+      '-C',
+      repoPath,
+      'rev-list',
+      '--objects',
+      '--quiet',
+      '--missing=print',
+      '--no-object-names',
+      tree,
+    ],
+    options,
+  );
+  return [
+    ...new Set(
+      stdout
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith('?'))
+        .map((line) => line.slice(1)),
+    ),
+  ].filter((oid) => GIT_OBJECT_ID.test(oid));
+}
+
 // ---------------------------------------------------------------------------
 // Phase-4 diff parsing helpers
 // ---------------------------------------------------------------------------
@@ -943,7 +1078,7 @@ export class GitService {
   /**
    * Fetch a pull request's head into a local branch (spec §5.6 create-from-PR).
    *
-   * Runs `git -C <repoPath> fetch origin pull/<prNumber>/head:<localBranch>`. GitHub
+   * Fetches `refs/pull/<prNumber>/head` from `origin` into `refs/heads/<localBranch>`. GitHub
    * exposes every PR's tip commit under the `pull/<n>/head` ref on the origin remote,
    * so after this fetch a worktree can be created directly from `<localBranch>`
    * (checkout, not `-b`) instead of branching off a base ref.
@@ -970,21 +1105,128 @@ export class GitService {
       });
     }
 
-    const refspec = `pull/${prNumber}/head:${localBranch}`;
-    const args = ['-C', repoPath, 'fetch', 'origin', refspec];
+    const refspec = `refs/pull/${prNumber}/head:refs/heads/${localBranch}`;
+    const args = [
+      '-C',
+      repoPath,
+      'fetch',
+      '--no-tags',
+      '--refmap=',
+      'origin',
+      refspec,
+    ];
+    const maxRepairs = 3;
+    let refetch = false;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        if (refetch) {
+          await gitExeca(
+            [
+              '-C',
+              repoPath,
+              ...REPAIR_FETCH_FLAGS,
+              '--refetch',
+              'origin',
+              refspec,
+            ],
+            { env: REPAIR_ENV, cancelSignal: AbortSignal.timeout(180_000) },
+          );
+        } else {
+          await gitExeca(args, { env: { LC_ALL: 'C' } });
+        }
+        return;
+      } catch (e) {
+        if (!refetch && isBrokenFetchPack(e)) {
+          refetch = true;
+          continue;
+        }
+        if (
+          attempt >= maxRepairs ||
+          !(await repairDanglingOriginRef(repoPath, e))
+        ) {
+          throw toGitError(e, `git ${args.join(' ')}`);
+        }
+      }
+    }
+  }
+
+  /**
+   * Repair only objects needed by a workspace checkout, before worktree add
+   * can leave a branch behind. Fetches object IDs and never updates refs.
+   */
+  async ensureCheckoutObjects(
+    repoPath: string,
+    ref: string,
+    onRepair?: () => void,
+  ): Promise<void> {
+    const signal = AbortSignal.timeout(180_000);
+    const options = { env: REPAIR_ENV, cancelSignal: signal };
+    let repairStarted = false;
     try {
-      await gitExeca(args);
-    } catch (e) {
-      throw toGitError(e, `git ${args.join(' ')}`);
+      const { stdout: objectId } = await gitExeca(
+        ['-C', repoPath, 'rev-parse', '--verify', '--end-of-options', ref],
+        options,
+      );
+      if (!GIT_OBJECT_ID.test(objectId.trim())) {
+        throw new AppError(
+          'git',
+          'Git could not resolve the workspace checkout.',
+        );
+      }
+      for (let round = 0; ; round += 1) {
+        const missing = await missingCheckoutObjects(
+          repoPath,
+          objectId.trim(),
+          signal,
+        );
+        if (!missing.length) return;
+        if (round === 3 || missing.length > 128) {
+          throw new AppError(
+            'git',
+            `Checkout still needs ${missing.length} missing Git object(s).`,
+          );
+        }
+        if (!repairStarted) {
+          repairStarted = true;
+          onRepair?.();
+        }
+        try {
+          await gitExeca(
+            ['-C', repoPath, ...REPAIR_FETCH_FLAGS, 'origin', ...missing],
+            options,
+          );
+        } catch (error) {
+          if (!isBrokenFetchPack(error)) throw error;
+          await gitExeca(
+            [
+              '-C',
+              repoPath,
+              ...REPAIR_FETCH_FLAGS,
+              '--refetch',
+              'origin',
+              ...missing,
+            ],
+            options,
+          );
+        }
+      }
+    } catch (error) {
+      const reason = toGitError(error, 'git workspace checkout check').message;
+      if (repairStarted || signal.aborted) {
+        throw new AppError(
+          'git',
+          `Could not repair missing Git objects from origin for the workspace. ${reason}`,
+        );
+      }
+      throw toGitError(error, 'git workspace checkout check');
     }
   }
 
   /**
    * Check whether a local branch exists in `repoPath`.
    *
-   * Uses `git show-ref --verify --quiet refs/heads/<name>`:
-   *   - exit 0 → branch exists → `true`
-   *   - non-zero → branch absent → `false`
+   * Resolve the exact branch ref without checking its target object. A dangling
+   * branch still exists and must be reused or repaired without recreating it.
    *
    * The non-zero exit for a missing branch is entirely normal and is NOT
    * wrapped into an `AppError`.  Only hard failures such as git-not-on-PATH
@@ -994,14 +1236,14 @@ export class GitService {
     const args = [
       '-C',
       repoPath,
-      'show-ref',
+      'rev-parse',
       '--verify',
-      '--quiet',
+      '--end-of-options',
       `refs/heads/${name}`,
     ];
     try {
-      await gitExeca(args);
-      return true;
+      const { stdout } = await gitExeca(args);
+      return GIT_OBJECT_ID.test(stdout.trim());
     } catch (e) {
       // ENOENT = git binary not found — that IS an error.
       const code = (e as { code?: string }).code;

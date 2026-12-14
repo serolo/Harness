@@ -10,8 +10,8 @@
 
 /** Inputs for {@link buildEnv}. `settingsEnv` is the user's `[env]` block (merged first). */
 export interface BuildEnvOptions {
-  /** Allocated free TCP port for the workspace (dev server binds here). */
-  port: number;
+  /** Allocated TCP port for managed scripts. Interactive shells omit it. */
+  port?: number;
   /** Absolute worktree path — surfaced as `WORKSPACE_PATH`. */
   worktreePath: string;
   /** Workspace (city) name — surfaced as `WORKSPACE_NAME`. */
@@ -21,15 +21,16 @@ export interface BuildEnvOptions {
 }
 
 /**
- * Build the workspace environment map. The user's `[env]` block is applied first so
- * the app-owned variables (`PORT`/`APP_PORT`/`WORKSPACE_PATH`/`WORKSPACE_NAME`) always
- * take precedence — a misconfigured `[env]` cannot shadow the allocated port.
+ * Build the workspace environment map. Managed callers supply a port, which
+ * takes precedence over configured aliases. Terminals omit the port so any
+ * explicitly configured values pass through.
  */
 export function buildEnv(opts: BuildEnvOptions): Record<string, string> {
   return {
     ...(opts.settingsEnv ?? {}),
-    PORT: String(opts.port),
-    APP_PORT: String(opts.port),
+    ...(opts.port === undefined
+      ? {}
+      : { PORT: String(opts.port), APP_PORT: String(opts.port) }),
     WORKSPACE_PATH: opts.worktreePath,
     WORKSPACE_NAME: opts.name,
   };

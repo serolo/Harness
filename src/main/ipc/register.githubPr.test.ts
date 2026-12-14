@@ -98,6 +98,82 @@ describe('GitHub PR workspace IPC boundary', () => {
     }
   });
 
+  it('recommends unapproved reviews without a workspace in the same repository', async () => {
+    const request = vi.fn().mockResolvedValueOnce({
+      status: 200,
+      headers: {},
+      data: { login: 'reviewer-example' },
+    });
+    const graphql = vi.fn().mockResolvedValueOnce({
+      search: {
+        nodes: [10, 20, 30, 40, 50].map((number) => ({
+          number,
+          title: `PR ${number}`,
+          url: `https://github.com/org/repo/pull/${number}`,
+          state: 'OPEN',
+          reviews: {
+            nodes: number === 50 ? [{ state: 'APPROVED' }] : [],
+          },
+        })),
+      },
+    });
+    const project = {
+      id: 'project-1',
+      name: 'repo',
+      origin_url: 'git@github.com:org/repo.git',
+      default_branch: 'main',
+      repo_path: '/tmp/repo',
+      created_at: 1,
+      directory_name: 'repo',
+    };
+    const db = {
+      selectFrom: (table: string) => {
+        const query = {
+          selectAll: () => query,
+          innerJoin: () => query,
+          select: () => query,
+          where: () => query,
+          executeTakeFirst: async () =>
+            table === 'projects' ? project : undefined,
+          execute: async () => [
+            {
+              project_id: 'project-1',
+              origin_url: project.origin_url,
+              pr_number: 10,
+              source_kind: 'branch',
+              source_ref: null,
+            },
+            {
+              project_id: 'project-2',
+              origin_url: 'https://github.com/ORG/Repo',
+              pr_number: null,
+              source_kind: 'pr',
+              source_ref: '20',
+            },
+            {
+              project_id: 'other',
+              origin_url: 'git@github.com:org/other.git',
+              pr_number: 30,
+              source_kind: 'pr',
+              source_ref: '30',
+            },
+          ],
+        };
+        return query;
+      },
+    };
+    registerIpc({
+      db,
+      git: { open: vi.fn(async () => ({ originUrl: project.origin_url })) },
+      integrations: { github: vi.fn(async () => ({ request, graphql })) },
+    } as unknown as AppContext);
+    await expect(
+      call('github:listWorkspacePrs', { projectId: 'project-1' }),
+    ).resolves.toMatchObject([{ number: 30 }, { number: 40 }]);
+    expect(request.mock.calls.map(([route]) => route)).toEqual(['GET /user']);
+    expect(graphql).toHaveBeenCalledOnce();
+  });
+
   it('rejects malformed identities, oversized content, and open-ended actions before service calls', async () => {
     expect(await errorCode('github:getPrWorkspace', { workspaceId: '' })).toBe(
       'invalid_input',

@@ -13,3 +13,11 @@
   columns are inserted together; renderer-provided summaries are never persisted.
 - `sourceKind/sourceRef` are immutable creation provenance for Jira-seeded workspaces.
   Detaching or replacing the active `jiraIssue` association must not rewrite that history.
+- Workspace setup steps resolve saved script names against main-process project settings
+  before checkout. Readiness uses a bounded TCP check on IPv4 loopback, and each script
+  starts in the persisted checkout with the project environment. ProcessRegistry owns
+  the startup sequence and child processes for archive and application shutdown.
+- Named startup scripts use their own stream after workspace creation completes. Readiness
+  completes setup while the stream continues carrying each server's output until it exits.
+- For the Run a PR locally preset, checkout completes before the project's lifecycle setup
+  starts. The lifecycle command has its own run tab, followed by the selected scripts.

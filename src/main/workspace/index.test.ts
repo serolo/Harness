@@ -18,6 +18,7 @@ import {
   rmSync,
   writeFileSync,
   mkdirSync,
+  renameSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -91,6 +92,20 @@ let emitSpy: Mock<(event: EventChannel, payload: EmittedPayload) => void>;
 let emit: <K extends EventChannel>(event: K, payload: EventPayload<K>) => void;
 // Process-stop hook spy (asserted by archive to prove it runs before force-removal).
 let stopSpy: Mock<(id: string) => void>;
+
+async function removeLooseObjectForTest(ref: string): Promise<string> {
+  const { stdout: oid } = await execa('git', [
+    '-C',
+    sourceRepoPath,
+    'rev-parse',
+    ref,
+  ]);
+  renameSync(
+    join(sourceRepoPath, '.git', 'objects', oid.slice(0, 2), oid.slice(2)),
+    join(tmpRoot, `missing-${oid}`),
+  );
+  return oid;
+}
 
 function makeSettings(setupScript: string): EffectiveSettings {
   return {
@@ -237,6 +252,151 @@ afterEach(async () => {
 // ---------------------------------------------------------------------------
 
 describe('WorkspaceManager.create', () => {
+  it('recovers a missing checkout tree and blob before adding the worktree', async () => {
+    const origin = join(tmpRoot, 'repair-origin');
+    await execa('git', ['clone', '--bare', sourceRepoPath, origin]);
+    await execa('git', [
+      '-C',
+      sourceRepoPath,
+      'remote',
+      'add',
+      'origin',
+      origin,
+    ]);
+    const tree = await removeLooseObjectForTest('HEAD^{tree}');
+    // Resolve the blob from the intact origin because the local tree is absent.
+    const { stdout: blob } = await execa('git', [
+      '-C',
+      origin,
+      'rev-parse',
+      'HEAD:README.md',
+    ]);
+    await removeLooseObjectForTest(blob);
+    const onRepair = vi.fn();
+    const workspace = await buildManager('echo setup-ran').create(
+      { projectId, branch: 'recover-tree', baseBranch: 'main' },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      onRepair,
+    );
+    expect(onRepair).toHaveBeenCalledOnce();
+    expect(workspace.branch).toBe('recover-tree');
+    expect(existsSync(join(workspace.worktreePath!, 'README.md'))).toBe(true);
+    expect(
+      (await execa('git', ['-C', sourceRepoPath, 'cat-file', '-t', tree]))
+        .stdout,
+    ).toBe('tree');
+    expect(existsSync(join(sourceRepoPath, '.git', 'FETCH_HEAD'))).toBe(false);
+  });
+
+  it('reports unavailable recovery without creating a branch or worktree', async () => {
+    await removeLooseObjectForTest('HEAD^{tree}');
+    const args = {
+      projectId,
+      name: 'unrecoverable',
+      branch: 'unrecoverable',
+      baseBranch: 'main',
+    };
+    await expect(buildManager('echo setup-ran').create(args)).rejects.toThrow(
+      'Could not repair missing Git objects from origin for the workspace',
+    );
+    await expect(
+      execa('git', [
+        '-C',
+        sourceRepoPath,
+        'show-ref',
+        '--verify',
+        'refs/heads/unrecoverable',
+      ]),
+    ).rejects.toThrow();
+    expect(await workspacesRepo.listByProject(projectId)).toEqual([]);
+  });
+
+  it('repairs the missing tip of an existing workspace branch', async () => {
+    const origin = join(tmpRoot, 'commit-repair-origin');
+    const oid = (
+      await execa('git', ['-C', sourceRepoPath, 'rev-parse', 'HEAD'])
+    ).stdout;
+    await execa('git', ['-C', sourceRepoPath, 'branch', 'recover-tip', oid]);
+    await execa('git', ['clone', '--bare', sourceRepoPath, origin]);
+    await execa('git', [
+      '-C',
+      sourceRepoPath,
+      'remote',
+      'add',
+      'origin',
+      origin,
+    ]);
+    await removeLooseObjectForTest(oid);
+
+    const workspace = await buildManager('echo setup-ran').create({
+      projectId,
+      branch: 'recover-tip',
+    });
+
+    expect(workspace.branch).toBe('recover-tip');
+    expect(
+      await execa('git', ['-C', workspace.worktreePath!, 'rev-parse', 'HEAD']),
+    ).toMatchObject({ stdout: oid });
+  });
+
+  it('checks out the PR preset without executing the project setup in the creation stream', async () => {
+    const originPath = join(tmpRoot, 'origin');
+    await buildSourceRepo(originPath);
+    await execa('git', [
+      '-C',
+      originPath,
+      'update-ref',
+      'refs/pull/27/head',
+      'HEAD',
+    ]);
+    await execa('git', [
+      '-C',
+      sourceRepoPath,
+      'remote',
+      'add',
+      'origin',
+      originPath,
+    ]);
+    await db
+      .updateTable('projects')
+      .set({ origin_url: originPath })
+      .where('id', '=', projectId)
+      .execute();
+    const broadFetch = vi.spyOn(GitService.prototype, 'fetch');
+    const manager = buildManager('echo setup-ran');
+
+    const onSetupLog = vi.fn();
+    const workspace = await manager.create(
+      {
+        projectId,
+        sourceKind: 'pr',
+        sourceRef: '27',
+        setupSteps: [],
+      },
+      onSetupLog,
+    );
+
+    expect(broadFetch).not.toHaveBeenCalled();
+    expect(onSetupLog).not.toHaveBeenCalled();
+    expect(workspace.prNumber).toBe(27);
+    const expected = await execa('git', [
+      '-C',
+      originPath,
+      'rev-parse',
+      'HEAD',
+    ]);
+    const checkout = await execa('git', [
+      '-C',
+      workspace.worktreePath!,
+      'rev-parse',
+      'HEAD',
+    ]);
+    expect(checkout.stdout).toBe(expected.stdout);
+  });
+
   it('returns a workspace with status idle and non-null port', async () => {
     const manager = buildManager('echo setup-ran');
     const ws = await manager.create({ projectId });

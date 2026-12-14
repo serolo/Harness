@@ -9,11 +9,14 @@
 import { create } from 'zustand';
 import type { DeepLinkTarget } from '@shared/ipc';
 
+type NavigationTarget =
+  DeepLinkTarget | { workspaceId: string; pane: 'terminal' };
+
 export interface NavState {
   /** The most recent deep-link target awaiting handling, or null once consumed. */
-  target: DeepLinkTarget | null;
+  target: NavigationTarget | null;
   /** Record a new navigation intent (latest wins). */
-  navigate: (target: DeepLinkTarget) => void;
+  navigate: (target: NavigationTarget) => void;
   /** Clear the pending target after AppLayout has acted on it. */
   consume: () => void;
 }

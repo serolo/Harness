@@ -35,14 +35,19 @@ function isAlive(pid: number): boolean {
 
 /**
  * Kill the process tree rooted at `pid`, escalating SIGTERM → SIGKILL after `graceMs`.
- * Resolves once the root pid is gone (or after a hard-timeout backstop). Never rejects:
- * teardown is best-effort so one stubborn tree cannot abort sibling teardown or quit.
+ * Resolves once the root pid is gone or after a hard-timeout backstop. Callers
+ * retaining ownership for cleanup can opt into a timeout rejection.
  *
  * @param pid      - Root pid (the child we spawned); its whole tree is targeted.
  * @param graceMs  - Grace period before escalating to SIGKILL (default 5s).
+ * @param requireExit - Reject if the tracked root still exists at the deadline.
  */
-export function treeKillEscalate(pid: number, graceMs = 5000): Promise<void> {
-  return new Promise<void>((resolve) => {
+export function treeKillEscalate(
+  pid: number,
+  graceMs = 5000,
+  requireExit = false,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
     const start = Date.now();
     const hardDeadline = start + graceMs + HARD_TIMEOUT_MS;
     let escalated = false;
@@ -54,8 +59,14 @@ export function treeKillEscalate(pid: number, graceMs = 5000): Promise<void> {
 
     const poll = (): void => {
       const now = Date.now();
-      if (!isAlive(pid) || now >= hardDeadline) {
+      if (!isAlive(pid)) {
         resolve();
+        return;
+      }
+      if (now >= hardDeadline) {
+        if (requireExit)
+          reject(new Error('Process exit could not be confirmed.'));
+        else resolve();
         return;
       }
       if (!escalated && now - start >= graceMs) {

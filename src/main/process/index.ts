@@ -61,6 +61,8 @@ export interface ProcessSpec {
    * starting (so a re-run reclaims the dev-server port); `concurrent` lets them coexist.
    */
   mode?: 'single' | 'concurrent';
+  /** Stream output without also collecting it in memory for the result. */
+  streamOnly?: boolean;
 }
 
 /**
@@ -232,6 +234,7 @@ export class ProcessRunner {
       shell: true,
       reject: false,
       all: true,
+      buffer: spec.streamOnly !== true,
     });
 
     const live: LiveRun = {

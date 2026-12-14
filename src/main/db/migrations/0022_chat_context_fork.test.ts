@@ -41,10 +41,10 @@ describe('migration 0022 chat context fork seed', () => {
         expect.objectContaining({ name: 'initial_model' }),
       ]),
     );
-    expect(db.pragma('user_version', { simple: true })).toBe(27);
+    expect(db.pragma('user_version', { simple: true })).toBe(28);
 
     runMigrations(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(27);
+    expect(db.pragma('user_version', { simple: true })).toBe(28);
     const names = (
       db.prepare('PRAGMA table_info(chat_contexts)').all() as Array<{
         name: string;

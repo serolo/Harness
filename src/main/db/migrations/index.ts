@@ -38,6 +38,7 @@ import { migration0024ProjectArchival } from './0024_project_archival';
 import { migration0025WorkspaceWorkerMetrics } from './0025_workspace_worker_metrics';
 import { migration0026ObservabilityAnalyticsIndexes } from './0026_observability_analytics_indexes';
 import { migration0027UsageCoach } from './0027_usage_coach';
+import { migration0028Reserved } from './0028_reserved';
 
 /**
  * One numbered migration. `up` receives the raw better-sqlite3 handle and runs
@@ -85,6 +86,7 @@ const migrations: readonly Migration[] = [
   migration0025WorkspaceWorkerMetrics,
   migration0026ObservabilityAnalyticsIndexes,
   migration0027UsageCoach,
+  migration0028Reserved,
 ];
 
 /** Read the current schema version from `PRAGMA user_version`. */

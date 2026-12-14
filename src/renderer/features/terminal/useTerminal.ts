@@ -17,6 +17,7 @@ import '@xterm/xterm/css/xterm.css';
 import { invoke, subscribeStream } from '@renderer/ipc';
 import { useTheme } from '@renderer/app/providers';
 import { subscribeTerminalControls } from './terminalControls';
+import { attachTerminalPty } from './terminalSessions';
 import { terminalKeyboardAction } from './terminalKeyboard';
 
 function cssVar(
@@ -113,6 +114,7 @@ export function useTerminal(
     // The main-side handle, filled in by the leading `started` frame. Until then,
     // writes/resizes are dropped (there is nothing to address yet).
     let ptyId: string | null = null;
+    let detachPty: (() => void) | undefined;
 
     const term = new Terminal({
       fontSize: 13,
@@ -195,7 +197,9 @@ export function useTerminal(
       { workspaceId, cols: term.cols, rows: term.rows },
       (chunk) => {
         if (chunk.kind === 'started') {
+          if (disposed) return;
           ptyId = chunk.ptyId;
+          detachPty = attachTerminalPty(tabId, ptyId);
           if (initialCommand) {
             // Submit only after main confirms the interactive shell exists. The command
             // is already user-authored project configuration; append Enter exactly as
@@ -215,14 +219,17 @@ export function useTerminal(
         term.write(chunk.data);
       },
       { signal: controller.signal },
-    ).catch(() => {
-      // Stream ended in error, or the shell exited. Surface it in the pane (unless we're
-      // tearing down, in which case the terminal is already gone).
-      if (!disposed) term.write('\r\n\x1b[31m[process exited]\x1b[0m\r\n');
-    });
+    )
+      .catch(() => {
+        // Stream ended in error, or the shell exited. Surface it in the pane (unless we're
+        // tearing down, in which case the terminal is already gone).
+        if (!disposed) term.write('\r\n\x1b[31m[process exited]\x1b[0m\r\n');
+      })
+      .finally(() => detachPty?.());
 
     return () => {
       disposed = true;
+      detachPty?.();
       controller.abort();
       observer.disconnect();
       unsubscribeControls();

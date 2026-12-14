@@ -44,3 +44,9 @@ phases build against.
   merge, reset, or accept a ref that did not first come from `listBranches()`.
 - This app's own checkout may be a **detached worktree** — don't assume `git` commands succeed from
   the app's cwd; operate against explicit workspace paths.
+- PR checkout may retry after pruning a dangling origin-tracking ref named by Git. Confirm that
+  the ref is direct, its object is missing locally, and its value matches at deletion time.
+  Use Git's ref commands and leave local branches, tags, and symbolic refs alone.
+- Before adding a new workspace worktree, scan the checkout tree for missing objects.
+  Recover only the missing object IDs from origin in bounded rounds, without updating refs.
+  If a thin pack fails with unresolved deltas, retry the transfer without negotiation.

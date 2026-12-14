@@ -557,9 +557,13 @@ describe('DiffService.watch / stopAll', () => {
 
     try {
       monitored.watch(workspaceA.id);
-      await vi.waitFor(() => expect(status).toHaveBeenCalled(), {
-        timeout: 1_000,
-      });
+      // The second poll starts only after the first poll records its baseline.
+      await vi.waitFor(
+        () => expect(status.mock.calls.length).toBeGreaterThanOrEqual(2),
+        {
+          timeout: 2_000,
+        },
+      );
       // The path is already dirty before monitoring. Editing it again leaves the
       // porcelain status/path unchanged, so the monitor must include bounded metadata.
       writeFileSync(join(repoA, 'dirty.txt'), 'rewritten dirty content\n');

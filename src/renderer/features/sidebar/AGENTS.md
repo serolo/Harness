@@ -21,7 +21,14 @@
 - Recents is a renderer-local shortcut list of the ten most recently selected active workspaces.
   Persist its unique IDs locally, keep it collapsible, and never duplicate workspace-side queries or
   destructive actions in the shortcut rows.
-- Learn Jira workspace suggestions per project from the persisted creation frame. Reuse the
-  checkout location, source, branch mode, and available new-branch base ref. Rebuild naming
-  patterns with the new issue's key and title. Never preselect a previous PR, issue, or existing
-  branch, and keep explicit checkout/source/branch selections in the current dialog.
+- The PR and Jira presets require a source selection before showing workspace fields.
+  Both create isolated worktrees. Jira recommendations show unresolved issues assigned to
+  the signed-in user and exclude issues already linked to a workspace. Reuse Jira naming
+  patterns and an available base ref from the last creation for that project.
+  Bring the restored branch into view within the branch list.
+- Ignore recent setup entries and messages stored by older versions of a preset.
+- An exact PR number can resolve beyond the initial GitHub results. Scope the result
+  to the current project and query so late responses cannot replace newer results.
+- The PR preset starts with open PRs involving the connected GitHub account as a
+  reviewer. Approvals from that account and existing workspaces exclude a PR
+  from recommendations. Searching can find other open PRs.

@@ -153,11 +153,17 @@ export async function jiraCliLogout(): Promise<void> {
 
 export async function listJiraIssues(
   projectKeys: readonly string[],
+  assignedOnly = false,
 ): Promise<JiraIssueSummary[]> {
   const keys = assertJiraProjectKeys(projectKeys);
-  if (keys.length === 0) return [];
+  if (keys.length === 0 && !assignedOnly) return [];
   const status = await requireAuthenticatedStatus();
-  const jql = `project in (${keys.join(', ')}) AND resolution = Unresolved ORDER BY updated DESC`;
+  const conditions = [
+    ...(keys.length ? [`project in (${keys.join(', ')})`] : []),
+    ...(assignedOnly ? ['assignee = currentUser()'] : []),
+    'resolution = Unresolved',
+  ];
+  const jql = `${conditions.join(' AND ')} ORDER BY updated DESC`;
   const output = await runJson(
     [
       'jira',

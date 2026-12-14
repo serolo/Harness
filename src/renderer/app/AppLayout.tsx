@@ -533,7 +533,8 @@ export function AppLayout(): React.JSX.Element {
     if (
       navTarget.pane === 'diff' ||
       navTarget.pane === 'pr' ||
-      navTarget.pane === 'knowledge'
+      navTarget.pane === 'knowledge' ||
+      navTarget.pane === 'terminal'
     ) {
       setRightWorkbenchMounted(true);
       setRightPaneOpen(true);
@@ -546,6 +547,10 @@ export function AppLayout(): React.JSX.Element {
     if (navTarget.pane === 'knowledge') {
       setWorkspaceToolsMounted(true);
       setActiveRightTool('knowledge');
+    }
+    if (navTarget.pane === 'terminal') {
+      setWorkspaceToolsMounted(true);
+      setActiveRightTool('terminal');
     }
     consumeNav();
   }, [navTarget, selectWorkspace, consumeNav]);

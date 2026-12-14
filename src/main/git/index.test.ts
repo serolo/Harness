@@ -3,9 +3,9 @@
 // git 2.50.1 is on PATH.
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtempSync, existsSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { removeTestDirectory } from '../test-utils';
 import { execa } from 'execa';
 import { GitService, gitPtyExec, parseWorktreeList } from './index';
@@ -250,6 +250,49 @@ describe('GitService worktree lifecycle', () => {
 // ---------------------------------------------------------------------------
 
 describe('GitService error handling', () => {
+  it('fetches the PR after removing a dangling origin-tracking ref', async () => {
+    const repo = join(tmpRoot, 'dangling-origin-pr');
+    await execa('git', ['clone', '--no-local', sourceRepo, repo]);
+    const head = await g(sourceRepo, 'rev-parse', 'refs/heads/release');
+    await g(sourceRepo, 'update-ref', 'refs/pull/10027/head', head);
+    const ref = 'refs/remotes/origin/gh-readonly-queue/qa/pr-10027';
+    const path = join(repo, '.git', ref);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `${'a'.repeat(head.length)}\n`);
+    const branchBefore = await g(repo, 'rev-parse', 'HEAD');
+
+    await expect(
+      g(repo, 'fetch', 'origin', 'refs/pull/10027/head'),
+    ).rejects.toMatchObject({
+      stderr: expect.stringContaining(`bad object ${ref}`),
+    });
+    await git.fetchPullRequestHead(repo, 10027, 'pr-10027');
+
+    expect(await g(repo, 'rev-parse', 'refs/heads/pr-10027')).toBe(head);
+    expect(await g(repo, 'rev-parse', 'refs/remotes/origin/release')).toBe(
+      head,
+    );
+    expect(await g(repo, 'rev-parse', 'HEAD')).toBe(branchBefore);
+    expect(await g(repo, 'for-each-ref', '--format=%(refname)', ref)).toBe('');
+  });
+
+  it('preserves a dangling local branch when the PR fetch fails', async () => {
+    const repo = join(tmpRoot, 'dangling-local-pr');
+    await execa('git', ['clone', '--no-local', sourceRepo, repo]);
+    const head = await g(sourceRepo, 'rev-parse', 'refs/heads/release');
+    await g(sourceRepo, 'update-ref', 'refs/pull/10028/head', head);
+    const ref = 'refs/heads/local-work';
+    const oid = 'a'.repeat(head.length);
+    writeFileSync(join(repo, '.git', ref), `${oid}\n`);
+
+    await expect(
+      git.fetchPullRequestHead(repo, 10028, 'pr-10028'),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining(`bad object ${ref}`),
+    });
+    expect(await g(repo, 'rev-parse', '--verify', ref)).toBe(oid);
+  });
+
   it('clone to an invalid URL throws an AppError', async () => {
     const dest = join(tmpRoot, 'bad-clone');
     await expect(

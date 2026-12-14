@@ -22,8 +22,9 @@ import type { ProcessRegistry } from '../process';
 import { childProcessEnv } from '../process/childEnv';
 import { treeKillEscalate, treeKillForce } from '../process/kill';
 import { defaultTerminalShell } from '../process/platform';
+import { hasTerminalChildren } from './activity';
 
-/** Options for spawning a PTY (spec §5.2 — env includes PORT/APP_PORT + ws vars). */
+/** Options for spawning a workspace PTY. */
 export interface PtySpawnOptions {
   /** Workspace this terminal belongs to (drives registry `stopWorkspace`). */
   workspaceId: string;
@@ -33,7 +34,7 @@ export interface PtySpawnOptions {
   shell?: string;
   /** Arguments passed to the shell/command (an ARRAY — never a shell string). */
   args?: string[];
-  /** Extra environment merged over the inherited env (PORT, APP_PORT, ws vars). */
+  /** Workspace metadata and configured variables merged over the inherited env. */
   env?: Record<string, string>;
   /** Initial terminal dimensions. */
   cols?: number;
@@ -222,6 +223,21 @@ export class PtyService {
   /** Write input (typed keystrokes / paste) to a PTY. No-op if the id is unknown. */
   write(id: string, data: string): void {
     this.ptys.get(id)?.write(data);
+  }
+
+  /** User-initiated tab close. A failed inspection is treated as potentially busy. */
+  async requestClose(
+    id: string,
+    confirm: (activityUnknown: boolean) => Promise<boolean>,
+  ): Promise<boolean> {
+    const proc = this.ptys.get(id);
+    if (!proc) return true;
+    const busy = await hasTerminalChildren(proc.pid);
+    if (this.ptys.get(id) !== proc || busy === false) return true;
+    if (!(await confirm(busy === null))) return false;
+    if (this.ptys.get(id) === proc)
+      await treeKillEscalate(proc.pid, 1_000, true);
+    return true;
   }
 
   /** Resize a PTY to match the xterm.js viewport. No-op if the id is unknown. */

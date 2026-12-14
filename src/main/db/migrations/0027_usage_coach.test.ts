@@ -39,7 +39,7 @@ describe('migration 0027 usage coach', () => {
     db = openDb(databasePath);
     const raw = new BetterSqlite3(databasePath, { readonly: true });
     try {
-      expect(raw.pragma('user_version', { simple: true })).toBe(27);
+      expect(raw.pragma('user_version', { simple: true })).toBe(28);
       expect(tableNames(raw)).toEqual([
         'usage_coach_explanations',
         'usage_coach_preferences',
@@ -73,7 +73,7 @@ describe('migration 0027 usage coach', () => {
     }
   });
 
-  it('repairs a missing coach table even when user_version is already 27', async () => {
+  it('repairs a missing coach table even when user_version is already 28', async () => {
     db = openDb(databasePath);
     await db.destroy();
     db = undefined;
@@ -81,7 +81,7 @@ describe('migration 0027 usage coach', () => {
     const damaged = new BetterSqlite3(databasePath);
     try {
       damaged.exec('DROP TABLE usage_coach_explanations');
-      expect(damaged.pragma('user_version', { simple: true })).toBe(27);
+      expect(damaged.pragma('user_version', { simple: true })).toBe(28);
     } finally {
       damaged.close();
     }
@@ -96,7 +96,7 @@ describe('migration 0027 usage coach', () => {
         'usage_coach_explanations',
         'usage_coach_preferences',
       ]);
-      expect(repaired.pragma('user_version', { simple: true })).toBe(27);
+      expect(repaired.pragma('user_version', { simple: true })).toBe(28);
     } finally {
       repaired.close();
     }

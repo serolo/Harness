@@ -153,22 +153,32 @@ export function Sidebar(): React.JSX.Element {
             />
             <div className="min-w-0 flex-1">
               <p className="text-xs font-semibold text-danger">
-                Workspace creation failed
+                {creation.phase}
               </p>
               <p className="mt-1 break-words text-xs text-fg-2">
                 {creation.error ?? 'An unknown error occurred.'}
               </p>
-              <button
-                type="button"
-                className="mt-2 text-xs font-medium text-accent hover:underline"
-                onClick={() => {
-                  clearCreation();
-                  selectProject(creation.projectId);
-                  setDialogOpen(true);
-                }}
-              >
-                Try again
-              </button>
+              {creation.workspaceId === null ? (
+                <button
+                  type="button"
+                  className="mt-2 text-xs font-medium text-accent hover:underline"
+                  onClick={() => {
+                    clearCreation();
+                    selectProject(creation.projectId);
+                    setDialogOpen(true);
+                  }}
+                >
+                  Try again
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="mt-2 text-xs font-medium text-accent hover:underline"
+                  onClick={() => selectWorkspace(creation.workspaceId)}
+                >
+                  Open workspace
+                </button>
+              )}
             </div>
             <button
               type="button"
@@ -184,6 +194,7 @@ export function Sidebar(): React.JSX.Element {
 
       {dialogOpen && (
         <NewWorkspaceDialog
+          key={selectedProjectId}
           projectId={selectedProjectId}
           onClose={() => setDialogOpen(false)}
         />

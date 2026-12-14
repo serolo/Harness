@@ -280,6 +280,12 @@ describe('ScheduledTasksRepo.nextQueued — FIFO', () => {
   it('returns the oldest queued task by created_at', async () => {
     const first = await repo.create({ workspaceId, prompt: 'first' });
     const second = await repo.create({ workspaceId, prompt: 'second' });
+    // Creation can land in the same millisecond. Give the fixture a clear order.
+    await db
+      .updateTable('scheduled_tasks')
+      .set({ created_at: first.createdAt + 1 })
+      .where('id', '=', second.id)
+      .execute();
     await repo.setState(second.id, 'queued');
     await repo.setState(first.id, 'queued');
 

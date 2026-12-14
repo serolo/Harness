@@ -3,7 +3,7 @@
 // the stream AND deregisters from the shared ProcessRegistry (no leaked PTY). Loads the
 // native `node-pty` module, so it runs under the Electron vitest harness.
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 
 import type { StreamSink } from '@shared/ipc';
 import { ProcessRegistry } from '../process';
@@ -38,6 +38,39 @@ async function until(pred: () => boolean, timeoutMs = 5000): Promise<void> {
 }
 
 describe('PtyService', () => {
+  it.skipIf(process.platform === 'win32')(
+    'asks before closing a shell with a running child and honors cancel',
+    async () => {
+      const reg = new ProcessRegistry();
+      const pty = new PtyService(reg);
+      const sink = collector();
+      const id = await pty.spawn(
+        {
+          workspaceId: 'w',
+          cwd: process.cwd(),
+          shell: '/bin/sh',
+          args: ['-i'],
+        },
+        sink.sink,
+      );
+      try {
+        const confirm = vi.fn(async (_unknown: boolean) => false);
+        expect(await pty.requestClose(id, confirm)).toBe(true);
+        expect(confirm).not.toHaveBeenCalled();
+        pty.write(id, "sleep 30 & printf '%s%s\\n' child- ready\r");
+        await until(() => sink.data().includes('child-ready'));
+        expect(await pty.requestClose(id, confirm)).toBe(false);
+        expect(confirm).toHaveBeenCalledWith(false);
+        expect(reg.list('w')).toHaveLength(1);
+        confirm.mockResolvedValue(true);
+        expect(await pty.requestClose(id, confirm)).toBe(true);
+        await until(() => sink.isEnded());
+        expect(reg.list('w')).toEqual([]);
+      } finally {
+        pty.kill(id);
+      }
+    },
+  );
   it('echoes written input back over the stream and registers the pty', async () => {
     const reg = new ProcessRegistry();
     const pty = new PtyService(reg);

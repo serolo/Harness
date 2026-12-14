@@ -12,6 +12,7 @@ import { TerminalPanel } from './TerminalPanel';
 import { publishProjectActionsChanged } from './projectActionUpdates';
 import { dispatchTerminalControl } from './terminalControls';
 import { useTerminalStore } from './terminalStore';
+import { attachTerminalPty } from './terminalSessions';
 
 vi.mock('./TerminalTab', () => ({
   TerminalTab: ({
@@ -61,6 +62,84 @@ afterEach(() => {
 });
 
 describe('TerminalPanel', () => {
+  it('shows startup output in separate run tabs and stops the selected script', async () => {
+    const api = (window as unknown as { api: ApiStub }).api;
+    const { openTab } = useTerminalStore.getState();
+    openTab('ws1', {
+      title: 'Build',
+      startupRun: { output: 'Build complete', status: 'Exited (0)' },
+    });
+    openTab('ws1', {
+      title: 'Server',
+      startupRun: {
+        output: 'Server ready',
+        status: 'Running',
+        runId: 'server-run',
+      },
+    });
+    render(
+      <TerminalPanel
+        workspaceId="ws1"
+        collapsed={false}
+        onToggleCollapsed={vi.fn()}
+        onConfigureActions={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('tab', { name: 'Server' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(screen.getByLabelText('Server output')).toHaveTextContent(
+      'Server ready',
+    );
+    expect(screen.getByLabelText('Build output')).not.toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop script' }));
+    expect(api.invoke).toHaveBeenCalledWith('run:stop', {
+      workspaceId: 'ws1',
+      runId: 'server-run',
+    });
+    fireEvent.click(screen.getByRole('tab', { name: 'Build' }));
+    expect(screen.getByLabelText('Build output')).toBeVisible();
+    expect(
+      screen.queryByRole('button', { name: 'Stop script' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('keeps the tab when termination is cancelled and closes it when confirmed', async () => {
+    const api = (window as unknown as { api: ApiStub }).api;
+    api.invoke.mockImplementation((channel: string) =>
+      Promise.resolve(channel === 'terminal:listActions' ? [] : false),
+    );
+    render(
+      <TerminalPanel
+        workspaceId="ws1"
+        collapsed={false}
+        onToggleCollapsed={vi.fn()}
+        onConfigureActions={vi.fn()}
+      />,
+    );
+    const close = await screen.findByRole('button', { name: 'Close Local' });
+    const tabId = useTerminalStore.getState().tabsByWorkspace.ws1[0]!.id;
+    const detach = attachTerminalPty(tabId, 'pty-1');
+    try {
+      await act(async () => {
+        fireEvent.click(close);
+      });
+      expect(api.invoke).toHaveBeenCalledWith('pty:requestClose', {
+        ptyId: 'pty-1',
+      });
+      expect(screen.getByRole('tab', { name: 'Local' })).toBeInTheDocument();
+      api.invoke.mockResolvedValueOnce(true);
+      await act(async () => {
+        fireEvent.click(close);
+      });
+      expect(
+        screen.queryByRole('tab', { name: 'Local' }),
+      ).not.toBeInTheDocument();
+    } finally {
+      detach();
+    }
+  });
   it('uses named local session tabs with compact creation controls', async () => {
     const onToggleCollapsed = vi.fn();
     render(

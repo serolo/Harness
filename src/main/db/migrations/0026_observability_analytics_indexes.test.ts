@@ -35,7 +35,7 @@ describe('migration 0026 observability analytics indexes', () => {
     db = openDb(dbFile);
     const raw = new BetterSqlite3(dbFile, { readonly: true });
     try {
-      expect(raw.pragma('user_version', { simple: true })).toBe(27);
+      expect(raw.pragma('user_version', { simple: true })).toBe(28);
       expect(indexColumns(raw, 'idx_turns_workspace_started')).toEqual([
         'workspace_id',
         'started_at',
@@ -55,7 +55,7 @@ describe('migration 0026 observability analytics indexes', () => {
     }
   });
 
-  it('repairs a missing index even when user_version is already 27', async () => {
+  it('repairs a missing index even when user_version is already 28', async () => {
     db = openDb(dbFile);
     await db.destroy();
     db = undefined;
@@ -63,7 +63,7 @@ describe('migration 0026 observability analytics indexes', () => {
     const damaged = new BetterSqlite3(dbFile);
     try {
       damaged.exec('DROP INDEX idx_turns_workspace_started');
-      expect(damaged.pragma('user_version', { simple: true })).toBe(27);
+      expect(damaged.pragma('user_version', { simple: true })).toBe(28);
     } finally {
       damaged.close();
     }
@@ -78,7 +78,7 @@ describe('migration 0026 observability analytics indexes', () => {
         'workspace_id',
         'started_at',
       ]);
-      expect(repaired.pragma('user_version', { simple: true })).toBe(27);
+      expect(repaired.pragma('user_version', { simple: true })).toBe(28);
     } finally {
       repaired.close();
     }

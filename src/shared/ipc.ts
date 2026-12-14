@@ -1073,6 +1073,19 @@ export interface Commands {
   };
 }
 
+export interface Commands {
+  'pty:requestClose': { req: { ptyId: string }; res: boolean };
+  'github:findOpenPr': {
+    req: { projectId: string; number: number };
+    res: PrListItem | null;
+  };
+  'github:listWorkspacePrs': { req: { projectId: string }; res: PrListItem[] };
+  'jira:listWorkspaceRecommendations': {
+    req: { projectId: string };
+    res: JiraIssueSummary[];
+  };
+}
+
 export type CommandChannel = keyof Commands;
 export type CommandReq<C extends CommandChannel> = Commands[C]['req'];
 export type CommandRes<C extends CommandChannel> = Commands[C]['res'];
@@ -1232,7 +1245,21 @@ export interface StreamChannels {
     arg: OnboardingLoginArg;
     chunk: OnboardingLoginChunk;
   };
+  'workspace:runSetup': {
+    arg: {
+      workspaceId: string;
+      steps: NonNullable<CreateWorkspaceReq['setupSteps']>;
+    };
+    chunk: WorkspaceStartupChunk;
+  };
 }
+
+export type WorkspaceStartupChunk =
+  | { kind: 'step'; scriptName: string; title: string }
+  | { kind: 'started'; scriptName: string; runId: string }
+  | { kind: 'log'; scriptName: string; chunk: string }
+  | { kind: 'exit'; scriptName: string; code: number | null }
+  | { kind: 'ready' };
 
 export type StreamChannel = keyof StreamChannels;
 export type StreamArg<S extends StreamChannel> = StreamChannels[S]['arg'];

@@ -8,9 +8,14 @@ back in over the keyed `pty:write`/`pty:resize`/`pty:close` commands.
 Constructed in `src/main/index.ts` **with the shared `ProcessRegistry`**; every `spawn` registers a
 handle (`kind: 'pty'`, `stop → kill`) and every exit/kill deregisters it, so archive + app-quit
 tree-kill every PTY (README §7.4). `spawn()` is **async** (the native module is dynamically imported
-on first use) and resolves the allocated `ptyId` used by `write`/`resize`/`kill`. Env is merged
-(`PORT`/`APP_PORT` + workspace vars via `buildEnv`) over the inherited env; `cwd` is the workspace
-worktree.
+on first use) and resolves the allocated `ptyId` used by `write`/`resize`/`kill`. Env merges
+workspace metadata and configured variables over the inherited env. Interactive terminals
+preserve explicitly supplied `PORT` and `APP_PORT` and do not inject the allocated port.
+Managed scripts still receive their assigned ports. The shell starts in the workspace worktree.
+
+User-initiated tab closure checks for live child processes before showing a native
+confirmation. A failed process lookup also asks for confirmation. Unmount and app shutdown
+retain their normal cleanup paths.
 
 ## Transport (Phase 3 decision 1 — scoped streams, not the reserved event)
 Bytes reach the renderer over the **scoped `pty:open` stream** (`createStream` / `webContents.send`),

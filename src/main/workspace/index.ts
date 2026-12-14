@@ -266,15 +266,17 @@ export class WorkspaceManager {
     onPersistedBeforeEmit?: (workspace: Workspace) => void,
     /** Main-only Jira snapshot resolved through ACLI before Git work begins. */
     trustedJiraIssue?: WorkspaceJiraIssue,
+    onGitRepair?: () => void,
   ): Promise<Workspace> {
     const project = await this.deps.repos.projects.getById(req.projectId);
     if (project === null) {
       throw new AppError('not_found', `project not found: ${req.projectId}`);
     }
 
-    // Best-effort fetch: only meaningful for repos with a remote, and a failure
-    // (offline / local-only repo) must not block workspace creation.
-    if (project.originUrl !== '') {
+    const isPr = req.sourceKind === 'pr';
+    // PR worktrees fetch their head explicitly. Branch workspaces refresh
+    // their base refs best-effort so offline creation can still proceed.
+    if (project.originUrl !== '' && !isPr) {
       try {
         await this.deps.git.fetch(project.repoPath);
       } catch {
@@ -373,7 +375,6 @@ export class WorkspaceManager {
     // A `pr` source seeds the worktree from the PR head instead of the base ref.
     // `req.sourceRef` is the PR number as a string; a non-numeric / non-positive
     // value is invalid input (never a NaN persisted to `prNumber`).
-    const isPr = req.sourceKind === 'pr';
     let prNumber: number | null = null;
     let reuseManagedWorktree = false;
     let createdManagedWorktree = false;
@@ -475,6 +476,11 @@ export class WorkspaceManager {
           prNumber,
           branch,
         );
+        await this.deps.git.ensureCheckoutObjects(
+          project.repoPath,
+          `refs/heads/${branch}`,
+          onGitRepair,
+        );
         await this.deps.git.addWorktree(
           project.repoPath,
           worktreePath,
@@ -490,6 +496,11 @@ export class WorkspaceManager {
         project.repoPath,
         branch,
       ));
+      await this.deps.git.ensureCheckoutObjects(
+        project.repoPath,
+        createBranch ? baseRef : `refs/heads/${branch}`,
+        onGitRepair,
+      );
       await this.deps.git.addWorktree(
         project.repoPath,
         worktreePath,
@@ -550,7 +561,8 @@ export class WorkspaceManager {
 
     // Run the optional setup script with the allocated port in the env. A
     // non-zero exit flags the workspace for attention but does not throw.
-    const setupCmd = settings.scripts.setup;
+    const setupCmd =
+      isPr && req.setupSteps !== undefined ? undefined : settings.scripts.setup;
     if (setupCmd !== undefined) {
       // Route setup env through the single `buildEnv` helper (shared with PTY + run
       // scripts) so PORT/APP_PORT/WORKSPACE_* are derived in exactly one place (§3.4).

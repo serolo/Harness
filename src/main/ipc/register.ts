@@ -133,6 +133,11 @@ import { playCompletionSound } from '../harness/notifications';
 import { discoverNativeSlashCommands } from '../slash/native';
 import { resolveDeepLink } from '../deeplink';
 import { buildEnv } from '../process/env';
+import {
+  resolveSetupSteps,
+  runSetupSteps,
+  withProjectSetup,
+} from '../workspace/setupSteps';
 import type { PtyChunk } from '../pty';
 import { onboardingLoginCommand } from '../onboarding';
 import {
@@ -1525,6 +1530,11 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
   'workspace:create': (arg, ctx, sink) => {
     void (async () => {
       try {
+        if (arg.setupSteps !== undefined) {
+          assertProjectId(arg.projectId);
+          const settings = await settingsForProject(ctx, arg.projectId);
+          resolveSetupSteps(arg.setupSteps, settings.scripts.run);
+        }
         sink.push({
           kind: 'phase',
           phase: 'fetching',
@@ -1563,16 +1573,28 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
               ? { ...arg, sourceRef: resolved.key }
               : { ...arg, jiraIssueKeyOrUrl: resolved.key };
         }
-        await ctx.workspaces.create(
+        const workspace = await ctx.workspaces.create(
           createArg,
           (chunk) => sink.push({ kind: 'setupLog', chunk }),
           (workspace) => sink.push({ kind: 'created', workspace }),
           undefined,
           jiraIssue,
+          () =>
+            sink.push({
+              kind: 'phase',
+              phase: 'worktree',
+              message: 'Recovering missing Git objects from origin…',
+            }),
         );
         ctx.telemetry.capture('workspace created', {
           harness: arg.harness,
         });
+        if (
+          arg.setupSteps !== undefined &&
+          workspace.status === 'needs_attention'
+        ) {
+          throw new AppError('conflict', 'The project setup script failed.');
+        }
         sink.end();
       } catch (e) {
         const error = toAppError(e);
@@ -1583,6 +1605,77 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
         sink.error(error);
       }
     })();
+  },
+
+  'workspace:runSetup': (arg, ctx, sink) => {
+    const controller = new AbortController();
+    const liveRuns = new Map<string, string>();
+    let ready = false;
+    void (async () => {
+      try {
+        assertWorkspaceId(arg?.workspaceId);
+        const workspace = await ctx.workspaces.get(arg.workspaceId);
+        if (!workspace?.worktreePath || workspace.status === 'archived') {
+          throw new AppError('conflict', 'Workspace checkout is unavailable.');
+        }
+        const settings = await settingsForProject(ctx, workspace.projectId);
+        const steps = withProjectSetup(
+          resolveSetupSteps(arg.steps, settings.scripts.run),
+          workspace.sourceKind === 'pr' ? settings.scripts.setup : undefined,
+        );
+        const reservation = `workspace-startup:${workspace.id}`;
+        const registry = ctx.process.registry;
+        controller.signal.throwIfAborted();
+        if (registry.list(workspace.id).some(({ id }) => id === reservation)) {
+          throw new AppError(
+            'conflict',
+            'Startup scripts are already running.',
+          );
+        }
+        registry.register({
+          id: reservation,
+          workspaceId: workspace.id,
+          kind: 'setup',
+          stop: async () => controller.abort(),
+        });
+        try {
+          await runSetupSteps(
+            ctx.process,
+            workspace,
+            steps,
+            settings.env,
+            controller.signal,
+            (chunk) => {
+              sink.push(chunk);
+              if (chunk.kind === 'started')
+                liveRuns.set(chunk.scriptName, chunk.runId);
+              if (chunk.kind === 'exit') {
+                liveRuns.delete(chunk.scriptName);
+                if (ready && liveRuns.size === 0) sink.end();
+              }
+            },
+          );
+        } catch (error) {
+          if (!controller.signal.aborted) {
+            await ctx.workspaces.setStatus(workspace.id, 'needs_attention');
+          }
+          throw error;
+        } finally {
+          registry.unregister(reservation);
+        }
+        ready = true;
+        sink.push({ kind: 'ready' });
+        if (liveRuns.size === 0) sink.end();
+      } catch (error) {
+        sink.error(toAppError(error));
+      }
+    })();
+    return () => {
+      controller.abort();
+      void Promise.allSettled(
+        [...liveRuns.values()].map((id) => ctx.process.registry.stop(id)),
+      );
+    };
   },
 
   'workspace:archiveStream': (arg, ctx, sink) => {
@@ -1905,7 +1998,6 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
 
         const settings = await settingsForProject(ctx, workspace.projectId);
         const env = buildEnv({
-          port: workspace.port ?? 0,
           worktreePath: workspace.worktreePath,
           name: workspace.name,
           settingsEnv: settings.env,
@@ -3200,6 +3292,32 @@ export function registerIpc(ctx: AppContext): void {
     ctx.pty.kill(req.ptyId);
   });
 
+  handle('pty:requestClose', async (req, event) => {
+    if (typeof req?.ptyId !== 'string' || !/^[\da-f-]{36}$/iu.test(req.ptyId)) {
+      throw new AppError('invalid_input', 'Invalid terminal ID');
+    }
+    return ctx.pty.requestClose(req.ptyId, async (activityUnknown) => {
+      const options: Electron.MessageBoxOptions = {
+        type: 'warning',
+        message: activityUnknown
+          ? 'Close this terminal?'
+          : 'A process is running in this terminal',
+        detail: activityUnknown
+          ? 'Harness could not check whether any processes are running. Closing the terminal may stop them.'
+          : 'Closing the terminal will terminate its running processes.',
+        buttons: ['Cancel', 'Terminate'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      };
+      const owner = BrowserWindow.fromWebContents(event.sender);
+      const result = owner
+        ? await dialog.showMessageBox(owner, options)
+        : await dialog.showMessageBox(options);
+      return result.response === 1;
+    });
+  });
+
   // run:stop — tree-kill a running run script (SIGTERM→SIGKILL), resolving once gone.
   handle('run:stop', async (req) => {
     if (typeof req.workspaceId !== 'string' || req.workspaceId === '') {
@@ -3208,7 +3326,13 @@ export function registerIpc(ctx: AppContext): void {
     if (typeof req.runId !== 'string' || req.runId === '') {
       throw new AppError('invalid_input', 'runId is required');
     }
-    await ctx.process.stop(req.runId);
+    if (
+      ctx.process
+        .listRunning(req.workspaceId)
+        .some(({ runId }) => runId === req.runId)
+    ) {
+      await ctx.process.stop(req.runId);
+    }
   });
 
   // run:list — a workspace's configured run scripts, cross-referenced with what's live.
@@ -4177,6 +4301,28 @@ export function registerIpc(ctx: AppContext): void {
     );
   });
 
+  handle('jira:listWorkspaceRecommendations', async (req) => {
+    assertProjectId(req?.projectId);
+    const settings = await settingsForProject(ctx, req.projectId);
+    const issues = await ctx.jira.listIssues(
+      assertJiraProjectKeys(settings.jira.projectKeys),
+      true,
+    );
+    if (!issues.length) return [];
+    const linked = await ctx.db
+      .selectFrom('workspaces')
+      .select('jira_issue_key')
+      .where('jira_site', '=', issues[0].site)
+      .where(
+        'jira_issue_key',
+        'in',
+        issues.map(({ key }) => key),
+      )
+      .execute();
+    const used = new Set(linked.map(({ jira_issue_key }) => jira_issue_key));
+    return issues.filter(({ key }) => !used.has(key));
+  });
+
   handle('jira:getIssue', async (req) => {
     if (
       typeof req.issueKeyOrUrl !== 'string' ||
@@ -4378,6 +4524,76 @@ export function registerIpc(ctx: AppContext): void {
     const client = new GithubClient(octokit, repo);
     try {
       return await client.listPrs();
+    } catch (error) {
+      return clarifyGithubRepoError(error, repo);
+    }
+  });
+
+  handle('github:findOpenPr', async (req) => {
+    assertProjectId(req?.projectId);
+    if (!Number.isSafeInteger(req.number) || req.number <= 0) {
+      throw new AppError(
+        'invalid_input',
+        'A positive pull request number is required.',
+      );
+    }
+    const project = await new ProjectsRepo(ctx.db).getById(req.projectId);
+    if (project === null) throw new AppError('not_found', 'Project not found');
+    const octokit = await githubClientForSettings(ctx);
+    const repo = await githubRepoForProject(ctx, project);
+    return new GithubClient(octokit, repo).findOpenPr(req.number);
+  });
+
+  handle('github:listWorkspacePrs', async (req) => {
+    assertProjectId(req?.projectId);
+    const project = await new ProjectsRepo(ctx.db).getById(req.projectId);
+    if (!project) throw new AppError('not_found', 'Project not found');
+    const octokit = await githubClientForSettings(ctx);
+    const repo = await githubRepoForProject(ctx, project);
+    const client = new GithubClient(octokit, repo);
+    try {
+      const reviews = await client.listUnapprovedReviewPrs();
+      if (!reviews.length) return [];
+      const numbers = reviews.map(({ number }) => number);
+      const links = await ctx.db
+        .selectFrom('workspaces')
+        .innerJoin('projects', 'projects.id', 'workspaces.project_id')
+        .select([
+          'project_id',
+          'origin_url',
+          'pr_number',
+          'source_kind',
+          'source_ref',
+        ])
+        .where((eb) =>
+          eb.or([
+            eb('pr_number', 'in', numbers),
+            eb.and([
+              eb('source_kind', '=', 'pr'),
+              eb('source_ref', 'in', numbers.map(String)),
+            ]),
+          ]),
+        )
+        .execute();
+      const inWorkspace = new Set<number>();
+      for (const link of links) {
+        if (link.project_id !== project.id) {
+          try {
+            const origin = parseOwnerName(link.origin_url);
+            if (
+              origin.owner.toLowerCase() !== repo.owner.toLowerCase() ||
+              origin.name.toLowerCase() !== repo.name.toLowerCase()
+            )
+              continue;
+          } catch {
+            continue;
+          }
+        }
+        if (link.pr_number !== null) inWorkspace.add(link.pr_number);
+        if (link.source_kind === 'pr' && link.source_ref !== null)
+          inWorkspace.add(Number(link.source_ref));
+      }
+      return reviews.filter(({ number }) => !inWorkspace.has(number));
     } catch (error) {
       return clarifyGithubRepoError(error, repo);
     }

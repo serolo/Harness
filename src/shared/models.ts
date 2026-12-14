@@ -85,6 +85,15 @@ export interface CreateWorkspaceReq {
   location?: WorkspaceLocation;
   /** Optional Jira work item to associate atomically, independent of Git provenance. */
   jiraIssueKeyOrUrl?: string;
+  /** Ordered references to saved project scripts for this creation. */
+  setupSteps?: WorkspaceSetupStep[];
+}
+
+export interface WorkspaceSetupStep {
+  scriptName: string;
+  waitFor: 'exit' | 'port';
+  /** A fixed port served on 127.0.0.1 when waiting for a server. */
+  port?: number;
 }
 
 /**

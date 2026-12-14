@@ -628,6 +628,27 @@ export class GithubClient {
     return this.toPrSummary(pr);
   }
 
+  /** Look up an open PR outside the initial page of the picker. */
+  async findOpenPr(number: number): Promise<PrListItem | null> {
+    try {
+      const { data: pr } = await this.send<RestPull>(
+        'GET /repos/{owner}/{repo}/pulls/{pull_number}',
+        { pull_number: number },
+      );
+      if (pr.state !== 'open' || pr.merged_at) return null;
+      return {
+        number: pr.number,
+        title: pr.title,
+        url: pr.html_url,
+        author: pr.user?.login,
+        updatedAt: pr.updated_at,
+      };
+    } catch (error) {
+      if (this.statusOf(error) === 404) return null;
+      throw this.wrap(error);
+    }
+  }
+
   /** Return the PR's active merge-queue state, or `null` when it is not queued. */
   async getPrQueueState(number: number): Promise<string | null> {
     const result = await this.runGraphql<PullRequestQueueGraphQL>(
@@ -704,6 +725,61 @@ export class GithubClient {
       author: pr.user?.login ?? undefined,
       updatedAt: pr.updated_at,
     }));
+  }
+
+  async listUnapprovedReviewPrs(): Promise<PrListItem[]> {
+    const { login } = await this.plainRequest<{ login: string }>(
+      'GET /user',
+      {},
+    );
+    if (!/^[a-z\d-]+$/i.test(login)) return [];
+    // review-involves retains review requests after the viewer submits feedback.
+    // Review comments do not supersede the viewer's latest approval or change request.
+    const result = await this.runGraphql<{
+      search: {
+        nodes: Array<{
+          number?: number;
+          title: string;
+          url: string;
+          author: { login: string } | null;
+          updatedAt: string;
+          state: string;
+          reviews: { nodes: Array<{ state: string } | null> };
+        } | null>;
+      };
+    }>(
+      `query WorkspaceReviewRecommendations($search: String!, $author: String!) {
+        search(query: $search, type: ISSUE, first: 100) {
+          nodes {
+            ... on PullRequest {
+              number title url author { login } updatedAt state
+              reviews(author: $author, states: [APPROVED, CHANGES_REQUESTED], last: 1) {
+                nodes { state }
+              }
+            }
+          }
+        }
+      }`,
+      {
+        search: `repo:${this.owner}/${this.repo} is:pr is:open review-involves:${login}`,
+        author: login,
+      },
+    );
+    return result.search.nodes.flatMap((pr) =>
+      pr?.number !== undefined &&
+      pr.state === 'OPEN' &&
+      pr.reviews.nodes[0]?.state !== 'APPROVED'
+        ? [
+            {
+              number: pr.number,
+              title: pr.title,
+              url: pr.url,
+              author: pr.author?.login,
+              updatedAt: pr.updatedAt,
+            },
+          ]
+        : [],
+    );
   }
 
   /** Open issues for the repo, excluding PRs (GitHub returns PRs from `/issues`). Cached. */

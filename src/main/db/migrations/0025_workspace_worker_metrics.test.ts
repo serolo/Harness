@@ -27,7 +27,7 @@ describe('migration 0025 workspace worker metrics', () => {
     db = openDb(dbFile);
     const raw = new BetterSqlite3(dbFile, { readonly: true });
     try {
-      expect(raw.pragma('user_version', { simple: true })).toBe(27);
+      expect(raw.pragma('user_version', { simple: true })).toBe(28);
       const indexes = raw.pragma('index_list(worker_invocations)') as Array<{
         name: string;
       }>;

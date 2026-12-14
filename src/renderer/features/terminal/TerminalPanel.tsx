@@ -23,6 +23,7 @@ import { IconButton } from '@renderer/components/ui';
 import { invoke } from '@renderer/ipc';
 import { subscribeToProjectActionUpdates } from './projectActionUpdates';
 import { dispatchTerminalControl } from './terminalControls';
+import { getTerminalPty } from './terminalSessions';
 import { TerminalTab } from './TerminalTab';
 import { useTerminalStore, type TerminalTabInfo } from './terminalStore';
 
@@ -277,6 +278,56 @@ export function TerminalPanel({
   const setActiveTab = useTerminalStore((s) => s.setActiveTab);
   const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
   const sessionMenuRef = useRef<HTMLDivElement>(null);
+  const closeRequests = useRef(new Set<string>());
+  const [closeError, setCloseError] = useState<{
+    workspaceId: string;
+    message: string;
+  }>();
+
+  async function stopStartupRun(owner: string, runId: string): Promise<void> {
+    await invoke('run:stop', { workspaceId: owner, runId });
+  }
+
+  async function requestCloseTab(
+    owner: string,
+    tab: TerminalTabInfo,
+  ): Promise<void> {
+    const tabId = tab.id;
+    if (closeRequests.current.has(tabId)) return;
+    setCloseError(undefined);
+    const ptyId = getTerminalPty(tabId);
+    const runId = tab.startupRun?.runId;
+    if (!ptyId && !runId) {
+      closeTab(owner, tabId);
+      return;
+    }
+    closeRequests.current.add(tabId);
+    try {
+      if (runId) {
+        if (
+          window.confirm(
+            `Closing “${tab.title}” will stop its running script. Continue?`,
+          )
+        ) {
+          await stopStartupRun(owner, runId);
+          closeTab(owner, tabId);
+        }
+        return;
+      }
+      if (!ptyId) return;
+      const allowed = await invoke('pty:requestClose', { ptyId });
+      const currentPty = getTerminalPty(tabId);
+      if (allowed && (currentPty === ptyId || currentPty === undefined))
+        closeTab(owner, tabId);
+    } catch {
+      setCloseError({
+        workspaceId: owner,
+        message: 'Harness could not close this terminal. Try again.',
+      });
+    } finally {
+      closeRequests.current.delete(tabId);
+    }
+  }
 
   useEffect(() => {
     if (!sessionMenuOpen) return;
@@ -300,6 +351,7 @@ export function TerminalPanel({
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
   const activeRunTab = activeTab?.initialCommand ? activeTab : null;
+  const startupRun = activeTab?.startupRun;
 
   // Give each workspace a ready-to-use shell the first time its terminal section is
   // mounted. This only reacts to workspace changes, so closing the last tab still leaves
@@ -339,6 +391,7 @@ export function TerminalPanel({
         >
           {tabs.map((tab) => {
             const active = tab.id === activeTabId;
+            const isRun = Boolean(tab.initialCommand || tab.startupRun);
             return (
               <div
                 key={tab.id}
@@ -348,7 +401,7 @@ export function TerminalPanel({
                     : 'border-transparent text-fg-2 hover:bg-bg-3 hover:text-fg-1'
                 }`}
                 data-active={active}
-                data-terminal-kind={tab.initialCommand ? 'run' : 'terminal'}
+                data-terminal-kind={isRun ? 'run' : 'terminal'}
               >
                 <button
                   type="button"
@@ -358,7 +411,7 @@ export function TerminalPanel({
                   data-testid={`terminal-tab-${tab.id}`}
                   onClick={() => setActiveTab(workspaceId, tab.id)}
                 >
-                  {tab.initialCommand ? (
+                  {isRun ? (
                     <Play
                       className="h-3.5 w-3.5 shrink-0 fill-current text-success"
                       data-testid="terminal-tab-icon-run"
@@ -377,8 +430,9 @@ export function TerminalPanel({
                   type="button"
                   className="mr-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-1 text-fg-3 hover:bg-bg-4 hover:text-fg-1"
                   aria-label={`Close ${tab.title}`}
+                  disabled={tab.startupRun?.status === 'Starting…'}
                   data-testid={`terminal-tab-close-${tab.id}`}
-                  onClick={() => closeTab(workspaceId, tab.id)}
+                  onClick={() => void requestCloseTab(workspaceId, tab)}
                 >
                   <X className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
@@ -460,6 +514,11 @@ export function TerminalPanel({
         ) : null}
       </div>
 
+      {closeError?.workspaceId === workspaceId ? (
+        <p role="alert" className="px-3 py-1 text-xs text-danger">
+          {closeError.message}
+        </p>
+      ) : null}
       {activeRunTab ? (
         <div
           className="flex h-10 shrink-0 items-center gap-1 border-b border-border-1 px-3"
@@ -489,6 +548,27 @@ export function TerminalPanel({
           </IconButton>
         </div>
       ) : null}
+      {startupRun ? (
+        <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border-1 px-3 text-xs text-fg-3">
+          {startupRun.runId ? (
+            <IconButton
+              label="Stop script"
+              size="md"
+              onClick={() => {
+                void stopStartupRun(workspaceId, startupRun.runId!).catch(() =>
+                  setCloseError({
+                    workspaceId,
+                    message: 'Harness could not stop this script. Try again.',
+                  }),
+                );
+              }}
+            >
+              <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+            </IconButton>
+          ) : null}
+          <span>{startupRun.status}</span>
+        </div>
+      ) : null}
 
       {/* Keep surfaces mounted while collapsed so live shells survive expansion. */}
       <div
@@ -500,15 +580,26 @@ export function TerminalPanel({
             Open a terminal to get a shell in this workspace.
           </div>
         ) : (
-          tabs.map((tab) => (
-            <TerminalTab
-              key={tab.id}
-              workspaceId={workspaceId}
-              tabId={tab.id}
-              active={tab.id === activeTabId}
-              initialCommand={tab.initialCommand}
-            />
-          ))
+          tabs.map((tab) =>
+            tab.startupRun ? (
+              <pre
+                key={tab.id}
+                aria-label={`${tab.title} output`}
+                hidden={tab.id !== activeTabId}
+                className="absolute inset-0 overflow-auto whitespace-pre-wrap bg-[var(--terminal-bg)] p-3 font-mono text-xs text-[var(--terminal-fg)]"
+              >
+                {tab.startupRun.output}
+              </pre>
+            ) : (
+              <TerminalTab
+                key={tab.id}
+                workspaceId={workspaceId}
+                tabId={tab.id}
+                active={tab.id === activeTabId}
+                initialCommand={tab.initialCommand}
+              />
+            ),
+          )
         )}
       </div>
     </div>

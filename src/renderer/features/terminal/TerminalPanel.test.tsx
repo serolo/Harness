@@ -8,24 +8,19 @@ import {
   within,
 } from '@testing-library/react';
 
+import type { TerminalActionInfo, WorkspaceStartupChunk } from '@shared/ipc';
+import { useWorkspaceArchiveStore } from '@renderer/stores/workspaceArchive';
+import { useWorkspaceCreationStore } from '@renderer/stores/workspaceCreation';
 import { TerminalPanel } from './TerminalPanel';
+import { startWorkspaceScripts } from './startWorkspaceScripts';
 import { publishProjectActionsChanged } from './projectActionUpdates';
 import { dispatchTerminalControl } from './terminalControls';
 import { useTerminalStore } from './terminalStore';
 import { attachTerminalPty } from './terminalSessions';
 
 vi.mock('./TerminalTab', () => ({
-  TerminalTab: ({
-    tabId,
-    initialCommand,
-  }: {
-    tabId: string;
-    initialCommand?: string;
-  }) => (
-    <div
-      data-testid={`terminal-surface-${tabId}`}
-      data-initial-command={initialCommand}
-    />
+  TerminalTab: ({ tabId, actionId }: { tabId: string; actionId?: string }) => (
+    <div data-testid={`terminal-surface-${tabId}`} data-action-id={actionId} />
   ),
 }));
 
@@ -57,11 +52,267 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  useWorkspaceCreationStore.getState().clear();
+  useWorkspaceArchiveStore.getState().clear();
   vi.restoreAllMocks();
   delete (window as unknown as { api?: unknown }).api;
 });
 
+const apiAction: TerminalActionInfo = {
+  id: 'custom:0:api',
+  title: 'API',
+  command: 'npm run api',
+  kind: 'custom',
+  scriptName: 'api',
+};
+const webAction: TerminalActionInfo = {
+  id: 'custom:1:web',
+  title: 'Web',
+  command: 'npm run web',
+  kind: 'custom',
+  scriptName: 'web',
+};
+
+function panel(workspaceId = 'ws1') {
+  return (
+    <TerminalPanel
+      workspaceId={workspaceId}
+      collapsed={false}
+      onToggleCollapsed={vi.fn()}
+      onConfigureActions={vi.fn()}
+    />
+  );
+}
+
 describe('TerminalPanel', () => {
+  it('reserves automatic workspace lifecycle scripts while they run outside terminal tabs', async () => {
+    const api = (window as unknown as { api: ApiStub }).api;
+    api.invoke.mockResolvedValue([
+      {
+        id: 'lifecycle:setup',
+        title: 'Setup',
+        command: 'prepare',
+        kind: 'setup',
+      },
+      {
+        id: 'lifecycle:archive',
+        title: 'Archive',
+        command: 'cleanup',
+        kind: 'archive',
+      },
+    ]);
+    const store = useTerminalStore.getState();
+    const previous = store.openTab('ws1', {
+      title: 'Setup',
+      actionId: 'lifecycle:setup',
+    });
+    store.setActionStatus('ws1', previous, 'finished');
+    const progress = {
+      workspaceId: 'ws1',
+      phase: 'Running',
+      lines: [],
+      error: null,
+    };
+    useWorkspaceCreationStore.setState({
+      current: {
+        ...progress,
+        projectId: 'project',
+        runId: 'run',
+        status: 'creating',
+      },
+    });
+    render(panel());
+    fireEvent.click(await screen.findByLabelText('Run project action'));
+    expect(screen.queryByRole('menuitem', { name: 'Setup' })).toBeNull();
+    expect(screen.getByLabelText('Rerun action')).toBeDisabled();
+    expect(screen.getByRole('menuitem', { name: 'Archive' })).toBeEnabled();
+    act(() => {
+      useWorkspaceCreationStore.getState().clear();
+      useWorkspaceArchiveStore.setState({
+        current: { ...progress, workspaceName: 'Example', status: 'running' },
+      });
+    });
+    expect(screen.getByRole('menuitem', { name: 'Setup' })).toBeEnabled();
+    expect(screen.queryByRole('menuitem', { name: 'Archive' })).toBeNull();
+    act(() => useWorkspaceArchiveStore.getState().clear());
+    expect(screen.getByRole('menuitem', { name: 'Archive' })).toBeEnabled();
+  });
+
+  it('distinguishes two interactive scripts with the same name', async () => {
+    const api = (window as unknown as { api: ApiStub }).api;
+    api.invoke.mockResolvedValue([
+      apiAction,
+      { ...webAction, scriptName: apiAction.scriptName },
+    ]);
+    render(panel());
+    const run = await screen.findByLabelText('Run project action');
+    fireEvent.click(run);
+    fireEvent.click(screen.getByRole('menuitem', { name: /API/ }));
+    fireEvent.click(run);
+    expect(screen.getByRole('menuitem', { name: /Web/ })).toBeEnabled();
+  });
+
+  it('hides a launched script immediately and restores it after the tab closes', async () => {
+    const api = (window as unknown as { api: ApiStub }).api;
+    api.invoke.mockResolvedValue([apiAction, webAction]);
+    render(panel());
+    const run = await screen.findByLabelText('Run project action');
+    fireEvent.click(run);
+    fireEvent.click(screen.getByRole('menuitem', { name: /API/ }));
+    fireEvent.click(run);
+    expect(
+      screen.queryByRole('menuitem', { name: /API/ }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: /Web/ })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(screen.getByRole('button', { name: 'Close API' }));
+    fireEvent.click(run);
+    expect(screen.getByRole('menuitem', { name: /API/ })).toBeInTheDocument();
+  });
+
+  it('offers finished actions without closing output and prevents rerunning a stale tab over a live script', async () => {
+    const api = (window as unknown as { api: ApiStub }).api;
+    api.invoke.mockResolvedValue([apiAction]);
+    const store = useTerminalStore.getState();
+    const first = store.openTab('ws1', {
+      title: 'Previous API',
+      actionId: apiAction.id,
+      scriptName: apiAction.scriptName,
+    });
+    render(panel());
+    fireEvent.click(await screen.findByLabelText('Run project action'));
+    expect(screen.queryByRole('menuitem', { name: /API/ })).toBeNull();
+    act(() => store.setActionStatus('ws1', first, 'finished'));
+    fireEvent.click(screen.getByRole('menuitem', { name: /API/ }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Previous API' }));
+    expect(screen.getByLabelText('Rerun action')).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Close API' }));
+    expect(screen.getByLabelText('Rerun action')).toBeEnabled();
+  });
+
+  it('shows a newly saved group first with a horizontal divider before Setup', async () => {
+    const api = (window as unknown as { api: ApiStub }).api;
+    const setup = {
+      id: 'lifecycle:setup',
+      title: 'Setup script',
+      command: 'install',
+      kind: 'setup',
+    };
+    api.invoke.mockResolvedValueOnce([setup, apiAction, webAction]);
+    render(panel());
+    fireEvent.click(await screen.findByLabelText('Run project action'));
+    const menu = screen.getByRole('menu');
+    expect(within(menu).queryByRole('group')).toBeNull();
+    api.invoke.mockResolvedValue([
+      setup,
+      ...[apiAction, webAction].map((action) => ({
+        ...action,
+        groups: ['Start Server'],
+      })),
+    ]);
+    act(() => publishProjectActionsChanged('project-1'));
+    const section = await within(menu).findByRole('group', {
+      name: 'Script groups',
+    });
+    expect(menu.firstElementChild).toBe(section);
+    expect(within(section).getByRole('menuitem')).toHaveTextContent(
+      'Start Server',
+    );
+    const divider = section.nextElementSibling;
+    expect(divider).toHaveAttribute('role', 'separator');
+    expect(divider).toHaveAttribute('aria-orientation', 'horizontal');
+    expect(divider?.nextElementSibling).toHaveTextContent('Setup script');
+  });
+
+  it('runs each available group member in its own tab and skips overlapping runs per workspace', async () => {
+    const api = (window as unknown as { api: ApiStub }).api;
+    api.invoke.mockResolvedValue([
+      {
+        id: 'lifecycle:setup',
+        title: 'Setup script',
+        command: 'npm install',
+        kind: 'setup',
+      },
+      {
+        id: 'lifecycle:archive',
+        title: 'Archive script',
+        command: 'npm run cleanup',
+        kind: 'archive',
+      },
+      { ...apiAction, groups: ['Dev', 'Check'] },
+      { ...webAction, groups: ['Dev'] },
+      {
+        id: 'custom:2:test',
+        title: 'Tests',
+        command: 'npm test',
+        kind: 'custom',
+        scriptName: 'test',
+        groups: ['Check'],
+      },
+    ]);
+    const { rerender } = render(panel('ws1'));
+    const run = await screen.findByLabelText('Run project action');
+    fireEvent.click(run);
+    fireEvent.click(screen.getByRole('menuitem', { name: /Dev/ }));
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+      'Local',
+      'API',
+      'Web',
+    ]);
+    fireEvent.click(run);
+    expect(screen.queryByRole('menuitem', { name: /Dev/ })).toBeNull();
+    expect(
+      screen.queryByTestId('terminal-project-action-custom:0:api'),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: /Check/ }));
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+      'Local',
+      'API',
+      'Web',
+      'Tests',
+    ]);
+    fireEvent.click(run);
+    expect(screen.queryByRole('menuitem', { name: /Check/ })).toBeNull();
+    expect(screen.getByRole('menuitem', { name: 'Configure' })).toBeEnabled();
+
+    rerender(panel('ws2'));
+    fireEvent.click(await screen.findByLabelText('Run project action'));
+    expect(screen.getByRole('menuitem', { name: /Dev/ })).toBeEnabled();
+    expect(
+      screen.getByTestId('terminal-project-action-custom:0:api'),
+    ).toBeEnabled();
+  });
+
+  it('matches workspace startup runs by script name and offers them again after exit', async () => {
+    const api = (window as unknown as { api: ApiStub }).api;
+    api.invoke.mockResolvedValue([apiAction]);
+    let emit!: (chunk: WorkspaceStartupChunk) => void;
+    let finish!: () => void;
+    api.stream.mockImplementationOnce((_channel, _arg, onChunk) => {
+      emit = onChunk;
+      return new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    });
+    const startup = startWorkspaceScripts('ws1', [
+      { scriptName: 'api', waitFor: 'port', port: 8080 },
+    ]);
+    emit({ kind: 'step', scriptName: 'api', title: 'Service' });
+    emit({ kind: 'started', scriptName: 'api', runId: 'run-1' });
+    emit({ kind: 'ready' });
+    await startup;
+    render(panel());
+    fireEvent.click(await screen.findByLabelText('Run project action'));
+    expect(screen.queryByRole('menuitem', { name: /API/ })).toBeNull();
+    expect(screen.getByRole('menuitem', { name: 'Configure' })).toBeEnabled();
+    act(() => {
+      emit({ kind: 'exit', scriptName: 'api', code: 0 });
+      finish();
+    });
+    expect(screen.getByRole('menuitem', { name: /API/ })).toBeEnabled();
+    expect(screen.getByRole('tab', { name: 'Service' })).toBeInTheDocument();
+  });
+
   it('shows startup output in separate run tabs and stops the selected script', async () => {
     const api = (window as unknown as { api: ApiStub }).api;
     const { openTab } = useTerminalStore.getState();
@@ -85,6 +336,7 @@ describe('TerminalPanel', () => {
         onConfigureActions={vi.fn()}
       />,
     );
+    await screen.findByLabelText('No project actions configured');
     expect(screen.getByRole('tab', { name: 'Server' })).toHaveAttribute(
       'aria-selected',
       'true',
@@ -194,7 +446,7 @@ describe('TerminalPanel', () => {
     expect(onToggleCollapsed).toHaveBeenCalledOnce();
   });
 
-  it('opens a named terminal and queues the selected project action command', async () => {
+  it('opens a named terminal and passes the selected project action ID', async () => {
     const api = (window as unknown as { api: ApiStub }).api;
     api.invoke.mockImplementation((channel: string) =>
       Promise.resolve(
@@ -241,11 +493,11 @@ describe('TerminalPanel', () => {
       expect(tabs).toHaveLength(2);
       expect(tabs[1]).toMatchObject({
         title: 'Run tests',
-        initialCommand: 'npm run test',
+        actionId: 'custom:test',
       });
       expect(
         screen.getByTestId(`terminal-surface-${tabs[1]!.id}`),
-      ).toHaveAttribute('data-initial-command', 'npm run test');
+      ).toHaveAttribute('data-action-id', 'custom:test');
     });
 
     const runToolbar = screen.getByTestId('terminal-run-toolbar');
@@ -340,7 +592,7 @@ describe('TerminalPanel', () => {
       const tabs = useTerminalStore.getState().tabsByWorkspace.ws1;
       expect(tabs[1]).toMatchObject({
         title: 'Setup script',
-        initialCommand: 'npm install',
+        actionId: 'lifecycle:setup',
       });
     });
   });

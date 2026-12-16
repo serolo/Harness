@@ -35,7 +35,7 @@ export type TurnOrigin =
 
 export type UnpreparedTurnOpts = Omit<
   StartTurnOpts,
-  'mcpConfig' | 'permissionPolicy' | 'chromeEnabled'
+  'mcpConfig' | 'permissionPolicy' | 'chromeEnabled' | 'claudeAutoCompactWindow'
 > & {
   mcpConfig?: McpServerConfig[];
   permissionPolicy?: PermissionPolicy;
@@ -63,6 +63,16 @@ const KNOWLEDGE_ORIGINS = new Set<TurnOrigin>([
   'meta-child',
 ]);
 
+const CLAUDE_COMPACT_TOKENS = {
+  inherit: undefined,
+  '200k': 200_000,
+  '400k': 400_000,
+  '1m': 1_000_000,
+} as const satisfies Record<
+  EffectiveSettings['agent']['claudeAutoCompactWindow'],
+  StartTurnOpts['claudeAutoCompactWindow']
+>;
+
 /**
  * Builds the final provider-neutral turn options for every project-backed producer.
  * The meta coordinator deliberately receives no project knowledge: its single control
@@ -86,10 +96,10 @@ export class TurnPreparationService {
     const settings = await this.deps.settingsForProject(project);
     const jiraIssue = await this.jiraIssueForTurn(workspace);
     const mode = rawOpts.mode ?? settings.agent.mode;
-    const chromeEnabled =
-      origin === 'manual' &&
-      harness === 'claude_code' &&
-      this.deps.userSettings().agent.claudeChromeEnabled;
+    const { claudeChromeEnabled, claudeAutoCompactWindow = 'inherit' } =
+      origin === 'manual' && harness === 'claude_code'
+        ? this.deps.userSettings().agent
+        : {};
     const baseMcp =
       rawOpts.mcpConfig ??
       (origin === 'manual' || origin === 'scheduled' ? settings.mcp : []);
@@ -206,7 +216,8 @@ export class TurnPreparationService {
           rawOpts.permissionPolicy ?? settings.agent.permissionPolicy,
         // Explicitly overwrite any structurally unexpected raw value; only this
         // main-process user-policy decision may grant browser authority.
-        chromeEnabled: chromeEnabled || undefined,
+        chromeEnabled: claudeChromeEnabled || undefined,
+        claudeAutoCompactWindow: CLAUDE_COMPACT_TOKENS[claudeAutoCompactWindow],
         mcpConfig: [
           ...baseMcp,
           ...(mcpKnowledge === undefined ? [] : [mcpKnowledge.server]),

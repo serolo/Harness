@@ -30,6 +30,7 @@ import type {
   WorkspaceDirectoryEntry,
 } from '@shared/ipc';
 import type { SlashCommand } from '@shared/slash';
+import type { Usage } from '@shared/harness';
 import type { FileDiff } from '@shared/review';
 import type { ScheduledTask } from '@shared/tasks';
 import type { ChatContextRecord, Workspace } from '@shared/models';
@@ -349,6 +350,206 @@ afterEach(() => {
     value: DEFAULT_NAVIGATOR_PLATFORM,
   });
   delete (window as unknown as { api?: unknown }).api;
+});
+
+describe('ChatPanel interrupted work', () => {
+  const interrupted: ChatHistory['turns'][number] = {
+    id: 'interrupted-turn',
+    workspaceId: 'ws1',
+    idx: 0,
+    status: 'interrupted',
+    sessionId: 'original-session',
+    mode: 'plan',
+    harness: 'claude_code',
+    model: 'sonnet',
+    startedAt: 1,
+    endedAt: 2,
+    inputTokens: null,
+    outputTokens: null,
+    contextId: 'ctx-ws1-1',
+    events: [
+      {
+        id: 'original-request',
+        turnId: 'interrupted-turn',
+        kind: 'user_message',
+        ts: 1,
+        event: { kind: 'user_message', text: 'Inspect the workspace' },
+      },
+      {
+        id: 'saved-progress',
+        turnId: 'interrupted-turn',
+        kind: 'text',
+        ts: 2,
+        event: { kind: 'text', delta: 'I checked the files' },
+      },
+    ],
+  };
+
+  it('waits for Resume and continues in the original chat without clearing the draft', async () => {
+    const api = installApi({ history: { turns: [interrupted] } });
+    render(<ChatPanel workspaceId="ws1" />);
+    expect(await screen.findByText('I checked the files')).toBeInTheDocument();
+    expect(api.stream).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByTestId('composer-input'), {
+      target: { value: 'A separate thought' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Resume' }));
+    await waitFor(() => expect(api.stream).toHaveBeenCalledTimes(1));
+    expect(api.stream.mock.calls[0]?.[0]).toBe('turn:start');
+    expect(api.stream.mock.calls[0]?.[1]).toMatchObject({
+      workspaceId: 'ws1',
+      contextId: interrupted.contextId,
+      sessionId: interrupted.sessionId,
+      harness: interrupted.harness,
+      mode: interrupted.mode,
+      model: interrupted.model,
+      attachments: [],
+      prompt: expect.stringMatching(/continue|resume/i),
+    });
+    expect(screen.getByTestId('composer-input')).toHaveValue(
+      'A separate thought',
+    );
+    expect(
+      screen.queryByRole('button', { name: 'Resume' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('marks the interrupted tab and recovers only its text when no session was saved', async () => {
+    const api = installApi({
+      history: {
+        turns: [
+          {
+            ...interrupted,
+            id: 'other',
+            status: 'completed',
+            events: [
+              {
+                id: 'another-request',
+                turnId: 'other',
+                kind: 'user_message',
+                ts: 1,
+                event: { kind: 'user_message', text: 'Unrelated task' },
+              },
+            ],
+          },
+          {
+            ...interrupted,
+            idx: 1,
+            contextId: 'ctx-ws1-2',
+            sessionId: null,
+            events: [
+              ...interrupted.events,
+              {
+                id: 'private-attachment',
+                turnId: interrupted.id,
+                kind: 'user_attachments',
+                ts: 2,
+                event: {
+                  kind: 'user_attachments',
+                  attachments: [{ type: 'image', path: '/private/screen.png' }],
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    await api.invoke('chat:contexts:list', { workspaceId: 'ws1' });
+    await api.invoke('chat:contexts:create', {
+      workspaceId: 'ws1',
+      label: 'Research',
+    });
+    render(<ChatPanel workspaceId="ws1" />);
+    const tab = await screen.findByRole('tab', {
+      name: /Research.*interrupted/i,
+    });
+    expect(
+      screen.queryByRole('button', { name: 'Resume' }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(within(tab).getByRole('button', { name: 'Research' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume' }));
+    await waitFor(() => expect(api.stream).toHaveBeenCalledTimes(1));
+    const args = api.stream.mock.calls[0]?.[1] as { prompt: string };
+    expect(args).toMatchObject({
+      contextId: 'ctx-ws1-2',
+      sessionId: null,
+      displayPrompt: expect.stringMatching(/continue|resume/i),
+      attachments: [],
+    });
+    expect(args.prompt).toContain('Inspect the workspace');
+    expect(args.prompt).toContain('I checked the files');
+    expect(args.prompt).not.toContain('Unrelated task');
+    expect(args.prompt).not.toContain('screen.png');
+  });
+
+  it.each(['completed', 'streaming'] as const)(
+    'hides Resume after a newer %s turn',
+    async (status) => {
+      const api = installApi({
+        history: {
+          turns: [
+            interrupted,
+            { ...interrupted, id: 'newer', idx: 1, status, events: [] },
+          ],
+        },
+      });
+      render(<ChatPanel workspaceId="ws1" />);
+      expect(
+        await screen.findByText('I checked the files'),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'Resume' }),
+      ).not.toBeInTheDocument();
+      expect(api.stream).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not offer to continue a turn with no saved request', async () => {
+    installApi({
+      history: {
+        turns: [{ ...interrupted, events: interrupted.events.slice(1) }],
+      },
+    });
+    render(<ChatPanel workspaceId="ws1" />);
+    expect(await screen.findByText('I checked the files')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Resume' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('leaves interrupted scheduled tasks to the scheduler', async () => {
+    installApi({
+      tasks: [
+        {
+          id: 'task-1',
+          workspaceId: 'ws1',
+          prompt: 'Inspect the workspace',
+          model: null,
+          mode: null,
+          scheduledAt: null,
+          state: 'done',
+          origin: 'user',
+          turnId: interrupted.id,
+          errorMessage: null,
+          createdAt: 1,
+          updatedAt: 2,
+          harnessOverride: null,
+          attachments: [],
+        },
+      ],
+      history: { turns: [{ ...interrupted, contextId: null }] },
+    });
+    render(<ChatPanel workspaceId="ws1" />);
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'Task: Inspect the workspace',
+      }),
+    );
+    expect(await screen.findByText('I checked the files')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Resume' }),
+    ).not.toBeInTheDocument();
+  });
 });
 
 describe('ChatPanel reconstruction', () => {
@@ -1748,6 +1949,49 @@ describe('ChatPanel reconstruction', () => {
     expect(popover).toHaveTextContent('Context170Capacity unknown');
     expect(popover).not.toHaveTextContent('/200.0k');
     expect(popover).not.toHaveTextContent('280');
+  });
+
+  it('keeps measured input without inventing output for an interrupted Claude request', async () => {
+    installApi({
+      history: {
+        turns: [
+          {
+            id: 't-interrupted',
+            sessionId: 'sess-interrupted',
+            inputTokens: null,
+            outputTokens: null,
+            workspaceId: 'ws1',
+            contextId: 'ctx-ws1-1',
+            idx: 0,
+            status: 'interrupted',
+            harness: 'claude_code',
+            mode: 'default',
+            startedAt: 1,
+            endedAt: 2,
+            events: [
+              {
+                id: 'start',
+                turnId: 't-interrupted',
+                kind: 'context_usage',
+                ts: 1,
+                event: {
+                  kind: 'context_usage',
+                  usage: { inputTokens: 12_000, inputOnly: true },
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    render(<ChatPanel workspaceId="ws1" />);
+    const divider = await screen.findByTestId('turn-divider');
+    expect(divider).toHaveTextContent('12k in');
+    expect(divider).not.toHaveTextContent('0 out');
+    fireEvent.click(screen.getByTestId('composer-context'));
+    const popover = screen.getByTestId('composer-context-popover');
+    expect(popover).toHaveTextContent('Output tokens—');
+    expect(popover).toHaveTextContent('First request input');
   });
 
   it('uses the latest per-call context snapshot instead of cumulative Claude turn usage', async () => {
@@ -5052,13 +5296,101 @@ describe('ChatPanel streaming', () => {
 
     await waitFor(() =>
       expect(screen.getByTestId('composer-context')).toHaveTextContent(
-        /^[1-9]\d*$/,
+        /^≈[1-9]\d*$/,
       ),
     );
     fireEvent.click(screen.getByTestId('composer-context'));
+    const popover = screen.getByTestId('composer-context-popover');
+    expect(popover).not.toHaveTextContent('0/1.0M');
+    expect(popover).toHaveTextContent(/estimated/i);
+  });
+
+  it('keeps the first Claude input without double charging and replaces stale usage at compaction', async () => {
+    writeModelPreferences({
+      ...DEFAULT_MODEL_PREFERENCES,
+      defaultModel: 'claude-opus-5-5',
+    });
+    let finish!: () => void;
+    let emit!: (chunk: TurnStreamChunk) => void;
+    const checkpoint = (usage: Usage) =>
+      act(() =>
+        emit({ kind: 'event', event: { kind: 'context_usage', usage } }),
+      );
+    const stream = vi.fn(
+      (
+        _channel: string,
+        _arg: unknown,
+        onChunk: (chunk: TurnStreamChunk) => void,
+      ) => {
+        emit = onChunk;
+        onChunk({
+          kind: 'started',
+          turnId: 'startup',
+          sessionId: 'startup',
+          mode: 'default',
+        });
+        return new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+      },
+    );
+    installApi({ stream });
+    render(<ChatPanel workspaceId="ws1" />);
+    const context = await screen.findByTestId('composer-context');
+    expect(context).toHaveTextContent('—');
+    fireEvent.change(screen.getByTestId('composer-input'), {
+      target: { value: 'Hello' },
+    });
+    fireEvent.click(screen.getByTestId('composer-send'));
+    await waitFor(() => expect(emit).toBeDefined());
+    const cost = () => screen.getByTestId('composer-cost').textContent;
+    const before = cost();
+    checkpoint({ inputTokens: 12_000, inputOnly: true });
+    await waitFor(() => expect(context).toHaveTextContent('12.0k'));
+    expect(cost()).toBe(before);
+    const completed = { inputTokens: 12_000, outputTokens: 500 };
+    checkpoint(completed);
+    await waitFor(() => expect(context).toHaveTextContent('12.5k'));
+    const price = calculateTurnBilling(
+      'claude_code',
+      'claude-opus-5-5',
+      completed,
+    )!;
+    await waitFor(() => expect(cost()).toBe(formatUsdMicros(price.costMicros)));
+
+    act(() =>
+      emit({ kind: 'event', event: { kind: 'text', delta: 'a'.repeat(800) } }),
+    );
+    checkpoint({ inputTokens: 367_000, inputOnly: true });
+    await waitFor(() => expect(context).toHaveTextContent('367.0k'));
+    checkpoint({ inputTokens: 367_000, outputTokens: 200 });
+    act(() =>
+      emit({
+        kind: 'event',
+        event: {
+          kind: 'context_compaction',
+          trigger: 'auto',
+          preTokens: 367_200,
+          postTokens: 23_100,
+          cumulativeDroppedTokens: 344_100,
+        },
+      }),
+    );
+    await waitFor(() => expect(context).toHaveTextContent('23.1k'));
+    fireEvent.click(context);
+    const popover = screen.getByTestId('composer-context-popover');
     expect(
-      screen.getByTestId('composer-context-popover'),
-    ).not.toHaveTextContent('0/1.0M');
+      within(popover).getByText('First request input').parentElement,
+    ).toHaveTextContent((12_000).toLocaleString());
+    checkpoint({ inputTokens: 24_000, outputTokens: 100 });
+    await waitFor(() => expect(context).toHaveTextContent('24.1k'));
+    // Claude can emit an empty usage record for a local command such as /context.
+    checkpoint({ inputTokens: 0, outputTokens: 0 });
+    expect(context).toHaveTextContent('24.1k');
+    await act(async () => {
+      emit({ kind: 'event', event: { kind: 'turn_end' } });
+      finish();
+    });
   });
 
   it('renders live compaction identically and updates the context popover', async () => {

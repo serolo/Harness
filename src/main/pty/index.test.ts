@@ -38,6 +38,83 @@ async function until(pred: () => boolean, timeoutMs = 5000): Promise<void> {
 }
 
 describe('PtyService', () => {
+  it.runIf(process.platform === 'win32')(
+    'preserves quotes in Windows action commands',
+    async () => {
+      const pty = new PtyService(new ProcessRegistry());
+      const job = collector();
+      try {
+        await pty.spawn(
+          {
+            workspaceId: 'w',
+            cwd: process.cwd(),
+            actionCommand: 'echo "quoted value" && echo done',
+          },
+          job.sink,
+        );
+        await until(job.isEnded);
+        expect(job.data()).toContain('"quoted value"');
+        expect(job.data()).toContain('done');
+      } finally {
+        pty.killAll();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'tracks separate action lifetimes through natural exit and Ctrl+C',
+    async () => {
+      const reg = new ProcessRegistry();
+      const pty = new PtyService(reg);
+      const options = {
+        workspaceId: 'w',
+        cwd: process.cwd(),
+        shell: '/bin/sh',
+      };
+      const server = collector();
+      const job = collector();
+      const id = await pty.spawn(
+        { ...options, actionCommand: 'printf ready && exec sleep 30' },
+        server.sink,
+      );
+      try {
+        await pty.spawn(
+          {
+            ...options,
+            actionCommand: "printf '%s' \"it's\"\r\nprintf ' done'\nexit 7",
+          },
+          job.sink,
+        );
+        await until(() => job.isEnded() && server.data().includes('ready'));
+        expect(job.data()).toContain("it's done");
+        expect(reg.list('w').map((entry) => entry.id)).toEqual([id]);
+        expect(await pty.requestClose(id, async () => false)).toBe(false);
+        pty.write(id, '\x03');
+        await until(server.isEnded);
+        expect(reg.list('w')).toEqual([]);
+      } finally {
+        pty.killAll();
+      }
+    },
+  );
+
+  it('never launches a cancelled action', async () => {
+    const reg = new ProcessRegistry();
+    const pty = new PtyService(reg);
+    await expect(
+      pty.spawn(
+        {
+          workspaceId: 'w',
+          cwd: process.cwd(),
+          actionCommand: 'echo cancelled',
+          signal: AbortSignal.abort(),
+        },
+        collector().sink,
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(reg.list('w')).toEqual([]);
+  });
+
   it.skipIf(process.platform === 'win32')(
     'asks before closing a shell with a running child and honors cancel',
     async () => {

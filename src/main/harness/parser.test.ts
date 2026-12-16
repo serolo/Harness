@@ -404,6 +404,71 @@ describe('normalize — normalization table', () => {
     ]);
   });
 
+  it('captures coordinator message_start input with cache reads and writes, ignoring partial content', () => {
+    const start = {
+      type: 'stream_event',
+      parent_tool_use_id: null,
+      event: {
+        type: 'message_start',
+        message: {
+          usage: {
+            input_tokens: 3,
+            cache_read_input_tokens: 10_000,
+            cache_creation_input_tokens: 2_000,
+            output_tokens: 1,
+          },
+        },
+      },
+    };
+    const { events } = runCorrelated(
+      [
+        { ...start, parent_tool_use_id: 'child' },
+        start,
+        {
+          ...start,
+          event: {
+            type: 'content_block_delta',
+            delta: { type: 'text_delta', text: 'Extra' },
+          },
+        },
+        { ...start, event: { type: 'message_start', message: {} } },
+        {
+          type: 'assistant',
+          message: { content: [{ type: 'text', text: 'Done' }] },
+        },
+      ]
+        .map((record) => JSON.stringify(record))
+        .join('\n'),
+    );
+    expect(events).toEqual([
+      {
+        kind: 'context_usage',
+        usage: {
+          inputTokens: 12_003,
+          inputOnly: true,
+          cachedInputTokens: 10_000,
+          cacheWriteInputTokens: 2_000,
+        },
+      },
+      { kind: 'text', delta: 'Done' },
+    ]);
+  });
+
+  it.each([
+    { input_tokens: 0, output_tokens: 1 },
+    { input_tokens: -1, cache_read_input_tokens: 100 },
+    { input_tokens: 3, cache_creation_input_tokens: '500' },
+    { input_tokens: 0.5, cache_read_input_tokens: 0.5 },
+    { input_tokens: Number.MAX_SAFE_INTEGER, cache_read_input_tokens: 1 },
+  ])('ignores unusable request-start usage %o', (usage) => {
+    expect(
+      normalize({
+        type: 'stream_event',
+        event: { type: 'message_start', message: { usage } },
+      }),
+    ).toEqual([]);
+  });
+
   it('captures per-call context usage from assistant messages', () => {
     expect(
       normalize({

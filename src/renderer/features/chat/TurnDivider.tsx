@@ -31,8 +31,9 @@ export function TurnDivider({
   model,
   costMicros,
 }: TurnDividerProps): React.JSX.Element {
-  const tokens =
-    usage && (usage.inputTokens != null || usage.outputTokens != null)
+  const tokens = usage?.inputOnly
+    ? `${formatTokenCount(usage.inputTokens ?? 0)} in`
+    : usage && (usage.inputTokens != null || usage.outputTokens != null)
       ? `${formatTokenCount(usage.inputTokens ?? 0)} in / ${formatTokenCount(
           usage.outputTokens ?? 0,
         )} out`

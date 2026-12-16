@@ -29,6 +29,8 @@ export interface NamedScript {
   label?: string;
   /** Optional icon hint for the run overlay. */
   icon?: string;
+  /** Named terminal groups containing this action, saved with the script row. */
+  groups?: string[];
 }
 
 /** `[scripts]` — lifecycle + run scripts (spec §5.7). */
@@ -79,6 +81,8 @@ export interface AgentSettings {
   claudeCodeIdleWatchdogMinutes?: number;
   /** Codex idle override; absent falls back to `idleWatchdogMinutes`. APPEND-ONLY. */
   codexIdleWatchdogMinutes?: number;
+  /** Manual Claude Code sessions inherit native settings unless the user selects a window. */
+  claudeAutoCompactWindow: (typeof CLAUDE_AUTO_COMPACT_WINDOWS)[number];
 }
 
 /** `[notifications]` — native turn notifications (spec §5.8, Phase 2). */
@@ -317,3 +321,11 @@ export function isWorkspaceReusePath(path: string): boolean {
       path === 'node_modules')
   );
 }
+
+/** Presets for Claude Code's native auto-compact window, independent of model capacity. */
+export const CLAUDE_AUTO_COMPACT_WINDOWS = [
+  'inherit',
+  '200k',
+  '400k',
+  '1m',
+] as const;

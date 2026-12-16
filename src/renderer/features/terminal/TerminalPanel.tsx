@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
+  Layers,
   Play,
   Plus,
   RotateCw,
@@ -21,11 +22,17 @@ import {
 import type { TerminalActionInfo } from '@shared/ipc';
 import { IconButton } from '@renderer/components/ui';
 import { invoke } from '@renderer/ipc';
+import { useWorkspaceArchiveStore } from '@renderer/stores/workspaceArchive';
+import { useWorkspaceCreationStore } from '@renderer/stores/workspaceCreation';
 import { subscribeToProjectActionUpdates } from './projectActionUpdates';
 import { dispatchTerminalControl } from './terminalControls';
 import { getTerminalPty } from './terminalSessions';
 import { TerminalTab } from './TerminalTab';
-import { useTerminalStore, type TerminalTabInfo } from './terminalStore';
+import {
+  runningAction,
+  useTerminalStore,
+  type TerminalTabInfo,
+} from './terminalStore';
 
 /** Stable empty-array reference so the `tabs` selector doesn't loop on `?? []`. */
 const EMPTY_TABS: readonly TerminalTabInfo[] = [];
@@ -44,6 +51,48 @@ export interface TerminalPanelActionsProps {
   onConfigureActions: () => void;
 }
 
+interface ScriptGroup {
+  name: string;
+  total: number;
+  members: TerminalActionInfo[];
+}
+
+/** Automatic lifecycle jobs run outside the terminal tab store. */
+function useLifecycleActivity(workspaceId: string | null) {
+  const setup = useWorkspaceCreationStore(
+    ({ current }) =>
+      current?.workspaceId === workspaceId && current?.status === 'creating',
+  );
+  const archive = useWorkspaceArchiveStore(
+    ({ current }) =>
+      current?.workspaceId === workspaceId && current?.status === 'running',
+  );
+  return (actionId?: string) =>
+    (setup && actionId === 'lifecycle:setup') ||
+    (archive && actionId === 'lifecycle:archive');
+}
+
+/** Keep a partly running group available, but hide groups left with fewer
+ * than two configured actions until the user repairs them in Settings. */
+function availableGroups(
+  actions: readonly TerminalActionInfo[],
+  idle: ReadonlySet<TerminalActionInfo>,
+): ScriptGroup[] {
+  const groups = new Map<string, ScriptGroup>();
+  for (const action of actions) {
+    if (action.kind !== 'custom') continue;
+    for (const name of new Set(action.groups)) {
+      const group = groups.get(name) ?? { name, total: 0, members: [] };
+      group.total += 1;
+      if (idle.has(action)) group.members.push(action);
+      groups.set(name, group);
+    }
+  }
+  return [...groups.values()].filter(
+    (group) => group.total >= 2 && group.members.length > 0,
+  );
+}
+
 function ProjectActionMenu({
   workspaceId,
   onRun,
@@ -56,6 +105,9 @@ function ProjectActionMenu({
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [actions, setActions] = useState<TerminalActionInfo[]>([]);
+  const tabs = useTerminalStore(
+    (state) => state.tabsByWorkspace[workspaceId] ?? EMPTY_TABS,
+  );
   const [error, setError] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const requestIdRef = useRef(0);
@@ -130,10 +182,19 @@ function ProjectActionMenu({
     setOpen(true);
   };
 
-  const lifecycleActions = actions.filter(
+  const isAutomatic = useLifecycleActivity(workspaceId);
+  const available = open
+    ? actions.filter(
+        (action) =>
+          !isAutomatic(action.id) &&
+          !runningAction(tabs, action.id, action.scriptName),
+      )
+    : [];
+  const lifecycleActions = available.filter(
     (action) => action.kind === 'setup' || action.kind === 'archive',
   );
-  const customActions = actions.filter((action) => action.kind === 'custom');
+  const customActions = available.filter((action) => action.kind === 'custom');
+  const groups = open ? availableGroups(actions, new Set(customActions)) : [];
   const buttonLabel = loading
     ? 'Loading project actions'
     : error !== null
@@ -201,23 +262,61 @@ function ProjectActionMenu({
         <div
           role="menu"
           aria-label="Project actions"
-          className="absolute right-0 top-full z-50 mt-1 w-72 rounded-3 border border-border-1 bg-surface-card p-1.5 shadow-4"
+          className="absolute right-0 top-full z-50 mt-1 max-h-[60vh] w-72 overflow-y-auto rounded-3 border border-border-1 bg-surface-card p-1.5 shadow-4"
           data-testid="terminal-project-actions-menu"
         >
+          {available.length === 0 ? (
+            <p className="px-2.5 py-2 text-xs text-fg-3">
+              All scripts are running.
+            </p>
+          ) : null}
+          {groups.length > 0 ? (
+            <>
+              <div role="group" aria-label="Script groups">
+                {groups.map(({ name, members, total }) => {
+                  const titles = members
+                    .map((action) => action.title)
+                    .join(', ');
+                  return (
+                    <button
+                      key={name}
+                      type="button"
+                      role="menuitem"
+                      title={`Run ${titles}`}
+                      className="flex w-full items-center gap-2.5 rounded-2 px-2.5 py-2 text-left hover:bg-bg-3"
+                      onClick={() => {
+                        members.forEach(onRun);
+                        setOpen(false);
+                      }}
+                    >
+                      <Layers
+                        className="h-3.5 w-3.5 shrink-0 text-success"
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-xs font-semibold text-fg-1">
+                          {name}
+                        </span>
+                        <span className="block truncate text-2xs text-fg-3">
+                          {titles}
+                        </span>
+                      </span>
+                      <span className="shrink-0 text-2xs tabular-nums text-fg-3">
+                        {members.length}/{total}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <ActionDivider />
+            </>
+          ) : null}
           {lifecycleActions.map(renderAction)}
           {lifecycleActions.length > 0 && customActions.length > 0 ? (
-            <div
-              role="separator"
-              aria-orientation="horizontal"
-              className="mx-1 my-1 border-t border-border-1"
-            />
+            <ActionDivider />
           ) : null}
           {customActions.map(renderAction)}
-          <div
-            role="separator"
-            aria-orientation="horizontal"
-            className="mx-1 my-1 border-t border-border-1"
-          />
+          <ActionDivider />
           <button
             type="button"
             role="menuitem"
@@ -237,6 +336,16 @@ function ProjectActionMenu({
   );
 }
 
+function ActionDivider(): React.JSX.Element {
+  return (
+    <div
+      role="separator"
+      aria-orientation="horizontal"
+      className="mx-1 my-1 border-t border-border-1"
+    />
+  );
+}
+
 /** Actions hosted in the shared workspace-tools header while Terminal is active. */
 export function TerminalPanelActions({
   workspaceId,
@@ -252,7 +361,8 @@ export function TerminalPanelActions({
         onRun={(action) =>
           openTab(workspaceId, {
             title: action.title,
-            initialCommand: action.command,
+            actionId: action.id,
+            scriptName: action.scriptName,
           })
         }
       />
@@ -350,7 +460,17 @@ export function TerminalPanel({
   useEffect(() => setSessionMenuOpen(false), [workspaceId]);
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
-  const activeRunTab = activeTab?.initialCommand ? activeTab : null;
+  const activeRunTab = activeTab?.actionStatus ? activeTab : null;
+  const isAutomatic = useLifecycleActivity(workspaceId);
+  const lifecycleBusy = isAutomatic(activeRunTab?.actionId);
+  const alreadyRunning = activeRunTab?.actionId
+    ? runningAction(
+        tabs,
+        activeRunTab.actionId,
+        activeRunTab.scriptName,
+        activeRunTab.id,
+      )
+    : undefined;
   const startupRun = activeTab?.startupRun;
 
   // Give each workspace a ready-to-use shell the first time its terminal section is
@@ -391,7 +511,7 @@ export function TerminalPanel({
         >
           {tabs.map((tab) => {
             const active = tab.id === activeTabId;
-            const isRun = Boolean(tab.initialCommand || tab.startupRun);
+            const isRun = Boolean(tab.actionId || tab.startupRun);
             return (
               <div
                 key={tab.id}
@@ -413,7 +533,7 @@ export function TerminalPanel({
                 >
                   {isRun ? (
                     <Play
-                      className="h-3.5 w-3.5 shrink-0 fill-current text-success"
+                      className={`h-3.5 w-3.5 shrink-0 fill-current ${tab.actionStatus === 'running' || tab.startupRun?.runId ? 'text-success' : 'text-fg-3'}`}
                       data-testid="terminal-tab-icon-run"
                       aria-hidden="true"
                     />
@@ -527,6 +647,7 @@ export function TerminalPanel({
           <IconButton
             label="Rerun action"
             size="md"
+            disabled={lifecycleBusy || Boolean(alreadyRunning)}
             onClick={() => dispatchTerminalControl(activeRunTab.id, 'rerun')}
           >
             <RotateCw className="h-4 w-4 text-success" aria-hidden="true" />
@@ -534,6 +655,7 @@ export function TerminalPanel({
           <IconButton
             label="Stop action"
             size="md"
+            disabled={activeRunTab.actionStatus !== 'running'}
             onClick={() => dispatchTerminalControl(activeRunTab.id, 'stop')}
           >
             <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
@@ -546,6 +668,17 @@ export function TerminalPanel({
           >
             <Trash2 className="h-4 w-4" aria-hidden="true" />
           </IconButton>
+          <span className="ml-1 truncate text-xs text-fg-3">
+            {lifecycleBusy
+              ? 'Running automatically'
+              : alreadyRunning
+                ? 'Running in another tab'
+                : activeRunTab.actionStatus === 'running'
+                  ? 'Running'
+                  : activeRunTab.actionStatus === 'failed'
+                    ? 'Failed to start'
+                    : 'Finished'}
+          </span>
         </div>
       ) : null}
       {startupRun ? (
@@ -596,7 +729,7 @@ export function TerminalPanel({
                 workspaceId={workspaceId}
                 tabId={tab.id}
                 active={tab.id === activeTabId}
-                initialCommand={tab.initialCommand}
+                actionId={tab.actionId}
               />
             ),
           )

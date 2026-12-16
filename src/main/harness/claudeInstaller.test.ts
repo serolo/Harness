@@ -82,7 +82,7 @@ describe('installClaudeCli', () => {
     expect(await readFile(targetPath, 'utf8')).toContain('echo claude');
     await expect(access(targetPath, constants.X_OK)).resolves.toBeUndefined();
     expect(progress).toEqual([
-      'Downloading Claude Code 2.1.220…',
+      'Downloading Claude Code 2.1.347…',
       'Installing Claude Code…',
       'Claude Code is ready. Starting sign-in…',
     ]);

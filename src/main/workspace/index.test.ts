@@ -128,6 +128,7 @@ function makeSettings(setupScript: string): EffectiveSettings {
       idleWatchdogMinutes: 10,
       planTurnWatchdogMinutes: 60,
       claudeChromeEnabled: false,
+      claudeAutoCompactWindow: 'inherit',
     },
     git: {
       branchPrefix: 'agent',

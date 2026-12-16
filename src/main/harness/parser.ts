@@ -25,6 +25,7 @@ import type {
   SessionActivityAction,
   SessionActivityStation,
   Todo,
+  Usage,
 } from '@shared/harness';
 import {
   asRecord,
@@ -120,6 +121,7 @@ export function createJsonLineSplitter(
 //   ─────────────────────────────────────────────────────────────────────────
 //   {type:'system', subtype:'init', session_id,     → { session, sessionId }
 //                                      model}       + { event: model_info }
+//   {type:'stream_event', event:{type:'message_start', …}} → input-only context_usage
 //   {type:'assistant', message:{content:[…]}}        → per content block:
 //       {type:'text', text}                          → { event: text }
 //       {type:'tool_use', name:'TodoWrite', input}   → { event: todo_update }
@@ -228,6 +230,23 @@ function normalizeRecord(
   switch (type) {
     case 'system':
       return normalizeSystem(obj);
+    case 'stream_event': {
+      // Only the request's input is known at message_start. The completed assistant
+      // record remains the sole source of content, tool activity and billable usage.
+      const event = obj.event;
+      if (
+        !isRecord(event) ||
+        event.type !== 'message_start' ||
+        !isRecord(event.message) ||
+        hasParentToolUseId(obj)
+      ) {
+        return [];
+      }
+      const usage = extractUsage(event.message.usage, 'start');
+      return usage
+        ? [{ type: 'event', event: { kind: 'context_usage', usage } }]
+        : [];
+    }
     case 'assistant':
       return normalizeAssistant(obj, correlations);
     case 'user':
@@ -679,15 +698,11 @@ function extractTodos(input: unknown): Todo[] {
   return todos;
 }
 
-/** Map result `usage` (snake_case) to the frozen `Usage` (camelCase), or undefined. */
-function extractUsage(raw: unknown):
-  | {
-      inputTokens?: number;
-      outputTokens?: number;
-      cachedInputTokens?: number;
-      cacheWriteInputTokens?: number;
-    }
-  | undefined {
+/** Input includes both cache reads and writes at request start and completion. */
+function extractUsage(
+  raw: unknown,
+  phase: 'start' | 'complete' = 'complete',
+): Usage | undefined {
   if (!isRecord(raw)) {
     return undefined;
   }
@@ -702,11 +717,35 @@ function extractUsage(raw: unknown):
       : (baseInputTokens ?? 0) +
         (cachedInputTokens ?? 0) +
         (cacheWriteInputTokens ?? 0);
-  const outputTokens = asNumber(raw.output_tokens);
+  if (phase === 'start') {
+    // Don't replace a valid snapshot with placeholder or malformed counts.
+    if (
+      inputTokens === undefined ||
+      inputTokens <= 0 ||
+      !Number.isSafeInteger(inputTokens)
+    ) {
+      return undefined;
+    }
+    for (const count of [
+      raw.input_tokens,
+      raw.cache_read_input_tokens,
+      raw.cache_creation_input_tokens,
+    ]) {
+      if (
+        count != null &&
+        (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0)
+      ) {
+        return undefined;
+      }
+    }
+  }
+  const outputTokens =
+    phase === 'start' ? undefined : asNumber(raw.output_tokens);
   if (inputTokens === undefined && outputTokens === undefined) {
     return undefined;
   }
   return {
+    ...(phase === 'start' ? { inputOnly: true as const } : {}),
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),

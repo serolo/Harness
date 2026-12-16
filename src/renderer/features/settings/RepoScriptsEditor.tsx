@@ -3,6 +3,7 @@ import { GripVertical, Plus, Trash2 } from 'lucide-react';
 
 import type { NamedScript, ScriptsSettings } from '@shared/settings';
 import { Button, Input, Select, Textarea } from '@renderer/components/ui';
+import { ScriptGroupsEditor } from './ScriptGroupsEditor';
 
 interface RepoScriptsEditorProps {
   scripts: ScriptsSettings;
@@ -298,6 +299,13 @@ function RunScripts({
           ))}
         </div>
       )}
+      <ScriptGroupsEditor
+        scripts={draft}
+        onCommit={(next) => {
+          setDraft(next);
+          onCommit(next);
+        }}
+      />
     </section>
   );
 }

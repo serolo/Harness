@@ -59,6 +59,7 @@ describe('SettingsService — defaults (0 file layers)', () => {
     expect(s.agent.permissionPolicy).toEqual({});
     expect(s.agent.prompts).toEqual({});
     expect(s.agent.claudeChromeEnabled).toBe(false);
+    expect(s.agent.claudeAutoCompactWindow).toBe('inherit');
     expect(s.agent.idleWatchdogMinutes).toBe(30);
     expect(s.agent.claudeCodeIdleWatchdogMinutes).toBeUndefined();
     expect(s.agent.codexIdleWatchdogMinutes).toBeUndefined();
@@ -121,6 +122,16 @@ describe('SettingsService — defaults (0 file layers)', () => {
       ['[appearance]', 'theme = "sepia"'].join('\n'),
       'utf8',
     );
+    expect(() => svc.load({ userPath: userFile() })).toThrow();
+  });
+
+  it('allows only supported Claude auto-compact window presets', () => {
+    const svc = new SettingsService();
+    writeFileSync(userFile(), '[agent]\nclaudeAutoCompactWindow = "400k"');
+    svc.load({ userPath: userFile() });
+    expect(svc.get().agent.claudeAutoCompactWindow).toBe('400k');
+
+    writeFileSync(userFile(), '[agent]\nclaudeAutoCompactWindow = "0"');
     expect(() => svc.load({ userPath: userFile() })).toThrow();
   });
 

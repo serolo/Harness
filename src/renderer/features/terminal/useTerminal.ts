@@ -18,6 +18,7 @@ import { invoke, subscribeStream } from '@renderer/ipc';
 import { useTheme } from '@renderer/app/providers';
 import { subscribeTerminalControls } from './terminalControls';
 import { attachTerminalPty } from './terminalSessions';
+import { runningAction, useTerminalStore } from './terminalStore';
 import { terminalKeyboardAction } from './terminalKeyboard';
 
 function cssVar(
@@ -42,42 +43,9 @@ function terminalThemeFromCss(): ITheme {
   };
 }
 
-/** Quote one value as a single POSIX-shell argument, preserving embedded apostrophes. */
-function quoteShellArgument(value: string): string {
-  return `'${value.replace(/'/g, `'"'"'`)}'`;
-}
-
-/**
- * Submit a saved action followed by one Return key.
- *
- * A multiline action must reach the interactive shell as ONE complete command. Sending
- * Return after every line queues the remaining lines as terminal input while the first
- * long-running child owns the PTY, allowing that child to consume them from stdin. A
- * nested shell parses the complete program first, then runs its lines sequentially.
- */
-export function writeInitialTerminalCommand(
-  ptyId: string,
-  command: string,
-): Promise<void> {
-  const normalized = command.replace(/\r\n?/g, '\n');
-  const input = normalized.includes('\n')
-    ? `sh -c ${quoteShellArgument(normalized)}`
-    : normalized;
-  return invoke('pty:write', { ptyId, data: `${input}\r` });
-}
-
 /** Interrupt the foreground process just like pressing Ctrl+C in the terminal. */
 export function stopTerminalCommand(ptyId: string): Promise<void> {
   return invoke('pty:write', { ptyId, data: '\x03' });
-}
-
-/** Interrupt any current run, then submit the saved project action again. */
-export async function rerunTerminalCommand(
-  ptyId: string,
-  command: string,
-): Promise<void> {
-  await stopTerminalCommand(ptyId);
-  await writeInitialTerminalCommand(ptyId, command);
 }
 
 /**
@@ -86,14 +54,14 @@ export async function rerunTerminalCommand(
  * resize the PTY (`pty:resize`). Everything is torn down on unmount / workspace change:
  * the stream is aborted, the xterm instance + addons disposed, and the PTY closed.
  *
- * `tabId` is part of the effect key so a new tab always gets a fresh shell; it is otherwise
- * unused (the main-side `ptyId` is the real handle, captured from the stream).
+ * A local tab owns a shell. An action tab owns one PTY per run so the end of the
+ * stream releases its menu item without requiring the user to close the output.
  */
 export function useTerminal(
   workspaceId: string,
   tabId: string,
   containerRef: React.RefObject<HTMLDivElement | null>,
-  initialCommand?: string,
+  actionId?: string,
 ): void {
   const theme = useTheme();
   const terminalRef = useRef<Terminal | null>(null);
@@ -171,64 +139,104 @@ export function useTerminal(
       return true;
     });
 
+    let live = false;
+    let requested: 'stop' | 'rerun' | undefined;
+    const { setActionStatus } = useTerminalStore.getState();
+
+    const interrupt = (id: string): void => {
+      void stopTerminalCommand(id).catch(() => {
+        if (disposed || ptyId !== id) return;
+        requested = undefined;
+        term.write('\r\n\x1b[31m[could not interrupt action]\x1b[0m\r\n');
+      });
+    };
+
+    const openPty = async (): Promise<void> => {
+      if (actionId) {
+        const tabs =
+          useTerminalStore.getState().tabsByWorkspace[workspaceId] ?? [];
+        const tab = tabs.find((candidate) => candidate.id === tabId);
+        if (!tab || runningAction(tabs, actionId, tab.scriptName, tabId)) {
+          setActionStatus(workspaceId, tabId, 'finished');
+          return;
+        }
+        setActionStatus(workspaceId, tabId, 'running');
+      }
+      live = true;
+      requested = undefined;
+      try {
+        await subscribeStream(
+          'pty:open',
+          {
+            workspaceId,
+            cols: term.cols,
+            rows: term.rows,
+            ...(actionId ? { actionId } : {}),
+          },
+          (chunk) => {
+            if (disposed) return;
+            if (chunk.kind === 'started') {
+              ptyId = chunk.ptyId;
+              detachPty = attachTerminalPty(tabId, ptyId);
+              if (requested) interrupt(ptyId);
+            } else {
+              term.write(chunk.data);
+            }
+          },
+          { signal: controller.signal },
+        );
+      } catch {
+        if (!disposed) {
+          if (actionId) {
+            setActionStatus(workspaceId, tabId, 'failed');
+            term.write('\r\n\x1b[31m[action could not be started]\x1b[0m\r\n');
+          } else {
+            term.write('\r\n\x1b[31m[process exited]\x1b[0m\r\n');
+          }
+        }
+        return;
+      } finally {
+        detachPty?.();
+        detachPty = undefined;
+        ptyId = null;
+        live = false;
+      }
+      if (disposed || !actionId) return;
+      // Interrupting a process does not mean it has exited. Keep the script
+      // reserved until main ends its stream, even when rerunning a group member.
+      if (requested === 'rerun') void openPty();
+      else setActionStatus(workspaceId, tabId, 'finished');
+    };
+
     const unsubscribeControls = subscribeTerminalControls(tabId, (control) => {
       if (control === 'clear') {
         term.clear();
         return;
       }
-      if (!ptyId) return;
-      if (control === 'stop') {
-        void stopTerminalCommand(ptyId).catch(() => {});
+      if (!actionId) return;
+      if (!live) {
+        if (control === 'rerun') void openPty();
         return;
       }
-      if (initialCommand) {
-        void rerunTerminalCommand(ptyId, initialCommand).catch(() => {
-          if (!disposed) {
-            term.write(
-              '\r\n\x1b[31m[custom action could not be restarted]\x1b[0m\r\n',
-            );
-          }
-        });
-      }
+      requested = control;
+      if (ptyId) interrupt(ptyId);
     });
 
-    void subscribeStream(
-      'pty:open',
-      { workspaceId, cols: term.cols, rows: term.rows },
-      (chunk) => {
-        if (chunk.kind === 'started') {
-          if (disposed) return;
-          ptyId = chunk.ptyId;
-          detachPty = attachTerminalPty(tabId, ptyId);
-          if (initialCommand) {
-            // Submit only after main confirms the interactive shell exists. The command
-            // is already user-authored project configuration; append Enter exactly as
-            // if the user had pasted it into xterm and pressed Return.
-            void writeInitialTerminalCommand(ptyId, initialCommand).catch(
-              () => {
-                if (!disposed) {
-                  term.write(
-                    '\r\n\x1b[31m[custom action could not be started]\x1b[0m\r\n',
-                  );
-                }
-              },
-            );
-          }
-          return;
-        }
-        term.write(chunk.data);
-      },
-      { signal: controller.signal },
-    )
-      .catch(() => {
-        // Stream ended in error, or the shell exited. Surface it in the pane (unless we're
-        // tearing down, in which case the terminal is already gone).
-        if (!disposed) term.write('\r\n\x1b[31m[process exited]\x1b[0m\r\n');
-      })
-      .finally(() => detachPty?.());
+    // Skip Strict Mode's discarded mount and never replay a completed action
+    // when a workspace surface is remounted.
+    queueMicrotask(() => {
+      if (disposed || live) return;
+      const tab = useTerminalStore
+        .getState()
+        .tabsByWorkspace[workspaceId]?.find(
+          (candidate) => candidate.id === tabId,
+        );
+      if (!actionId || tab?.actionStatus === 'running') void openPty();
+    });
 
     return () => {
       disposed = true;
+      if (actionId && live) setActionStatus(workspaceId, tabId, 'finished');
       detachPty?.();
       controller.abort();
       observer.disconnect();
@@ -243,5 +251,5 @@ export function useTerminal(
       // `pty:close` is the explicit deregister so a leaked PTY can't survive the window).
       if (ptyId) void invoke('pty:close', { ptyId }).catch(() => {});
     };
-  }, [workspaceId, tabId, containerRef, initialCommand]);
+  }, [workspaceId, tabId, containerRef, actionId]);
 }

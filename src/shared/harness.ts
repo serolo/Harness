@@ -79,6 +79,8 @@ export interface StartTurnOpts {
   chromeEnabled?: boolean;
   /** Fork `sessionId` into a new provider session instead of resuming it in place. APPEND-ONLY. */
   forkSession?: boolean;
+  /** User-selected auto-compact window in tokens for a manual Claude turn. APPEND-ONLY. */
+  claudeAutoCompactWindow?: 200_000 | 400_000 | 1_000_000;
 }
 
 export interface TurnHandle {
@@ -395,6 +397,8 @@ export interface Usage {
   cachedInputTokens?: number;
   /** Input tokens written to a provider prompt cache. */
   cacheWriteInputTokens?: number;
+  /** Request-start context snapshot, excluded from live billing. APPEND-ONLY. */
+  inputOnly?: true;
 }
 
 /** Sanitized post-turn extraction result; independent of retrieval. APPEND-ONLY. */

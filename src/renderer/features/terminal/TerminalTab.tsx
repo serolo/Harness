@@ -9,17 +9,17 @@ export interface TerminalTabProps {
   workspaceId: string;
   tabId: string;
   active: boolean;
-  initialCommand?: string;
+  actionId?: string;
 }
 
 export function TerminalTab({
   workspaceId,
   tabId,
   active,
-  initialCommand,
+  actionId,
 }: TerminalTabProps): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement>(null);
-  useTerminal(workspaceId, tabId, containerRef, initialCommand);
+  useTerminal(workspaceId, tabId, containerRef, actionId);
   return (
     <div
       data-testid="terminal-surface"

@@ -29,6 +29,7 @@ import type {
 } from '@shared/harness';
 import {
   APPEARANCE_THEMES,
+  CLAUDE_AUTO_COMPACT_WINDOWS,
   COMPLETION_SOUNDS,
   DEFAULT_JIRA_STATUS_COLORS,
   JIRA_STATUS_COLORS,
@@ -77,6 +78,7 @@ const namedScriptSchema = z.object({
   label: z.string().optional(),
   /** Optional icon hint for the run overlay. */
   icon: z.string().optional(),
+  groups: z.array(z.string().trim().min(1).max(80)).optional(),
 });
 
 /**
@@ -175,6 +177,9 @@ const agentSchema = z
       .optional(),
     /** Provider override; omitted settings retain the shared watchdog fallback. */
     codexIdleWatchdogMinutes: z.number().int().min(1).max(1_440).optional(),
+    claudeAutoCompactWindow: z
+      .enum(CLAUDE_AUTO_COMPACT_WINDOWS)
+      .default('inherit'),
   })
   .default({});
 

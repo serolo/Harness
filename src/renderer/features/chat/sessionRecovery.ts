@@ -38,12 +38,12 @@ function transcriptMessages(
   return messages;
 }
 
-function fitNewestMessage(
+function fitMessageTail(
   message: RecoveredMessage,
-  maxChars: number,
+  prefix: readonly RecoveredMessage[],
 ): RecoveredMessage | undefined {
-  let low = 0;
-  let high = message.content.length;
+  let low = 1;
+  let high = Math.min(message.content.length, MAX_RECOVERED_TRANSCRIPT_CHARS);
   let best: RecoveredMessage | undefined;
   while (low <= high) {
     const length = Math.floor((low + high) / 2);
@@ -51,7 +51,10 @@ function fitNewestMessage(
       ...message,
       content: `${TRUNCATION_MARKER}${message.content.slice(-length)}`,
     };
-    if (JSON.stringify([candidate]).length <= maxChars) {
+    if (
+      JSON.stringify([...prefix, candidate]).length <=
+      MAX_RECOVERED_TRANSCRIPT_CHARS
+    ) {
       best = candidate;
       low = length + 1;
     } else {
@@ -62,19 +65,32 @@ function fitNewestMessage(
 }
 
 function boundedTranscript(messages: readonly RecoveredMessage[]): string {
+  // Adjacent messages of the same role are coalesced. Budget the latest request
+  // before its reply so a long partial answer cannot displace the instructions.
+  const newestStart =
+    messages.at(-1)?.role === 'assistant' && messages.at(-2)?.role === 'user'
+      ? messages.length - 2
+      : messages.length - 1;
   const selected: RecoveredMessage[] = [];
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
+  for (const message of messages.slice(newestStart)) {
+    if (
+      JSON.stringify([...selected, message]).length >
+      MAX_RECOVERED_TRANSCRIPT_CHARS
+    ) {
+      const tail = fitMessageTail(message, selected);
+      if (tail) selected.push(tail);
+      return JSON.stringify(selected);
+    }
+    selected.push(message);
+  }
+  for (let index = newestStart - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
-    const candidate = [message, ...selected];
-    if (JSON.stringify(candidate).length <= MAX_RECOVERED_TRANSCRIPT_CHARS) {
-      selected.unshift(message);
-      continue;
-    }
-    if (selected.length === 0) {
-      const fitted = fitNewestMessage(message, MAX_RECOVERED_TRANSCRIPT_CHARS);
-      if (fitted !== undefined) selected.push(fitted);
-    }
-    break;
+    if (
+      JSON.stringify([message, ...selected]).length >
+      MAX_RECOVERED_TRANSCRIPT_CHARS
+    )
+      break;
+    selected.unshift(message);
   }
   return JSON.stringify(selected);
 }

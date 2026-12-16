@@ -34,6 +34,10 @@ export interface PtySpawnOptions {
   shell?: string;
   /** Arguments passed to the shell/command (an ARRAY — never a shell string). */
   args?: string[];
+  /** A complete script from project settings. Its exit ends the PTY stream. */
+  actionCommand?: string;
+  /** A tab can close while the native binding is still loading. */
+  signal?: AbortSignal;
   /** Workspace metadata and configured variables merged over the inherited env. */
   env?: Record<string, string>;
   /** Initial terminal dimensions. */
@@ -94,6 +98,7 @@ function loadNodePty(): Promise<NodePtyModule> {
  */
 export class PtyService {
   private readonly ptys = new Map<string, IPtyProcess>();
+  private readonly actionPtys = new Set<string>();
 
   constructor(private readonly registry: ProcessRegistry) {}
 
@@ -108,9 +113,23 @@ export class PtyService {
     sink: StreamSink<PtyChunk>,
   ): Promise<string> {
     const nodePty = await loadNodePty();
+    options.signal?.throwIfAborted();
     const shell = options.shell ?? defaultTerminalShell();
-    const args = options.args ?? [];
+    // Interactive startup loads the user's normal terminal environment, but
+    // the action shell exits with the saved program.
+    const command = options.actionCommand;
     const env = childProcessEnv(options.env);
+    let args = options.args ?? [];
+    if (command !== undefined) {
+      if (process.platform === 'win32') {
+        // node-pty backslash-escapes quotes in argv, which cmd.exe reads
+        // literally. Let cmd expand the saved program inside the child instead.
+        env.HARNESS_TERMINAL_ACTION = command;
+        args = ['/d', '/s', '/c', '%HARNESS_TERMINAL_ACTION%'];
+      } else {
+        args = ['-i', '-c', command.replace(/\r\n?/g, '\n')];
+      }
+    }
     const id = uuidv7();
 
     const proc = nodePty.spawn(shell, args, {
@@ -122,6 +141,7 @@ export class PtyService {
     });
 
     this.ptys.set(id, proc);
+    if (command !== undefined) this.actionPtys.add(id);
     this.registry.register({
       id,
       workspaceId: options.workspaceId,
@@ -138,6 +158,7 @@ export class PtyService {
     // by our kill, or by registry teardown.
     proc.onExit(() => {
       this.ptys.delete(id);
+      this.actionPtys.delete(id);
       this.registry.unregister(id);
       sink.end();
     });
@@ -232,7 +253,9 @@ export class PtyService {
   ): Promise<boolean> {
     const proc = this.ptys.get(id);
     if (!proc) return true;
-    const busy = await hasTerminalChildren(proc.pid);
+    // A command shell can exec the script directly with no child to inspect.
+    const busy =
+      this.actionPtys.has(id) || (await hasTerminalChildren(proc.pid));
     if (this.ptys.get(id) !== proc || busy === false) return true;
     if (!(await confirm(busy === null))) return false;
     if (this.ptys.get(id) === proc)

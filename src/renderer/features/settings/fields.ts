@@ -6,7 +6,11 @@
 // provenance use), a control kind, and (for selects) the allowed values. Kept as pure
 // data so it is trivially unit-testable and shared by the panel + its tests.
 
-import { APPEARANCE_THEMES, COMPLETION_SOUNDS } from '@shared/settings';
+import {
+  APPEARANCE_THEMES,
+  CLAUDE_AUTO_COMPACT_WINDOWS,
+  COMPLETION_SOUNDS,
+} from '@shared/settings';
 import type { HarnessId } from '@shared/harness';
 
 /** The control a settings row renders. */
@@ -98,6 +102,20 @@ export const SETTINGS_SECTIONS: readonly SectionDef[] = [
         label: 'Claude in Chrome',
         kind: 'boolean',
         hint: 'Allow manual Claude Code turns to control your signed-in browser. Requires the Claude in Chrome extension.',
+      },
+      {
+        keyPath: 'agent.claudeAutoCompactWindow',
+        label: 'Auto-compact window',
+        kind: 'select',
+        harnesses: ['claude_code'],
+        options: CLAUDE_AUTO_COMPACT_WINDOWS,
+        optionLabels: {
+          inherit: 'Use Claude Code settings',
+          '200k': '200K tokens',
+          '400k': '400K tokens',
+          '1m': '1M tokens',
+        },
+        hint: 'Applies to manual chats. On recent 1M models, Claude typically compacts near 367K with a 400K window. Model limits and environment overrides still apply.',
       },
       {
         keyPath: 'agent.idleWatchdogMinutes',

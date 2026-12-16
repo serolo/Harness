@@ -54,6 +54,13 @@
 - Context snapshots describe only the coordinator branch. Preserve subagent text and tool activity,
   but never publish their assistant usage as `context_usage`; normalize top-level Claude
   `system/compact_boundary` records into persisted `context_compaction` events.
+- Launch Claude Code from the worktree with native instruction discovery. Never concatenate
+  `CLAUDE.md` or rules into the prompt. Use partial messages only for the coordinator's
+  `message_start` input snapshot, including cache reads and writes. Mark it `inputOnly` so the
+  completed assistant record supplies content and live billing exactly once.
+- Manual Claude chats may set `autoCompactWindow` through the existing temporary settings overlay.
+  Read the preset from global user settings only, omit it for `inherit`, and let Claude enforce
+  model limits and environment overrides. Never change saved Claude settings or model capacity.
 - Worker delegation is eligible only for manual Claude/Codex turns. Snapshot its project settings at
   turn preparation, omit `code_write` in plan mode, and keep scheduled, meta-agent, and Cursor turns
   unchanged. Claude receives a temporary hook overlay; Codex receives advisory MCP guidance only.

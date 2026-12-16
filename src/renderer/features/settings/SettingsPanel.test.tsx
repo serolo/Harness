@@ -53,6 +53,7 @@ const EFFECTIVE: EffectiveSettings = {
     idleWatchdogMinutes: 10,
     planTurnWatchdogMinutes: 60,
     claudeChromeEnabled: false,
+    claudeAutoCompactWindow: 'inherit',
   },
   git: {
     branchPrefix: 'agent',
@@ -597,6 +598,25 @@ describe('SettingsPanel rendering', () => {
     expect(screen.getByTestId('agent-cli-relogin')).toHaveTextContent(
       'Run codex login',
     );
+  });
+
+  it('offers auto-compact presets only for Claude and persists the user selection', async () => {
+    const { api } = installApi();
+    render(<SettingsPanel />);
+    fireEvent.click(await screen.findByTestId('settings-nav-agents'));
+    const id = 'setting-input-agent.claudeAutoCompactWindow';
+    const select = await screen.findByTestId(id);
+    expect(select).toHaveValue('inherit');
+    fireEvent.change(select, { target: { value: '400k' } });
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('settings:set', {
+        layer: 'user',
+        keyPath: 'agent.claudeAutoCompactWindow',
+        value: '400k',
+      }),
+    );
+    fireEvent.click(screen.getByTestId('agent-tab-codex'));
+    expect(screen.queryByTestId(id)).not.toBeInTheDocument();
   });
 
   it('writes independent Claude Code and Codex idle watchdog overrides', async () => {

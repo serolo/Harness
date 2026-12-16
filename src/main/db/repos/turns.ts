@@ -5,8 +5,9 @@
 // (`rowToTurn`) so schema drift surfaces here, mirroring `workspaces.ts`.
 //
 // A bare row read leaves `events: []` — history assembly joins events in via
-// EventsRepo (the consumer fills `events`), so this repo never touches that table.
+// EventsRepo. Boot recovery reads only the last event timestamp for each stale turn.
 
+import { sql } from 'kysely';
 import { v7 as uuidv7 } from 'uuid';
 import type { TurnRecord, TurnStatus } from '@shared/models';
 import type { AgentMode, HarnessId } from '@shared/harness';
@@ -75,6 +76,29 @@ function rowToTurn(row: TurnsTable): TurnRecord {
  */
 export class TurnsRepo {
   constructor(private readonly db: AppDatabase) {}
+
+  /**
+   * Call once at boot, before accepting new turns. All persisted streams are
+   * stale then. Close manual turns atomically and return their workspaces for the
+   * WorkspaceManager status transition. Closed tabs and task turns lack a context.
+   */
+  async reconcileInterruptedChats(): Promise<string[]> {
+    const recovered = await this.db
+      .updateTable('turns')
+      .set({
+        status: 'interrupted',
+        // Exclude downtime and guard against clock changes or an empty event log.
+        ended_at: sql<number>`max(started_at, min(${Date.now()}, coalesce(
+          (select max(ts) from events where turn_id = turns.id), started_at
+        )))`,
+      })
+      .where('status', '=', 'streaming')
+      .where('context_id', 'is not', null)
+      .where('reverted_at', 'is', null)
+      .returning('workspace_id')
+      .execute();
+    return [...new Set(recovered.map((turn) => turn.workspace_id))];
+  }
 
   /** Insert a new turn and return the created DTO (with `events: []`). */
   async create(input: CreateTurnInput): Promise<TurnRecord> {

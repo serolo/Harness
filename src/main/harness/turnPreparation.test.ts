@@ -46,6 +46,7 @@ function settings(overrides: Partial<EffectiveSettings['knowledge']> = {}) {
       mode: 'default',
       permissionPolicy: { allow: ['read'] },
       claudeChromeEnabled: false,
+      claudeAutoCompactWindow: 'inherit',
     },
     mcp: [{ name: 'project-server', command: 'server', args: [] }],
     knowledge: {
@@ -228,6 +229,31 @@ describe('TurnPreparationService', () => {
     expect(opts.chromeEnabled).toBe(true);
   });
 
+  it.each([
+    ['inherit', undefined],
+    ['200k', 200_000],
+    ['400k', 400_000],
+    ['1m', 1_000_000],
+  ] as const)(
+    'takes the manual Claude auto-compact window only from the user (%s)',
+    async (preset, tokens) => {
+      const projectValue = settings();
+      projectValue.agent.claudeAutoCompactWindow = '1m';
+      const userValue = settings();
+      userValue.agent.claudeAutoCompactWindow = preset;
+      const untrusted = { ...raw, claudeAutoCompactWindow: 200_000 };
+      const opts = await service(
+        projectValue,
+        undefined,
+        undefined,
+        userValue,
+      ).prepareTurn(workspace, untrusted, 'manual', 'claude_code');
+      prepared.push(opts);
+
+      expect(opts.claudeAutoCompactWindow).toBe(tokens);
+    },
+  );
+
   it('gives manual Claude turns a visible checklist tool for multi-step work', async () => {
     const opts = await service().prepareTurn(
       { ...workspace, harness: 'claude_code' },
@@ -301,10 +327,11 @@ describe('TurnPreparationService', () => {
     ['manual', 'codex'],
     ['manual', 'cursor'],
   ] as const)(
-    'does not enable Chrome for a %s %s turn',
+    'omits manual Claude overrides for a %s %s turn',
     async (origin, harness) => {
       const userValue = settings();
       userValue.agent.claudeChromeEnabled = true;
+      userValue.agent.claudeAutoCompactWindow = '400k';
 
       const opts = await service(
         settings(),
@@ -315,6 +342,7 @@ describe('TurnPreparationService', () => {
       prepared.push(opts);
 
       expect(opts.chromeEnabled).not.toBe(true);
+      expect(opts.claudeAutoCompactWindow).toBeUndefined();
     },
   );
 

@@ -101,6 +101,8 @@ export interface ComposerProps {
 
 interface ContextStats {
   capacity?: number;
+  status: 'pending' | 'estimated' | 'inputOnly' | 'reported';
+  firstRequestInput?: number;
   used: number;
   input: number;
   output: number;
@@ -219,11 +221,19 @@ function estimatedTokens(value: unknown): number {
   return Math.max(0, Math.ceil(text.length / 4));
 }
 
+function isEmptyUsage(usage: Usage | undefined): boolean {
+  return usage?.inputTokens === 0 && !usage.outputTokens;
+}
+
 function contextStats(
   turns: readonly RenderedTurn[] | undefined,
   selectedModelId: string | undefined,
+  selectedHarness: HarnessId | undefined,
 ): ContextStats {
   const source = turns ?? [];
+  let status: ContextStats['status'] =
+    selectedHarness === 'claude_code' ? 'pending' : 'reported';
+  let firstRequestInput: number | undefined;
   let input = 0;
   let output = 0;
   let messageCount = 0;
@@ -234,9 +244,14 @@ function contextStats(
   let hasProviderSnapshot = false;
 
   for (const turn of source) {
+    const isClaude =
+      turn.harness === 'claude_code' ||
+      (turn.harness === undefined && turn.model?.startsWith('claude-'));
+    if (turn.harness && !isClaude) firstRequestInput = undefined;
     let estimatedInput = 0;
     let estimatedOutput = 0;
     let contextUsage: Usage | undefined;
+    let localCommand = isClaude && isEmptyUsage(turn.usage);
     for (const event of turn.events) {
       if (event.kind === 'user_message' || event.kind === 'text') {
         messageCount += 1;
@@ -257,32 +272,41 @@ function contextStats(
         estimatedInput += estimatedTokens(event.output);
       }
       if (event.kind === 'context_usage') {
+        // Local Claude commands such as /context can emit a synthetic zero-usage
+        // assistant message. It does not describe the conversation's footprint.
+        if (isClaude && isEmptyUsage(event.usage)) {
+          localCommand = true;
+          continue;
+        }
+        if (event.usage.inputTokens == null) continue;
         contextUsage = event.usage;
+        if ((isClaude || contextUsage.inputOnly) && contextUsage.inputTokens) {
+          firstRequestInput ??= contextUsage.inputTokens;
+        }
       }
       if (event.kind === 'context_compaction') {
         compactionCount += 1;
         latestCompaction = event;
+        // A boundary supersedes any earlier request, including its output.
+        contextUsage = { inputTokens: event.postTokens, outputTokens: 0 };
       }
     }
-    if (contextUsage?.inputTokens != null) {
-      // Claude's terminal usage is cumulative across every model call in the tool
-      // loop. The latest assistant message carries the actual context snapshot.
-      input = contextUsage.inputTokens;
-      output = contextUsage.outputTokens ?? estimatedOutput;
+    if (localCommand && !contextUsage) continue;
+    // Prefer the latest per-call snapshot. Claude's terminal usage adds every
+    // request in the tool loop, while older histories may have only a total.
+    const usage = contextUsage ?? turn.usage;
+    if (usage?.inputTokens != null) {
+      input = usage.inputTokens;
+      output = usage.inputOnly ? 0 : (usage.outputTokens ?? estimatedOutput);
       latestSnapshotModel = turn.model;
       hasProviderSnapshot = true;
-    } else if (turn.usage?.inputTokens != null) {
-      // A resumed turn's provider input count is a snapshot of the context sent for
-      // that request for providers without per-call snapshots.
-      input = turn.usage.inputTokens;
-      output = turn.usage.outputTokens ?? estimatedOutput;
-      latestSnapshotModel = turn.model;
-      hasProviderSnapshot = true;
+      status = usage.inputOnly ? 'inputOnly' : 'reported';
     } else {
       // No provider snapshot yet (normally the live turn). Roll the preceding model
       // output into the next request's input, then add only this turn's new material.
       input += output + estimatedInput;
       output = turn.usage?.outputTokens ?? estimatedOutput;
+      status = isClaude && input + output === 0 ? 'pending' : 'estimated';
     }
   }
 
@@ -294,6 +318,8 @@ function contextStats(
 
   return {
     capacity,
+    status,
+    firstRequestInput,
     used: input + output,
     input,
     output,
@@ -319,6 +345,13 @@ function ContextIndicator({
   });
   const capacity = stats.capacity;
   const hasKnownCapacity = capacity !== undefined;
+  const pending = stats.status === 'pending';
+  const estimatePrefix = stats.status === 'estimated' ? '≈' : '';
+  const usageLabel = pending ? '—' : estimatePrefix + compactNumber(stats.used);
+  const formatShare = (count: number): string => {
+    if (pending) return '—';
+    return hasKnownCapacity ? percent(count, capacity) : compactNumber(count);
+  };
   const usedPct = hasKnownCapacity ? stats.used / capacity : 0;
   const free = hasKnownCapacity
     ? Math.max(capacity - stats.used, 0)
@@ -406,10 +439,8 @@ function ContextIndicator({
         onClick={() => setOpen((value) => !value)}
       >
         <BookOpenText className="h-5 w-5" aria-hidden />
-        <span className="hidden tabular-nums sm:inline">
-          {compactNumber(stats.used)}
-        </span>
-        {hasKnownCapacity ? (
+        <span className="hidden tabular-nums sm:inline">{usageLabel}</span>
+        {hasKnownCapacity && !pending ? (
           <span
             className="h-1.5 w-12 overflow-hidden rounded-full bg-bg-4"
             aria-hidden
@@ -427,8 +458,11 @@ function ContextIndicator({
         ? createPortal(
             <div
               ref={popoverRef}
-              className="fixed z-[1000] w-[320px] rounded-4 border border-border-1 bg-surface-panel p-4 shadow-4"
-              style={popoverPosition}
+              className="fixed z-[1000] w-[320px] overflow-y-auto rounded-4 border border-border-1 bg-surface-panel p-4 shadow-4"
+              style={{
+                ...popoverPosition,
+                maxHeight: `calc(100vh - ${popoverPosition.bottom + 16}px)`,
+              }}
               data-testid="composer-context-popover"
               onMouseEnter={cancelHoverClose}
               onMouseLeave={() => {
@@ -439,11 +473,15 @@ function ContextIndicator({
               <div className="flex items-center justify-between gap-4">
                 <div className="text-lg font-semibold text-fg-1">Context</div>
                 <div className="font-mono text-base text-fg-3">
-                  {compactNumber(stats.used)}
+                  {usageLabel}
                   {hasKnownCapacity ? `/${compactNumber(capacity)}` : null}
                 </div>
               </div>
-              {hasKnownCapacity ? (
+              {pending ? (
+                <p className="mt-3 text-sm text-fg-3">
+                  Claude reports context usage when the first request starts.
+                </p>
+              ) : hasKnownCapacity ? (
                 <div className="mt-3 h-2 overflow-hidden rounded-full bg-bg-4">
                   <div
                     className="h-full rounded-full bg-fg-1"
@@ -453,8 +491,14 @@ function ContextIndicator({
               ) : (
                 <div className="mt-3 text-sm text-fg-3">Capacity unknown</div>
               )}
+              {stats.status === 'estimated' ? (
+                <p className="mt-3 text-sm text-fg-3">
+                  Estimated from visible messages and tools until the provider
+                  reports usage.
+                </p>
+              ) : null}
               <div className="mt-4 border-t border-border-1 pt-3">
-                {hasKnownCapacity && free !== undefined ? (
+                {hasKnownCapacity && free !== undefined && !pending ? (
                   <div className="flex items-center justify-between py-1 text-sm">
                     <span className="text-fg-3">Free space</span>
                     <span className="font-mono text-fg-3">
@@ -465,19 +509,32 @@ function ContextIndicator({
                 <div className="flex items-center justify-between py-1 text-sm">
                   <span className="text-fg-3">Input tokens</span>
                   <span className="font-mono text-fg-3">
-                    {hasKnownCapacity
-                      ? percent(stats.input, capacity)
-                      : compactNumber(stats.input)}
+                    {formatShare(stats.input)}
                   </span>
                 </div>
                 <div className="flex items-center justify-between py-1 text-sm">
                   <span className="text-fg-3">Output tokens</span>
                   <span className="font-mono text-fg-3">
-                    {hasKnownCapacity
-                      ? percent(stats.output, capacity)
-                      : compactNumber(stats.output)}
+                    {stats.status === 'inputOnly'
+                      ? '—'
+                      : formatShare(stats.output)}
                   </span>
                 </div>
+                {stats.firstRequestInput !== undefined ? (
+                  <div className="my-2 border-y border-border-1 py-2">
+                    <div className="flex items-center justify-between text-sm">
+                      <span className="text-fg-3">First request input</span>
+                      <span className="font-mono text-fg-1">
+                        {stats.firstRequestInput.toLocaleString()}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs leading-5 text-fg-3">
+                      Claude counts your prompt, tools and loaded rules,
+                      including cached input. Auto-compaction can happen before
+                      the model reaches capacity.
+                    </p>
+                  </div>
+                ) : null}
                 <div className="flex items-center justify-between py-1 text-sm">
                   <span className="text-fg-3">Messages</span>
                   <span className="font-mono text-fg-3">
@@ -655,7 +712,7 @@ function liveTurnCostMicros(turn: RenderedTurn): number | undefined {
   let total = 0;
   let checkpointCount = 0;
   for (const event of turn.events) {
-    if (event.kind !== 'context_usage') continue;
+    if (event.kind !== 'context_usage' || event.usage.inputOnly) continue;
     const billing = calculateTurnBilling(turn.harness, turn.model, event.usage);
     if (billing === null) continue;
     total += billing.costMicros;
@@ -1200,8 +1257,8 @@ export function Composer({
     selectedProviderModelOption?.label ??
     (selectedModel ? MODEL_LABELS[selectedModel] : 'Default');
   const context = useMemo(
-    () => contextStats(turns, selectedProviderModelOption?.id),
-    [turns, selectedProviderModelOption?.id],
+    () => contextStats(turns, selectedProviderModelOption?.id, selectedModel),
+    [turns, selectedProviderModelOption?.id, selectedModel],
   );
   const totalCostMicros = useMemo(
     () => summarizeTurnCosts(turns ?? []).totalCostMicros,

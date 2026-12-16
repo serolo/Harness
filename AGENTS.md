@@ -45,6 +45,13 @@ is scaffolded so later phases build on frozen signatures.
   `app.getFileIcon(.app)` is reliable (empty and generic icons respectively). Read the
   allowlisted bundle's `CFBundleIconFile` and convert it to a bounded PNG with `/usr/bin/sips`.
 
+## Agent chat recovery
+
+Run `TurnsRepo.reconcileInterruptedChats()` once at startup before IPC and the scheduler.
+Only then can we assume that saved manual chat streams have no live owner. Use
+`WorkspaceManager.setStatus` for the affected working workspaces. Never start an agent
+during this cleanup. Resume is a user-initiated follow-up in the interrupted tab.
+
 ## Definition of Done
 
 Gate green (`bash ci/harness-gates.sh`), a `*.test.ts` exercises the new behaviour, behaviour shown

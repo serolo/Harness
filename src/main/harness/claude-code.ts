@@ -15,9 +15,19 @@
 
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, rmSync, writeFileSync, mkdtempSync } from 'node:fs';
+import {
+  closeSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { execa } from 'execa';
 
 import type {
@@ -54,6 +64,7 @@ import {
  * unknown-event tolerance are the real drift defense.
  */
 const MIN_CLAUDE_VERSION = '0.2.0';
+const CAPTURE_CHUNK_BYTES = 64 * 1024;
 
 const META_CONTROL_SERVER = 'harness-meta-control';
 const META_CONTROL_TOOLS = [
@@ -325,8 +336,8 @@ export class ClaudeCodeHarness implements Harness {
         }
       }
 
-      child.stdout!.on('data', (buf: Buffer) => {
-        consume(splitter.push(buf.toString('utf8')));
+      child.stdout!.setEncoding('utf8').on('data', (text: string) => {
+        consume(splitter.push(text));
       });
 
       // stderr is diagnostic only — never echo it as content, never log it verbatim
@@ -434,6 +445,8 @@ export class ClaudeCodeHarness implements Harness {
     let ended = false;
     let poller: ReturnType<typeof setInterval> | undefined;
     let stdoutOffset = 0;
+    const stdoutBuffer = Buffer.alloc(CAPTURE_CHUNK_BYTES);
+    const stdoutDecoder = new StringDecoder('utf8');
 
     return new Promise<TurnHandle>((resolve) => {
       poller = setInterval(readCapturedStdout, 50);
@@ -534,14 +547,27 @@ export class ClaudeCodeHarness implements Harness {
       }
 
       function readCapturedStdout(): void {
-        const next = readNewBytes(stdoutPath, stdoutOffset);
-        if (next === null) return;
-        stdoutOffset = next.offset;
-        consume(splitter.push(next.text));
+        // Partial messages make long captures large. Read only the new bytes up
+        // to this poll's snapshot and preserve split UTF-8 across polls.
+        const end = fileSize(stdoutPath);
+        while (stdoutOffset < end) {
+          const count = readCaptureChunk(
+            stdoutPath,
+            stdoutBuffer,
+            stdoutOffset,
+            end,
+          );
+          if (count === 0) break;
+          stdoutOffset += count;
+          consume(
+            splitter.push(stdoutDecoder.write(stdoutBuffer.subarray(0, count))),
+          );
+        }
       }
 
       handle.onExit(({ exitCode }) => {
         readCapturedStdout();
+        consume(splitter.push(stdoutDecoder.end()));
         consume(splitter.flush());
         const stderrBytes = fileSize(stderrPath);
         if (stderrBytes > 0) {
@@ -751,25 +777,34 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function readNewBytes(
+function readCaptureChunk(
   path: string,
+  buffer: Buffer,
   offset: number,
-): { text: string; offset: number } | null {
+  end: number,
+): number {
   try {
-    const bytes = readFileSync(path);
-    if (bytes.length <= offset) return null;
-    return {
-      text: bytes.subarray(offset).toString('utf8'),
-      offset: bytes.length,
-    };
+    const fd = openSync(path, 'r');
+    try {
+      return readSync(
+        fd,
+        buffer,
+        0,
+        Math.min(buffer.length, end - offset),
+        offset,
+      );
+    } finally {
+      closeSync(fd);
+    }
   } catch {
-    return null;
+    return 0;
   }
 }
 
 function fileSize(path: string): number {
   try {
-    return readFileSync(path).length;
+    const stat = statSync(path);
+    return stat.isFile() ? stat.size : 0;
   } catch {
     return 0;
   }
@@ -793,7 +828,14 @@ export function buildArgs(
   activityHook?: ClaudeActivityHookTrace,
 ): string[] {
   const prompt = opts.prompt + serializeAttachments(opts.attachments);
-  const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose'];
+  const args = [
+    '-p',
+    prompt,
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    '--include-partial-messages',
+  ];
   const isMetaCoordinator =
     opts.metaRunId !== undefined &&
     opts.mcpConfig.some((server) => server.name === META_CONTROL_SERVER);
@@ -820,6 +862,9 @@ export function buildArgs(
   }
 
   const runtimeSettings: Record<string, unknown> = {};
+  if (opts.claudeAutoCompactWindow !== undefined) {
+    runtimeSettings.autoCompactWindow = opts.claudeAutoCompactWindow;
+  }
 
   // Plan mode must reach Claude as an actual read-only planning turn. The renderer
   // offers a separate approval action that resumes the session in default mode.

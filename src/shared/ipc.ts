@@ -1352,6 +1352,8 @@ export interface PtyOpenArg {
   workspaceId: string;
   cols?: number;
   rows?: number;
+  /** Run one configured action for the lifetime of this PTY. Omit for a local shell. */
+  actionId?: string;
 }
 
 /**
@@ -1486,4 +1488,8 @@ export interface TerminalActionInfo {
   title: string;
   command: string;
   kind: 'custom' | 'setup' | 'archive';
+  /** Stable custom script identity, also used by workspace startup. */
+  scriptName?: string;
+  /** Saved groups, in project settings. Lifecycle actions never have groups. */
+  groups?: string[];
 }

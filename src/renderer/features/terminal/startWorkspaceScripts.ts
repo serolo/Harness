@@ -24,8 +24,16 @@ export function startWorkspaceScripts(
           return;
         }
         if (chunk.kind === 'step') {
+          // The only implicit step is the project's lifecycle setup. Its
+          // synthetic name may vary to avoid colliding with a custom script.
+          const custom = steps.some(
+            (step) => step.scriptName === chunk.scriptName,
+          );
           lastTabId = openTab(workspaceId, {
             title: chunk.title,
+            ...(custom
+              ? { scriptName: chunk.scriptName }
+              : { actionId: 'lifecycle:setup' }),
             startupRun: { output: '', status: 'Starting…' },
           });
           tabs.set(chunk.scriptName, lastTabId);
@@ -55,6 +63,15 @@ export function startWorkspaceScripts(
       })
       .catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
+        // On startup failure main also stops any earlier servers. Their
+        // individual exit frames may never arrive on the failed stream.
+        for (const id of tabs.values()) {
+          if (id !== lastTabId) {
+            updateStartupRun(workspaceId, id, (run) =>
+              run.runId ? { ...run, runId: undefined, status: 'Stopped' } : run,
+            );
+          }
+        }
         const tabId =
           lastTabId ??
           openTab(workspaceId, {
@@ -63,6 +80,7 @@ export function startWorkspaceScripts(
           });
         updateStartupRun(workspaceId, tabId, (run) => ({
           ...run,
+          runId: undefined,
           output: `${run.output}\n${message}\n`.slice(-MAX_OUTPUT),
           status: 'Startup failed',
         }));

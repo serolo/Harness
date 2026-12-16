@@ -400,6 +400,28 @@ async function createAppContext(): Promise<AppContext> {
   // Phase 2: turn/event persistence + recorder (coalescing write path). The TurnsRepo
   // is shared with CheckpointService (revert marks later turns reverted).
   const turnsRepo = new TurnsRepo(db);
+  // Recover before IPC, the scheduler or a new agent can observe stale streams.
+  // WorkspaceManager remains the sole status writer, even during startup.
+  const interruptedWorkspaces = await turnsRepo
+    .reconcileInterruptedChats()
+    .catch((err) => {
+      logger.error(
+        `[startup] chat recovery failed: ${sanitizeErrorMessage(err)}`,
+      );
+      return [];
+    });
+  for (const id of interruptedWorkspaces) {
+    try {
+      const workspace = await workspaces.get(id);
+      if (workspace?.status === 'working' && workspace.archivedAt === null) {
+        await workspaces.setStatus(id, 'needs_attention');
+      }
+    } catch (err) {
+      logger.error(
+        `[startup] chat status recovery failed for ${id}: ${sanitizeErrorMessage(err)}`,
+      );
+    }
+  }
   const recorder = new TurnRecorder({
     turns: turnsRepo,
     events: new EventsRepo(db),

@@ -17,21 +17,26 @@ export interface StartupRun {
   status: string;
 }
 
+type ActionStatus = 'running' | 'finished' | 'failed';
+
 /** One open terminal tab as the UI tracks it (client-side identity + display title). */
 export interface TerminalTabInfo {
   id: string;
   title: string;
-  /** A saved project action to submit once this tab's PTY reports ready. */
-  initialCommand?: string;
+  /** Only main resolves the saved command, using this ID. */
+  actionId?: string;
+  /** Custom script names survive reordering and are shared with startup runs. */
+  scriptName?: string;
+  actionStatus?: ActionStatus;
   startupRun?: StartupRun;
 }
 
-export interface OpenTerminalTabOptions {
+export interface OpenTerminalTabOptions extends Pick<
+  TerminalTabInfo,
+  'actionId' | 'scriptName' | 'startupRun'
+> {
   /** Visible tab title. Falls back to the next numbered terminal name. */
   title?: string;
-  /** Command submitted once, after the PTY's leading `started` frame. */
-  initialCommand?: string;
-  startupRun?: StartupRun;
 }
 
 export interface TerminalState {
@@ -46,6 +51,11 @@ export interface TerminalState {
   openTab: (workspaceId: string, options?: OpenTerminalTabOptions) => string;
   /** Close a tab; if it was active, focus the last remaining tab (or none). */
   closeTab: (workspaceId: string, tabId: string) => void;
+  setActionStatus: (
+    workspaceId: string,
+    tabId: string,
+    status: ActionStatus,
+  ) => void;
   updateStartupRun: (
     workspaceId: string,
     tabId: string,
@@ -57,6 +67,26 @@ export interface TerminalState {
   toggleBigTerminal: () => void;
   /** Set the big-terminal state explicitly. */
   setBigTerminal: (big: boolean) => void;
+}
+
+/** A finished tab keeps its output but no longer reserves its script. */
+export function runningAction(
+  tabs: readonly TerminalTabInfo[],
+  actionId: string,
+  scriptName?: string,
+  exceptTabId?: string,
+): TerminalTabInfo | undefined {
+  return tabs.find(
+    (tab) =>
+      tab.id !== exceptTabId &&
+      (tab.actionStatus === 'running' ||
+        tab.startupRun?.status === 'Starting…' ||
+        tab.startupRun?.runId) &&
+      (tab.actionId === actionId ||
+        (tab.startupRun &&
+          scriptName !== undefined &&
+          tab.scriptName === scriptName)),
+  );
 }
 
 function nextLocalTitle(tabs: readonly TerminalTabInfo[]): string {
@@ -74,12 +104,22 @@ function nextLocalTitle(tabs: readonly TerminalTabInfo[]): string {
   return highestNumber === 0 ? 'Local' : `Local (${highestNumber + 1})`;
 }
 
-export const useTerminalStore = create<TerminalState>((set) => ({
+export const useTerminalStore = create<TerminalState>((set, get) => ({
   tabsByWorkspace: {},
   activeTabByWorkspace: {},
   bigTerminal: false,
 
   openTab: (workspaceId, options) => {
+    // Recheck at launch time too. A previous group member may already have
+    // reserved this script before React has rendered the updated menu.
+    if (options?.actionId && !options.startupRun) {
+      const existing = runningAction(
+        get().tabsByWorkspace[workspaceId] ?? [],
+        options.actionId,
+        options.scriptName,
+      );
+      if (existing) return existing.id;
+    }
     const id = crypto.randomUUID();
     set((state) => {
       const tabs = state.tabsByWorkspace[workspaceId] ?? [];
@@ -87,7 +127,10 @@ export const useTerminalStore = create<TerminalState>((set) => ({
       const tab: TerminalTabInfo = {
         id,
         title: requestedTitle || nextLocalTitle(tabs),
-        initialCommand: options?.initialCommand,
+        actionId: options?.actionId,
+        scriptName: options?.scriptName,
+        actionStatus:
+          options?.actionId && !options.startupRun ? 'running' : undefined,
         ...(options?.startupRun ? { startupRun: options.startupRun } : {}),
       };
       return {
@@ -117,6 +160,25 @@ export const useTerminalStore = create<TerminalState>((set) => ({
         activeTabByWorkspace: {
           ...state.activeTabByWorkspace,
           [workspaceId]: active,
+        },
+      };
+    }),
+
+  setActionStatus: (workspaceId, tabId, actionStatus) =>
+    set((state) => {
+      const tabs = state.tabsByWorkspace[workspaceId];
+      if (
+        !tabs?.some(
+          (tab) => tab.id === tabId && tab.actionStatus !== actionStatus,
+        )
+      )
+        return state;
+      return {
+        tabsByWorkspace: {
+          ...state.tabsByWorkspace,
+          [workspaceId]: tabs.map((tab) =>
+            tab.id === tabId ? { ...tab, actionStatus } : tab,
+          ),
         },
       };
     }),

@@ -8,7 +8,7 @@ import { downloadVerified } from '../integrations/verifiedDownload';
 import { claudeCliPath, toolsDir } from '../paths';
 import { executableName } from '../process/platform';
 
-const CLAUDE_VERSION = '2.1.220';
+const CLAUDE_VERSION = '2.1.347';
 const MAX_ARCHIVE_BYTES = 350 * 1024 * 1024;
 
 export interface ClaudeCliAsset {
@@ -21,25 +21,25 @@ const CLAUDE_ASSETS: Record<string, ClaudeCliAsset> = {
   'darwin-x64': {
     url: `https://registry.npmjs.org/@anthropic-ai/claude-code-darwin-x64/-/claude-code-darwin-x64-${CLAUDE_VERSION}.tgz`,
     sha512:
-      'hbuoG+YCo37VzSKzKJ47ymRmt/YjASc3dRcsZtCcftLYdopv8KL889x/IbCl3cfp/VqV2rRDZ0f3aUDpHUFweQ==',
+      '/DnqETn7XRank98J6cdBhJxbkkioY0FLhwmqTMJNN0eRw8N8j9qBLzbtIvV9ePqRgbkKXsP6T0JetosC3xD3sA==',
     binaryName: 'claude',
   },
   'darwin-arm64': {
     url: `https://registry.npmjs.org/@anthropic-ai/claude-code-darwin-arm64/-/claude-code-darwin-arm64-${CLAUDE_VERSION}.tgz`,
     sha512:
-      'rmtd41Bf+n+YnhjSjtQ8WG5qy8KKogUp3YRfQrkLsTgPUD0H3j869rBInBJT3SHrKQ0hLghQLGM73CC1C+USLQ==',
+      '32whkcx3Zi5qJvZfdx3HneraI36Ch3ET7YgpXIAHRYHkhSIAbWfZ2YANTw7zAOFiNcAfD6eMORQHuZy0DfJMAQ==',
     binaryName: 'claude',
   },
   'linux-x64': {
     url: `https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-${CLAUDE_VERSION}.tgz`,
     sha512:
-      '3CGFCnI0gpgsqNeJruFALBDGJaKXOuok3alQEg56ty2yOPpIrOx/r2Y0+T4uhJl7kP5Hzw4IFkxo4DZKWvzQ7Q==',
+      '13ZShVMwoWtibYvT+gl3wEDTiwkFo1sVYtXRWNKirgxkgtxa298K0ycR2L200qy3SGQpaYur4+D7V2FqAKfmSQ==',
     binaryName: 'claude',
   },
   'win32-x64': {
     url: `https://registry.npmjs.org/@anthropic-ai/claude-code-win32-x64/-/claude-code-win32-x64-${CLAUDE_VERSION}.tgz`,
     sha512:
-      'UGrjH8cGhC6PzhTyZSdgf/RpKxpfk9XJZ/RT/wsG2AJg9yEJLjLg6/TrnlL8RFbEv6Zahu0Quytc02UOpA/GiA==',
+      'vzXroKHb0puGbXM+di816WKxdRh307fgvvjmxJKVCR31XqQkgHBW4wSZHAdmRS7nMta+VpZT68+aNmbwk72a8g==',
     binaryName: 'claude.exe',
   },
 };

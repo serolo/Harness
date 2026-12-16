@@ -149,7 +149,10 @@ import { emitAll } from './events';
 import { installQmd, qmdStatus } from '../knowledge/qmd';
 import { snapshotDigest } from '../db/repos/agentRuns';
 import { sanitizeErrorMessage } from '../security/sanitize-error';
-import { terminalActionsForScripts } from './terminalActions';
+import {
+  resolveTerminalAction,
+  terminalActionsForScripts,
+} from './terminalActions';
 
 /** Control channel the renderer invokes to begin a scoped stream. */
 const STREAM_START_CHANNEL = 'stream:start';
@@ -1975,9 +1978,11 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
   // raw shell output. Data is buffered until `started` is sent (started-first guarantee,
   // mirroring `turn:start`). Async work runs in an IIFE; failures route to `sink.error`.
   'pty:open': (arg, ctx, sink) => {
+    const controller = new AbortController();
+    let ptyId: string | undefined;
     void (async () => {
       try {
-        if (typeof arg.workspaceId !== 'string' || arg.workspaceId === '') {
+        if (typeof arg?.workspaceId !== 'string' || arg.workspaceId === '') {
           throw new AppError('invalid_input', 'workspaceId is required');
         }
         const workspace = await ctx.workspaces.get(arg.workspaceId);
@@ -1986,7 +1991,7 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
             workspaceId: arg.workspaceId,
           });
         }
-        if (!workspace.worktreePath) {
+        if (!workspace.worktreePath || workspace.status === 'archived') {
           throw new AppError(
             'conflict',
             'workspace has no worktree (archived?)',
@@ -1997,6 +2002,10 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
         }
 
         const settings = await settingsForProject(ctx, workspace.projectId);
+        const action =
+          arg.actionId === undefined
+            ? undefined
+            : resolveTerminalAction(settings.scripts, arg.actionId);
         const env = buildEnv({
           worktreePath: workspace.worktreePath,
           name: workspace.name,
@@ -2015,16 +2024,22 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
           error: (e) => sink.error(e),
         };
 
-        const ptyId = await ctx.pty.spawn(
+        ptyId = await ctx.pty.spawn(
           {
             workspaceId: arg.workspaceId,
             cwd: workspace.worktreePath,
             env,
             cols: arg.cols,
             rows: arg.rows,
+            actionCommand: action?.command,
+            signal: controller.signal,
           },
           ptySink,
         );
+        if (controller.signal.aborted) {
+          ctx.pty.kill(ptyId);
+          return;
+        }
         ctx.telemetry.capture('terminal started');
         sink.push({ kind: 'started', ptyId });
         started = true;
@@ -2033,6 +2048,10 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
         sink.error(toAppError(e));
       }
     })();
+    return () => {
+      controller.abort();
+      if (ptyId) ctx.pty.kill(ptyId);
+    };
   },
 
   // Start a configured run script in a workspace's worktree. Resolves the workspace +
@@ -3365,8 +3384,7 @@ export function registerIpc(ctx: AppContext): void {
   });
 
   // terminal:listActions — user-authored commands that can be launched in a named
-  // interactive workspace terminal. This is read-only; execution still goes through
-  // the existing pty:write boundary after the terminal reports that it has started.
+  // interactive workspace terminal. Execution resolves the selected ID in pty:open.
   handle('terminal:listActions', async (req) => {
     if (typeof req.workspaceId !== 'string' || req.workspaceId === '') {
       throw new AppError('invalid_input', 'workspaceId is required');

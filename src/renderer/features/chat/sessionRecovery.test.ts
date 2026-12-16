@@ -56,6 +56,41 @@ describe('missing-session recovery', () => {
     expect(result).toEqual({ prompt: 'Continue', recovered: false });
   });
 
+  it('retains the interrupted request and latest progress when assistant output exceeds the limit', () => {
+    const request = 'Inspect the failing tests. Do not edit files or commit.';
+    const progress = 'Last checked the database tests.';
+    const result = prepareSessionRecoveryPrompt(
+      'Continue the interrupted task',
+      [
+        {
+          ...turn([
+            { kind: 'user_message', text: request },
+            { kind: 'text', delta: '"\\'.repeat(30_000) + progress },
+          ]),
+          status: 'interrupted',
+        },
+      ],
+      null,
+    );
+    const transcript = result.prompt.match(
+      /<recovered_conversation_json>\n([\s\S]*?)\n<\/recovered_conversation_json>/,
+    )?.[1];
+    expect(transcript).toBeDefined();
+    expect(transcript!.length).toBeLessThanOrEqual(
+      SESSION_RECOVERY_TRANSCRIPT_LIMIT,
+    );
+    const messages = JSON.parse(transcript!) as {
+      role: string;
+      content: string;
+    }[];
+    expect(messages.map((message) => message.role)).toEqual([
+      'user',
+      'assistant',
+    ]);
+    expect(messages[0]?.content).toBe(request);
+    expect(messages[1]?.content.endsWith(progress)).toBe(true);
+  });
+
   it('keeps the serialized recovery transcript within its hard limit', () => {
     const result = prepareSessionRecoveryPrompt(
       'Continue',

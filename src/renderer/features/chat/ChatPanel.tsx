@@ -11,6 +11,7 @@ import {
   useState,
 } from 'react';
 import {
+  CirclePause,
   Copy,
   FileText,
   GitPullRequest,
@@ -23,7 +24,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { Tooltip } from '@renderer/components/ui';
+import { Button, Tooltip } from '@renderer/components/ui';
 import { invoke, onEvent } from '@renderer/ipc';
 import type { PrSummary } from '@shared/github';
 import type { ChatContextRecord } from '@shared/models';
@@ -99,6 +100,9 @@ interface ChatContext {
 
 /** A tab id: a persisted chat-context id, a `task:<id>` tab, or a `file:<path>` tab. */
 type ActiveTab = string;
+
+const RESUME_PROMPT =
+  'Continue the interrupted task. Check the current workspace and saved progress first. Avoid repeating completed actions.';
 
 /** Map a persisted `ChatContextRecord` onto the panel's tab shape. */
 function toChatContext(record: ChatContextRecord): ChatContext {
@@ -546,16 +550,26 @@ export function ChatPanel({
   const [editingContextId, setEditingContextId] = useState<string | null>(null);
   const [contextNameDraft, setContextNameDraft] = useState('');
   const setActivityContext = useChatStore((state) => state.setActivityContext);
-  const streamingTurnIds = new Set(
-    turns
-      .filter((turn) => turn.status === 'streaming')
-      .map((turn) => turn.turnId),
-  );
-  const busyManualContextIds = new Set(
-    turns
-      .filter((turn) => turn.status === 'streaming' && turn.contextId != null)
-      .map((turn) => turn.contextId),
-  );
+  const streamingTurnIds = new Set<string>();
+  const busyManualContextIds = new Set<string>();
+  const latestManualTurns = new Map<string, RenderedTurn>();
+  for (const turn of turns) {
+    if (turn.contextId) latestManualTurns.set(turn.contextId, turn);
+    if (turn.status !== 'streaming') continue;
+    streamingTurnIds.add(turn.turnId);
+    if (turn.contextId) busyManualContextIds.add(turn.contextId);
+  }
+  const canResume = (contextId: string): boolean => {
+    const latest = latestManualTurns.get(contextId);
+    return (
+      !contextId.startsWith('task:') &&
+      !busyManualContextIds.has(contextId) &&
+      latest?.status === 'interrupted' &&
+      latest.events.some(
+        (event) => event.kind === 'user_message' && event.text.trim() !== '',
+      )
+    );
+  };
   const isContextBusy = (context: ChatContext): boolean =>
     context.id.startsWith('task:')
       ? context.turnIds.some((turnId) => streamingTurnIds.has(turnId))
@@ -1150,6 +1164,22 @@ export function ChatPanel({
       : undefined;
   const isActiveContextBusy =
     activeContext !== undefined && isContextBusy(activeContext);
+  const latestTurn = contextTurns.at(-1);
+  const sendFollowUp = (message: string): Promise<void> => {
+    const prepared = promptForActiveContext(message);
+    return sendTurn(
+      prepared.prompt,
+      [],
+      latestTurn?.mode ?? 'default',
+      latestTurn?.harness,
+      // Omitting a missing session would let main resume another chat in this workspace.
+      contextSessionId ?? null,
+      latestTurn?.model,
+      undefined,
+      activeContextId,
+      prepared.recovered ? message : undefined,
+    );
+  };
   const nameContextFromFirstMessage = (message: string): void => {
     if (
       activeContext === undefined ||
@@ -1284,6 +1314,7 @@ export function ChatPanel({
           {chatContexts.map((context, index) => {
             const selected = activeTab === context.id;
             const busy = isContextBusy(context);
+            const interrupted = canResume(context.id);
             return (
               <div
                 key={context.id}
@@ -1295,6 +1326,9 @@ export function ChatPanel({
                 data-testid={index === 0 ? 'chat-tab' : 'chat-context-tab'}
                 role="tab"
                 aria-selected={selected}
+                aria-label={
+                  interrupted ? `${context.label} — interrupted` : undefined
+                }
               >
                 {editingContextId === context.id ? (
                   <input
@@ -1316,17 +1350,21 @@ export function ChatPanel({
                   <button
                     type="button"
                     className="h-full min-w-0 flex-1 truncate text-center"
-                    title={`${context.label} — double-click to rename`}
+                    title={`${context.label}${interrupted ? ' — Work interrupted' : ''} — double-click to rename`}
                     onClick={() => selectChatTab(context.id)}
                     onDoubleClick={() => beginRenameContext(context)}
                   >
                     {context.label}
                   </button>
                 )}
-                {!selected || busy ? (
+                {!selected || busy || interrupted ? (
                   <span
                     className={`absolute right-3 h-2 w-2 rounded-full transition-opacity group-hover:opacity-0 ${
-                      busy ? 'animate-pulse bg-accent' : 'bg-fg-3'
+                      busy
+                        ? 'animate-pulse bg-accent'
+                        : interrupted
+                          ? 'bg-warn'
+                          : 'bg-fg-3'
                     }`}
                     data-testid="chat-tab-status"
                     aria-hidden="true"
@@ -1461,22 +1499,7 @@ export function ChatPanel({
               jiraStatusColors={jiraSettings.statusColors}
               onOpenFile={openFile}
               isBusy={isActiveContextBusy}
-              onAnswerQuestion={(answer) =>
-                (() => {
-                  const prepared = promptForActiveContext(answer);
-                  return sendTurn(
-                    prepared.prompt,
-                    [],
-                    contextTurns.at(-1)?.mode ?? 'default',
-                    contextTurns.at(-1)?.harness,
-                    contextSessionId,
-                    contextTurns.at(-1)?.model,
-                    undefined,
-                    activeContextId,
-                    prepared.recovered ? answer : undefined,
-                  );
-                })()
-              }
+              onAnswerQuestion={sendFollowUp}
               onApprovePlan={() => {
                 setDefaultModeRevision((revision) => revision + 1);
                 const approval =
@@ -1499,6 +1522,37 @@ export function ChatPanel({
             />
             <WorkspaceCreationTerminal workspaceId={workspaceId} />
             <WorkspaceArchiveTerminal workspaceId={workspaceId} />
+            {activeContextId && canResume(activeContextId) ? (
+              <div className="px-6">
+                <div className="mx-auto flex w-full max-w-[1120px] items-center gap-3 rounded-3 border border-border-1 bg-surface-panel px-4 py-3">
+                  <CirclePause
+                    className="h-5 w-5 shrink-0 text-warn"
+                    aria-hidden
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium text-fg-1">
+                      Work interrupted
+                    </p>
+                    <p className="text-xs text-fg-2">
+                      Resume asks the agent to check saved progress before
+                      continuing.
+                      {latestTurn?.mode === 'plan'
+                        ? ' Plan mode stays on.'
+                        : null}
+                      {latestTurn?.mode === 'auto_accept'
+                        ? ' Auto-accept stays on.'
+                        : null}
+                    </p>
+                  </div>
+                  <Button
+                    variant="primary"
+                    onClick={() => void sendFollowUp(RESUME_PROMPT)}
+                  >
+                    Resume
+                  </Button>
+                </div>
+              </div>
+            ) : null}
             <Composer
               isBusy={isActiveContextBusy}
               disabled={activeContext === undefined}

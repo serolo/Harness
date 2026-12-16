@@ -1,6 +1,11 @@
 # Chat session continuity
 
 - Resume a manual chat from its latest persisted provider `sessionId`.
+- Offer Resume only for an idle manual tab whose latest turn is interrupted and has
+  a saved user message. Starting or reopening Harness must never send a follow-up.
+  An explicit click asks the agent to check progress in the original mode and model,
+  preserving the composer draft. Send `sessionId: null` when the id is missing to
+  prevent the workspace-wide session fallback from selecting another chat.
 - If historical turns exist but the latest turn has no provider session id, the next
   request must use `prepareSessionRecoveryPrompt`: replay only user/assistant text,
   preserve role boundaries, keep the recovery transcript bounded, and leave the visible
@@ -33,6 +38,10 @@
 - Context capacity comes from explicit curated-model metadata and the turn that supplied the latest
   provider snapshot. Unknown/custom capacity stays unknown (no fabricated percentage or full bar),
   while provider compactions render as transcript markers and remain summarized in the popover.
+- Claude's first measured input includes loaded instructions, the prompt, tools and cached tokens.
+  Keep it separate from the latest context size. An `inputOnly` snapshot replaces the previous
+  request's entire footprint and never contributes to live cost. A compaction boundary replaces
+  stale usage with `postTokens` until the next snapshot. Ignore synthetic zero-usage local commands.
 - While a turn is streaming, price each provider usage checkpoint and add it to the composer total;
   replace those provisional contributions with the persisted terminal turn cost at completion.
   Claude assistant snapshots and Codex app-server `thread/tokenUsage/updated` increments are the

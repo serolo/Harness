@@ -179,7 +179,7 @@ function appendCapturedStdout(
   fake: {
     spawnOptions: () => RawPtySpawnOptions | undefined;
   },
-  chunk: string,
+  chunk: string | Buffer,
 ): void {
   const stdout = fake.spawnOptions()?.env?.['HARNESS_AGENT_STDOUT'];
   if (stdout === undefined) {
@@ -407,6 +407,34 @@ describe('Claude Code adapter — MCP passthrough (settings → .mcp.json)', () 
     expect(args).not.toContain('--mcp-config');
   });
 
+  it('requests early input usage while preserving native instruction discovery and inherited compaction', () => {
+    const args = buildArgs(opts([]));
+    expect(args).toContain('--include-partial-messages');
+    for (const flag of [
+      '--bare',
+      '--safe-mode',
+      '--setting-sources',
+      '--system-prompt',
+      '--autocompact',
+      '--settings',
+    ]) {
+      expect(args).not.toContain(flag);
+    }
+  });
+
+  it('merges the auto-compact window with the existing hook overlay on resume', () => {
+    const args = buildArgs(
+      opts([], { sessionId: 'existing', claudeAutoCompactWindow: 400_000 }),
+      undefined,
+      { command: '/bin/sh', args: ['/private/run-1/activity.sh'] },
+    );
+    expect(args.filter((arg) => arg === '--settings')).toHaveLength(1);
+    expect(JSON.parse(args[args.indexOf('--settings') + 1]!)).toMatchObject({
+      autoCompactWindow: 400_000,
+      hooks: { SessionStart: expect.any(Array) },
+    });
+  });
+
   it('passes Chrome as one native flag only when the prepared turn enables it', () => {
     const enabled = buildArgs(opts([], { chromeEnabled: true }));
     const disabled = buildArgs(opts([], { chromeEnabled: false }));
@@ -505,6 +533,43 @@ describe('Claude Code adapter — PTY JSON stream fallback', () => {
       { kind: 'turn_end', usage: { inputTokens: 1, outputTokens: 2 } },
     ]);
     expect(rec.endCount()).toBe(1);
+  });
+
+  it('preserves split UTF-8 across PTY polls and drains large final records without a newline', async () => {
+    const fake = fakeSpawner();
+    const rec = recordingSink();
+    await new ClaudeCodeHarness(fake.spawner).startTurn(opts([]), rec.sink);
+    const text = '📚' + 'a'.repeat(140_000);
+    const record = Buffer.from(
+      JSON.stringify({
+        type: 'assistant',
+        message: { content: [{ type: 'text', text }] },
+      }),
+    );
+    const split = record.indexOf('📚') + 2;
+    try {
+      appendCapturedStdout(
+        fake,
+        Buffer.concat([
+          Buffer.from('{"type":"system","subtype":"init","model":"sonnet"}\n'),
+          record.subarray(0, split),
+        ]),
+      );
+      // The first complete record proves the poll read up to the split.
+      await vi.waitFor(() =>
+        expect(rec.events).toContainEqual({
+          kind: 'model_info',
+          model: 'sonnet',
+        }),
+      );
+      appendCapturedStdout(fake, record.subarray(split));
+    } finally {
+      fake.exit(0);
+    }
+    const messages = rec.events.filter((event) => event.kind === 'text');
+    expect(messages).toHaveLength(1);
+    expect(messages[0]?.delta.slice(0, 2)).toBe('📚');
+    expect(messages[0]?.delta).toBe(text);
   });
 
   it('uses --resume without allocating a competing fresh session id', async () => {

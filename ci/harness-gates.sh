@@ -59,7 +59,7 @@ run_gate() {
       ;;
     build)
       echo "==> build (electron-vite build)"
-      npx electron-vite build
+      npm run build
       ;;
     dispatch_isolation)
       # Phase 11 invariant: a human ALWAYS merges — `pr:merge` must be provably unreachable

@@ -32,6 +32,9 @@ is scaffolded so later phases build on frozen signatures.
 
 ## Toolchain house rules
 
+- Use `npm run build` for checks and packaging. It gives Electron Vite a 6 GiB old-space
+  limit for the renderer and source maps without changing Node settings for other steps.
+
 - **npm**, not yarn (`package-lock.json`). Tests are Vitest-under-Electron:
   `node scripts/vitest-electron.mjs run <file>`; files are `*.test.ts(x)`. E2E is Playwright.
 - **`execa` is v9 (ESM-only)** — `import { execa }`, never `require()` it, and don't downgrade to

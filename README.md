@@ -53,10 +53,28 @@ into a set of focused workspaces:
 | Review | Browse changed files in a Monaco diff, filter by commit, add inline comments, send feedback to an agent, and create turn checkpoints. |
 | Delivery | Commit and push changes, open pull requests, inspect checks and review threads, fix failures with an agent, and merge when ready. |
 | Tasks and automation | Queue or schedule agent work with per-task model, effort, mode, and agent snapshots. |
+| Browser | Test a site beside chat with Claude Code or Codex and review a reusable validation path. |
 | Project knowledge | Search local project knowledge, inject bounded context into turns, and review proposed knowledge updates. |
 
 Harness also includes a command palette, configurable themes and notifications, usage views, layered
 project settings, deep links, and signed in-app updates.
+
+### Validate a web app in Harness
+
+To use Chrome instead, turn on **Settings → Agents → Disable built-in browser**. This closes the temporary page and hides Browser in every workspace. Starting with your next manual Claude Code message outside plan and read-only modes, Harness passes `--chrome`. Codex loses access to the built-in browser and cannot use this extension. Turn the switch off to restore Browser. If you previously enabled **Claude in Chrome**, the switch is already on.
+
+Chrome uses your signed-in browser session. Install the [Claude in Chrome extension and sign in to Claude Code](https://code.claude.com/docs/en/chrome#prerequisites) with `/login`. An API key alone cannot connect the extension.
+
+Harness omits Chrome tool inputs and results from chat history. On Chrome turns, it also omits results it cannot match to a tool call, since those may contain private page data. Anything you or Claude write in a message can still appear in the transcript.
+
+With the built-in browser enabled (the default), follow these steps.
+
+1. Ask Claude Code or Codex to validate a site in the active workspace chat. For example, “Open http://localhost:3000/checkout, sign in with the test account and verify checkout. Stop before payment.” The agent's first navigation opens **Browser** beside chat. No setup click is needed. This works for manual chat messages outside plan and read-only modes.
+2. The agent can inspect controls, navigate within the site, click, fill text and password fields and check visible text in the same turn. You can also open the globe in the titlebar and enter an HTTP or HTTPS address yourself. The panel uses temporary cookies and storage. Choose **Pause sharing** before opening a site to sign in manually. Credentials given to an agent may appear in chat or provider history.
+3. **Pause sharing** stops access until you choose **Resume sharing** or open a new panel. Hiding the page or reviewing steps ends the current turn's access. Returning to the page makes it available for new messages unless paused. Access does not follow redirects to another origin. Closing the panel, switching tools or changing chats discards the temporary session. A later message can open a fresh session.
+4. To reuse a path, enable **Project knowledge** for the repo in Settings. Before closing Browser, select the step count, check the path for private details, add a title and optional expected result, and select **Propose to Knowledge**. Open **More → Knowledge → Review** to approve or reject it.
+
+Harness keeps up to 40 recent steps. The path includes route patterns, control types, short test IDs or positions when available, and check outcomes. It omits typed values, page text, hosts, query strings and fragments. Check route names, test IDs and your notes before saving. With knowledge search and context enabled, later shared turns can look up approved paths on demand. Agents still need to verify the current page.
 
 ## How it works
 
@@ -119,6 +137,7 @@ bindings need to be rebuilt later, run `npm run rebuild`.
 | Command | Purpose |
 | --- | --- |
 | `npm run dev` | Start Electron and Vite in development mode. |
+| `npm run tauri:dev` | Start the [disposable Tauri shell](spikes/tauri-dev-shell/README.md) with a synthetic project. See [supported routes and remaining work](docs/tauri-route-parity.md#remaining-development-work). |
 | `npm run build` | Build the main, preload, and renderer targets. |
 | `npm run test` | Run Vitest through the Electron test harness. |
 | `npm run test:e2e` | Run Playwright end-to-end tests against the built app. |

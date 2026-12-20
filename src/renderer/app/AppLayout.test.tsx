@@ -11,6 +11,7 @@ import {
 
 import { AppLayout } from '@renderer/app/AppLayout';
 import { Providers } from '@renderer/app/providers';
+import * as transport from '@renderer/ipc/transport';
 
 /** Minimal shape of the bits of `window.api` the renderer touches in Phase 1. */
 interface ApiStub {
@@ -57,6 +58,104 @@ afterEach(() => {
 describe('AppLayout structure', () => {
   beforeEach(() => {
     installApi();
+  });
+
+  it.each([
+    'disposableFixtureDiff',
+    'disposableFixtureGitWorkbench',
+    'disposableFixtureGitStaging',
+  ] as const)(
+    'leaves saved tools, chat, keyboard actions and event effects dormant in %s',
+    async (flag) => {
+      window.localStorage.setItem('harness.layout.rightPaneOpen', 'true');
+      const api = installApi();
+      const { invoke, onEvent, subscribeStream, getPathForFile } =
+        transport.getRendererTransport();
+      vi.spyOn(transport, 'getRendererTransport').mockReturnValue({
+        invoke,
+        onEvent,
+        subscribeStream,
+        getPathForFile,
+        [flag]: true,
+      });
+      render(
+        <Providers loadRuntimeTheme={false}>
+          <AppLayout />
+        </Providers>,
+      );
+      await screen.findByText('Select a workspace to review changes.');
+      fireEvent.keyDown(window, { key: 'k', metaKey: true });
+      fireEvent.keyDown(window, { key: 't', metaKey: true });
+      for (const name of [
+        'right-pane',
+        'right-tool-git',
+        'right-tool-terminal',
+        'open-app-menu',
+        'chat-panel',
+        'command-palette',
+      ]) {
+        expect(screen.queryByTestId(name)).not.toBeInTheDocument();
+      }
+      expect(window.localStorage.getItem('harness.layout.rightPaneOpen')).toBe(
+        'true',
+      );
+      expect(api.invoke.mock.calls.map(([channel]) => channel)).toEqual([
+        'project:list',
+      ]);
+      expect(api.on).not.toHaveBeenCalled();
+      expect(api.stream).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not reopen workspace tools from saved layout in the viewing-only chat fixture', () => {
+    window.localStorage.setItem('harness.layout.rightPaneOpen', 'true');
+    const api = installApi();
+    const { invoke, onEvent, subscribeStream, getPathForFile } =
+      transport.getRendererTransport();
+    vi.spyOn(transport, 'getRendererTransport').mockReturnValue({
+      invoke,
+      onEvent,
+      subscribeStream,
+      getPathForFile,
+      disposableSettings: true,
+      disposableFixtureChat: true,
+    });
+    render(
+      <Providers>
+        <AppLayout />
+      </Providers>,
+    );
+    for (const tool of ['terminal', 'git', 'browser', 'files', 'activity']) {
+      expect(
+        screen.queryByTestId(`right-tool-${tool}`),
+      ).not.toBeInTheDocument();
+    }
+    expect(screen.queryByTestId('right-pane')).not.toBeInTheDocument();
+    expect(api.stream).not.toHaveBeenCalled();
+  });
+
+  it('keeps the Electron browser out of the disposable workspace tools and event feed', () => {
+    const api = installApi();
+    const { invoke, onEvent, subscribeStream, getPathForFile } =
+      transport.getRendererTransport();
+    vi.spyOn(transport, 'getRendererTransport').mockReturnValue({
+      invoke,
+      onEvent,
+      subscribeStream,
+      getPathForFile,
+      disposableSettings: true,
+    });
+    render(
+      <Providers>
+        <AppLayout />
+      </Providers>,
+    );
+    expect(screen.queryByTestId('right-tool-browser')).not.toBeInTheDocument();
+    expect(screen.getByTestId('right-tool-terminal')).toBeInTheDocument();
+    expect(api.on).not.toHaveBeenCalledWith(
+      'browser:reveal',
+      expect.any(Function),
+    );
   });
 
   it('renders Open in first, distinct live and metrics actions, and keeps Tasks in More', () => {
@@ -263,6 +362,30 @@ describe('AppLayout structure', () => {
     expect(screen.queryByTestId('right-pane')).not.toBeInTheDocument();
   });
 
+  it('keeps the complete layout but unmounts ordinary review while its tool is hidden', async () => {
+    const { invoke, onEvent, subscribeStream, getPathForFile } =
+      transport.getRendererTransport();
+    const review = {
+      invoke,
+      onEvent,
+      subscribeStream,
+      getPathForFile,
+      disposableWorkspaceReview: true as const,
+    };
+    vi.spyOn(transport, 'getRendererTransport').mockReturnValue(review);
+    render(
+      <Providers loadRuntimeTheme={false}>
+        <AppLayout />
+      </Providers>,
+    );
+    fireEvent.click(screen.getByTestId('right-tool-files'));
+    expect(screen.getByTestId('right-panel-header')).toHaveTextContent('Files');
+    await screen.findByTestId('diff-panel');
+    fireEvent.click(screen.getByTestId('right-tool-more'));
+    fireEvent.click(screen.getByTestId('right-tool-tasks'));
+    expect(screen.queryByTestId('diff-panel')).toBeNull();
+    expect(screen.getByTestId('right-tasks-pane')).toBeInTheDocument();
+  });
   it('shows one full-height right tool at a time and routes Files to All Files', async () => {
     render(
       <Providers>

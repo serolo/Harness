@@ -712,6 +712,30 @@ describe('Codex adapter — buildArgs', () => {
     }
   });
 
+  it('runs the private MCP launcher with injected Node and no Electron mode', () => {
+    const prepared = prepareCodexMcpConfig(
+      [{ name: 'fixture', command: 'fixture-server' }],
+      { executable: '/app/node', kind: 'node' },
+    );
+    try {
+      const parsed = parseToml(prepared.override!) as {
+        mcp_servers: Record<
+          string,
+          { command: string; args: string[]; env: Record<string, string> }
+        >;
+      };
+      const proxy = parsed.mcp_servers.fixture;
+
+      expect(proxy?.command).toBe('/app/node');
+      expect(proxy?.args).toHaveLength(1);
+      expect(proxy?.args[0]).toMatch(/mcp-launcher\.js$/);
+      expect(proxy?.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+      expect(proxy?.env.HARNESS_MCP_LAUNCH_CONFIG).toBeDefined();
+    } finally {
+      prepared.cleanup();
+    }
+  });
+
   it('quotes provider configuration so names and values remain inert TOML data', () => {
     const servers: McpServerConfig[] = [
       {

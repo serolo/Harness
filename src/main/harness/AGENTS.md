@@ -74,9 +74,10 @@
   IDs, or raw errors. Preserve the completed span context only until the detached turn-end hook
   claims it; checkpoint, diff, checks, and knowledge spans must use that explicit parent without
   exporting the durable turn ID.
-- Claude-in-Chrome is user-owned browser authority: default it off, read the opt-in only from the
-  global user settings snapshot, and pass `--chrome` only to manual Claude Code turns. Project layers,
-  scheduled tasks, meta agents, Codex, and Cursor must never activate it.
+- Capture the global `agent.claudeChromeEnabled` opt-in at send time. It defaults off. When on,
+  skip embedded browser access for every provider and pass `--chrome` only to manual Claude Code
+  turns outside plan and read-only modes. Project layers, scheduled tasks, meta agents, Codex,
+  and Cursor must never activate Chrome. Never switch browsers during preparation.
 - Manual Claude turns receive the Harness-owned `harness-progress` MCP server and checklist guidance
   for multi-step work. Normalize its `update_tasks` calls into `todo_update` events that drive the
   inline Tasks card. Keep simple one-step answers checklist-free, and do not inject the server into
@@ -108,3 +109,14 @@
   disposable directory, and enforces time/output/schema/event bounds plus shutdown cleanup. Any tool,
   file, question, permission, or session event aborts it. It has no recorder, turn instrumentation,
   billing, knowledge, delegation, scheduler, meta-agent, Chrome, resume, attachment, or post-turn hook.
+- When the built-in browser is enabled, reserve the private `harness-browser` MCP server for manual Claude and Codex turns.
+  At send time capture the visible grant or the ability to open an empty panel on first
+  navigation. Workspace chats with this integration suppress Claude's native Chrome flag
+  even before the panel opens or if the broker fails to start. Plan and
+  read-only turns cannot receive the broker. No project or provider settings grant access.
+- Keep browser credentials in the existing private provider configuration. Revoke the
+  per-turn socket on discard, rejection, interrupt, terminal events, stream close, startup
+  failure and shutdown. Project only coarse browser activity into the Harness transcript.
+  Never persist browser tool arguments or page results there. Apply the same filtering to
+  Claude in Chrome. Its results have no Harness marker, so omit unmatched tool results on
+  Chrome turns, including those received after a terminal candidate or cache eviction.

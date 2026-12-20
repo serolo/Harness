@@ -1,0 +1,20 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": false,
+    "declaration": false,
+    "declarationMap": false,
+    "allowJs": true,
+    "noEmit": true,
+    "paths": { "@shared/*": ["../src/shared/*"] },
+    "types": ["node"]
+  },
+  "include": [
+    "benchmark-desktop.ts",
+    "benchmark-provenance.ts",
+    "benchmark-scenarios.ts",
+    "tauri-benchmark-compare.ts",
+    "../spikes/tauri-promotion/ownership/*.ts",
+    "../spikes/tauri-promotion/credential-proof/*.ts"
+  ]
+}

@@ -89,8 +89,14 @@ const migrations: readonly Migration[] = [
   migration0028Reserved,
 ];
 
+/** Latest schema understood by this binary, derived from the append-only registry. */
+export const LATEST_SCHEMA_VERSION = Math.max(
+  0,
+  ...migrations.map((migration) => migration.version),
+);
+
 /** Read the current schema version from `PRAGMA user_version`. */
-function getUserVersion(db: SqliteDb): number {
+export function getUserVersion(db: SqliteDb): number {
   // pragma() returns [{ user_version: N }] for a value pragma.
   const row = db.pragma('user_version', { simple: true });
   return typeof row === 'number' ? row : 0;

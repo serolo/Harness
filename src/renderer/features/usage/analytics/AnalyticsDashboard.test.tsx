@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -434,5 +435,129 @@ describe('AnalyticsDashboard', () => {
     expect(
       screen.getByText(/affects every project and workspace/i),
     ).toBeVisible();
+  });
+});
+
+describe('disposable analytics overview', () => {
+  const scope = { kind: 'all' } as const;
+  const props = {
+    scope,
+    scopeLabel: 'Harness usage',
+    startAt: 10,
+    endAt: 20,
+    overviewOnly: true,
+  };
+  const query = {
+    scope,
+    startAt: 10,
+    endAt: 20,
+    comparison: 'previous_period',
+  };
+
+  function data(turns: number): LocalAnalyticsDashboard {
+    return {
+      ...overview(),
+      scope,
+      range: { startAt: 10, endAt: 20 },
+      previousRange: { startAt: 0, endAt: 10 },
+      metrics: [
+        {
+          metricId: 'turns.total',
+          evidence: 'measured',
+          unit: 'count',
+          value: turns,
+          coverage: {
+            eligible: turns,
+            observed: turns,
+            status: turns ? 'complete' : 'unavailable',
+            percentage: turns ? 100 : 0,
+          },
+        },
+        {
+          metricId: 'tokens.input',
+          evidence: 'measured',
+          unit: 'tokens',
+          value: turns ? 371 : null,
+          coverage: {
+            eligible: turns,
+            observed: turns ? 3 : 0,
+            status: turns ? 'partial' : 'unavailable',
+            percentage: turns ? 75 : 0,
+          },
+        },
+      ],
+      periodComparisons: [
+        {
+          metricId: 'turns.total',
+          unit: 'count',
+          current: turns,
+          previous: 2,
+          delta: turns - 2,
+        },
+      ],
+    };
+  }
+
+  it('renders actual measured cards, coverage, unavailable evidence and period values without unsupported controls', async () => {
+    const invoke = vi.fn().mockResolvedValue(data(4));
+    installApi(invoke);
+    render(<AnalyticsDashboard {...props} />);
+
+    const turns = await screen.findByTestId('metric-turns.total');
+    expect(within(turns).getByText('4')).toBeVisible();
+    expect(screen.getByRole('status')).toHaveTextContent(/overview loaded/i);
+    const input = screen.getByTestId('metric-tokens.input');
+    expect(within(input).getByText('371')).toBeVisible();
+    expect(input).toHaveTextContent('3 of 4 observed · 75% coverage');
+    expect(screen.getByLabelText('Evidence guide')).toHaveTextContent(
+      'Estimates',
+    );
+    expect(
+      screen.getByLabelText('Unavailable provider signals'),
+    ).toHaveTextContent('Provider-native signal is unavailable.');
+    const table = screen.getByRole('table', {
+      name: 'Previous-period comparison data',
+    });
+    expect(
+      within(table)
+        .getAllByRole('cell')
+        .slice(1)
+        .map((cell) => cell.textContent),
+    ).toEqual(['4', '2', '+2']);
+    expect(screen.queryAllByRole('tab', { hidden: true })).toHaveLength(0);
+    expect(screen.queryAllByRole('button', { hidden: true })).toHaveLength(0);
+    expect(invoke.mock.calls).toEqual([['observability:dashboard', query]]);
+  });
+
+  it('hides raw failures and zeroes until an explicit retry finds no eligible turns despite populated count metrics', async () => {
+    const failed = deferred<LocalAnalyticsDashboard>();
+    const retry = deferred<LocalAnalyticsDashboard>();
+    const invoke = vi
+      .fn()
+      .mockReturnValueOnce(failed.promise)
+      .mockReturnValueOnce(retry.promise);
+    installApi(invoke);
+    const { rerender } = render(<AnalyticsDashboard {...props} />);
+    expect(screen.getByText('Loading local analytics…')).toBeVisible();
+    await act(async () => failed.reject(new Error('sensitive-diagnostic')));
+    expect(screen.getByRole('alert')).toBeVisible();
+    expect(document.body).not.toHaveTextContent(
+      /sensitive-diagnostic|no eligible turns/i,
+    );
+    expect(screen.queryByTestId('metric-turns.total')).toBeNull();
+    rerender(<AnalyticsDashboard {...props} scope={{ kind: 'all' }} />);
+    expect(invoke).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByRole('button', { name: /^retry/i }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('Loading local analytics…')).toBeVisible();
+    await act(async () => retry.resolve(data(0)));
+    expect(screen.getByText(/no eligible turns/i)).toBeVisible();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(invoke.mock.calls).toEqual([
+      ['observability:dashboard', query],
+      ['observability:dashboard', query],
+    ]);
   });
 });

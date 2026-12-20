@@ -26,6 +26,20 @@ import type {
 import type { McpServerConfig } from '@shared/harness';
 import { Badge, Button, Input, Select } from '@renderer/components/ui';
 import type { BadgeTone } from '@renderer/components/ui';
+import { AddRow, RemoveRow } from './EnvironmentRows';
+import {
+  OfflineEnvironmentEditor,
+  type OfflineEnvironmentEditorProps,
+} from './OfflineEnvironmentEditor';
+import {
+  envRecord,
+  mcpDraft,
+  mcpConfig,
+  duplicateMcpEnvKeys,
+  hasDuplicateMcpEnvKeys,
+  type EnvPair,
+  type McpServerDraft,
+} from './environmentPolicy';
 
 export interface RunScriptEditorProps {
   /** The effective (merged) settings — source of the array/record initial values. */
@@ -100,13 +114,34 @@ function Cell({
   );
 }
 
-export function RunScriptEditor({
+type SimulationProps = {
+  simulation: OfflineEnvironmentEditorProps;
+  effective?: never;
+  provenance?: never;
+  onSet?: never;
+};
+
+export function RunScriptEditor(
+  props: RunScriptEditorProps | SimulationProps,
+): React.JSX.Element {
+  return (
+    <section data-testid="run-script-editor">
+      {'simulation' in props ? (
+        <OfflineEnvironmentEditor {...props.simulation} />
+      ) : (
+        <LiveScriptEditor {...props} />
+      )}
+    </section>
+  );
+}
+
+function LiveScriptEditor({
   effective,
   provenance,
   onSet,
 }: RunScriptEditorProps): React.JSX.Element {
   return (
-    <section data-testid="run-script-editor">
+    <>
       <h3 className="px-3 pb-1 pt-3 text-xs font-medium uppercase tracking-caps text-fg-3">
         Scripts &amp; environment
       </h3>
@@ -131,7 +166,7 @@ export function RunScriptEditor({
           onSet={(next) => onSet('mcp', next)}
         />
       </div>
-    </section>
+    </>
   );
 }
 
@@ -245,9 +280,6 @@ function ScriptsEditor({
 
 // --- [env] -------------------------------------------------------------------
 
-/** An env var as an ordered [key, value] pair for stable row editing. */
-type EnvPair = [string, string];
-
 function EnvEditor({
   env,
   layer,
@@ -263,9 +295,7 @@ function EnvEditor({
   /** Serialise the pairs back to a record (last write wins on a duplicate key) + commit. */
   const commit = (pairs: EnvPair[]): void => {
     setDraft(pairs);
-    const record: Record<string, string> = {};
-    for (const [k, v] of pairs) if (k !== '') record[k] = v;
-    onSet(record);
+    onSet(envRecord(pairs));
   };
 
   const patch = (idx: number, slot: 0 | 1, value: string): void => {
@@ -308,43 +338,19 @@ function EnvEditor({
               onChange={(v) => patch(idx, 1, v)}
               onBlur={() => commit(draft)}
             />
-            <Button
-              variant="secondary"
-              size="sm"
-              className="shrink-0 text-2xs text-danger hover:text-danger-hover"
-              data-testid={`env-remove-${idx}`}
-              aria-label={`Remove env var ${idx + 1}`}
-              onClick={() => commit(draft.filter((_, i) => i !== idx))}
-            >
-              ✕
-            </Button>
+            <RemoveRow kind="env" rows={draft} index={idx} onChange={commit} />
           </div>
         ))}
         {draft.length === 0 ? (
           <div className="text-xs text-fg-3">No environment overrides.</div>
         ) : null}
       </div>
-      <Button
-        variant="secondary"
-        size="sm"
-        className="mt-1 text-2xs"
-        data-testid="env-add"
-        onClick={() => commit([...draft, ['', '']])}
-      >
-        + Add variable
-      </Button>
+      <AddRow kind="env" onClick={() => commit([...draft, ['', '']])} />
     </div>
   );
 }
 
 // --- [mcp] -------------------------------------------------------------------
-
-interface McpServerDraft {
-  name: string;
-  command: string;
-  args: string[];
-  env: EnvPair[];
-}
 
 const PLAYWRIGHT_MCP: McpServerDraft = {
   name: 'playwright',
@@ -353,43 +359,6 @@ const PLAYWRIGHT_MCP: McpServerDraft = {
   args: ['-y', '@playwright/mcp@latest'],
   env: [],
 };
-
-function mcpDraft(server: McpServerConfig): McpServerDraft {
-  return {
-    name: server.name,
-    command: server.command,
-    args: server.args ?? [],
-    env: Object.entries(server.env ?? {}),
-  };
-}
-
-function mcpConfig(server: McpServerDraft): McpServerConfig {
-  const env: Record<string, string> = {};
-  for (const [key, value] of server.env) {
-    if (key !== '') env[key] = value;
-  }
-  return {
-    name: server.name,
-    command: server.command,
-    ...(server.args.length === 0 ? {} : { args: server.args }),
-    ...(Object.keys(env).length === 0 ? {} : { env }),
-  };
-}
-
-function duplicateMcpEnvKeys(server: McpServerDraft): Set<string> {
-  const seen = new Set<string>();
-  const duplicates = new Set<string>();
-  for (const [key] of server.env) {
-    if (key === '') continue;
-    if (seen.has(key)) duplicates.add(key);
-    else seen.add(key);
-  }
-  return duplicates;
-}
-
-function hasDuplicateMcpEnvKeys(servers: McpServerDraft[]): boolean {
-  return servers.some((server) => duplicateMcpEnvKeys(server).size > 0);
-}
 
 function McpEditor({
   mcp,
@@ -510,16 +479,12 @@ function McpEditor({
                 onChange={(v) => patch(idx, 'command', v)}
                 onBlur={() => commit(draft)}
               />
-              <Button
-                variant="secondary"
-                size="sm"
-                className="shrink-0 text-2xs text-danger hover:text-danger-hover"
-                data-testid={`mcp-remove-${idx}`}
-                aria-label={`Remove MCP server ${idx + 1}`}
-                onClick={() => commit(draft.filter((_, i) => i !== idx))}
-              >
-                ✕
-              </Button>
+              <RemoveRow
+                kind="mcp"
+                rows={draft}
+                index={idx}
+                onChange={commit}
+              />
             </div>
 
             <div className="mt-2">
@@ -527,11 +492,9 @@ function McpEditor({
                 <span className="text-2xs font-medium text-fg-2">
                   Arguments
                 </span>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="text-2xs"
-                  data-testid={`mcp-arg-add-${idx}`}
+                <AddRow
+                  kind="mcp-arg"
+                  server={idx}
                   onClick={() =>
                     commit(
                       draft.map((item, i) =>
@@ -541,9 +504,7 @@ function McpEditor({
                       ),
                     )
                   }
-                >
-                  + Add argument
-                </Button>
+                />
               </div>
               <div className="flex flex-col gap-1">
                 {server.args.map((arg, argIdx) => (
@@ -555,29 +516,19 @@ function McpEditor({
                       onChange={(value) => patchArg(idx, argIdx, value)}
                       onBlur={() => commit(draft)}
                     />
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      className="shrink-0 text-2xs text-danger hover:text-danger-hover"
-                      data-testid={`mcp-arg-remove-${idx}-${argIdx}`}
-                      aria-label={`Remove argument ${argIdx + 1}`}
-                      onClick={() =>
+                    <RemoveRow
+                      kind="mcp-arg"
+                      server={idx}
+                      rows={server.args}
+                      index={argIdx}
+                      onChange={(args) =>
                         commit(
                           draft.map((item, i) =>
-                            i === idx
-                              ? {
-                                  ...item,
-                                  args: item.args.filter(
-                                    (_, j) => j !== argIdx,
-                                  ),
-                                }
-                              : item,
+                            i === idx ? { ...item, args } : item,
                           ),
                         )
                       }
-                    >
-                      ✕
-                    </Button>
+                    />
                   </div>
                 ))}
               </div>
@@ -588,11 +539,9 @@ function McpEditor({
                 <span className="text-2xs font-medium text-fg-2">
                   Environment
                 </span>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="text-2xs"
-                  data-testid={`mcp-env-add-${idx}`}
+                <AddRow
+                  kind="mcp-env"
+                  server={idx}
                   onClick={() =>
                     commit(
                       draft.map((item, i) =>
@@ -602,9 +551,7 @@ function McpEditor({
                       ),
                     )
                   }
-                >
-                  + Add variable
-                </Button>
+                />
               </div>
               <div className="flex flex-col gap-1">
                 {server.env.map((pair, envIdx) => (
@@ -645,27 +592,19 @@ function McpEditor({
                         ? 'Hide'
                         : 'Show'}
                     </Button>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      className="shrink-0 text-2xs text-danger hover:text-danger-hover"
-                      data-testid={`mcp-env-remove-${idx}-${envIdx}`}
-                      aria-label={`Remove MCP environment variable ${envIdx + 1}`}
-                      onClick={() =>
+                    <RemoveRow
+                      kind="mcp-env"
+                      server={idx}
+                      rows={server.env}
+                      index={envIdx}
+                      onChange={(env) =>
                         commit(
                           draft.map((item, i) =>
-                            i === idx
-                              ? {
-                                  ...item,
-                                  env: item.env.filter((_, j) => j !== envIdx),
-                                }
-                              : item,
+                            i === idx ? { ...item, env } : item,
                           ),
                         )
                       }
-                    >
-                      ✕
-                    </Button>
+                    />
                   </div>
                 ))}
               </div>
@@ -687,17 +626,12 @@ function McpEditor({
         ) : null}
       </div>
       <div className="mt-1 flex gap-1">
-        <Button
-          variant="secondary"
-          size="sm"
-          className="text-2xs"
-          data-testid="mcp-add"
+        <AddRow
+          kind="mcp"
           onClick={() =>
             commit([...draft, { name: '', command: '', args: [], env: [] }])
           }
-        >
-          + Add MCP server
-        </Button>
+        />
         <Button
           variant="secondary"
           size="sm"

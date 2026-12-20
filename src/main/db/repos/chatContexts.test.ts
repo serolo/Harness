@@ -288,6 +288,36 @@ describe('ChatContextsRepo.rename', () => {
 });
 
 describe('ChatContextsRepo.close', () => {
+  it('lets the caller roll back the close, turn detachment and replacement together', async () => {
+    db = openDb(dbFile);
+    const workspaceId = await seedWorkspace(db);
+    const contexts = new ChatContextsRepo(db);
+    const turns = new TurnsRepo(db);
+    const tab = await contexts.create({ workspaceId, label: 'Original' });
+    const turn = await turns.create({
+      workspaceId,
+      contextId: tab.id,
+      idx: 0,
+      status: 'completed',
+    });
+    const abort = new Error('abort caller transaction');
+    await expect(
+      db.transaction().execute(async (tx) => {
+        await ChatContextsRepo.closeInTransaction(tx, tab.id);
+        const draft = new ChatContextsRepo(tx);
+        expect(await draft.get(tab.id)).toBeNull();
+        expect(await new TurnsRepo(tx).getById(turn.id)).toMatchObject({
+          contextId: null,
+        });
+        const [replacement] = await draft.listOrBootstrap(workspaceId);
+        expect(replacement.id).not.toBe(tab.id);
+        throw abort;
+      }),
+    ).rejects.toBe(abort);
+    expect(await contexts.listOrBootstrap(workspaceId)).toEqual([tab]);
+    expect(await turns.getById(turn.id)).toEqual(turn);
+  });
+
   it('nulls context_id on its turns and deletes the row', async () => {
     db = openDb(dbFile);
     const wsId = await seedWorkspace(db);

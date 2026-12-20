@@ -7,7 +7,7 @@ import { v7 as uuidv7 } from 'uuid';
 import type { Project } from '@shared/models';
 import type { AppDatabase } from '../index';
 import type { ProjectsTable } from '../schema';
-import { allocateProjectDirectoryName } from '../../paths';
+import { allocateProjectDirectoryName } from '../../projectDirectoryName';
 
 export interface StoredProject extends Project {
   /** Stable app-owned directory name; internal and intentionally absent from IPC types. */

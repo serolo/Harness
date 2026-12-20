@@ -1,7 +1,11 @@
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { childProcessEnv } from './childEnv';
+import {
+  helperChildProcessEnv,
+  resolveHelperRuntime,
+  type HelperRuntime,
+} from './helperRuntime';
 
 export interface PtyCommandLaunch {
   shell: string;
@@ -18,6 +22,8 @@ interface PtyCommandOptions {
   stdoutPath: string;
   stderrPath: string;
   launcherPath?: string;
+  runtime?: HelperRuntime;
+  /** @deprecated Use `runtime`; retained for existing Electron callers. */
   runtimePath?: string;
 }
 
@@ -28,6 +34,15 @@ interface PtyCommandOptions {
 export async function preparePtyCommand(
   options: PtyCommandOptions,
 ): Promise<PtyCommandLaunch> {
+  if (options.runtime !== undefined && options.runtimePath !== undefined) {
+    throw new Error('Specify either runtime or runtimePath, not both');
+  }
+  const runtime = resolveHelperRuntime(
+    options.runtime ??
+      (options.runtimePath === undefined
+        ? undefined
+        : { executable: options.runtimePath, kind: 'electron-node' }),
+  );
   const configPath = join(options.privateDirectory, 'launch.json');
   await writeFile(
     configPath,
@@ -42,16 +57,14 @@ export async function preparePtyCommand(
   );
 
   return {
-    shell: options.runtimePath ?? process.execPath,
+    shell: runtime.executable,
     args: [options.launcherPath ?? join(__dirname, 'pty-command-launcher.js')],
-    env: {
-      ...childProcessEnv(),
-      ELECTRON_RUN_AS_NODE: '1',
+    env: helperChildProcessEnv(runtime, {
       HARNESS_PTY_COMMAND_CONFIG: configPath,
       // Kept visible to the parent adapter so it can tail the capture files.
       HARNESS_AGENT_STDOUT: options.stdoutPath,
       HARNESS_AGENT_STDERR: options.stderrPath,
-    },
+    }),
     configPath,
   };
 }

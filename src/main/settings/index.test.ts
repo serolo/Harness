@@ -502,6 +502,26 @@ describe('SettingsService.loadResult() — non-throwing validation surfacing', (
 });
 
 describe('SettingsService.set() — write + reload', () => {
+  it('notifies the browser policy synchronously after each successful user switch', () => {
+    const svc = new SettingsService();
+    svc.load({ userPath: userFile() });
+    const changes: boolean[] = [];
+    svc.watch(({ settings }) =>
+      changes.push(settings.agent.claudeChromeEnabled),
+    );
+    try {
+      svc.set('user', 'agent.claudeChromeEnabled', true);
+      expect(changes).toEqual([true]);
+      expect(() =>
+        svc.set('user', 'agent.claudeChromeEnabled', 'false'),
+      ).toThrow();
+      svc.set('user', 'agent.claudeChromeEnabled', false);
+      expect(changes).toEqual([true, false]);
+    } finally {
+      svc.stopWatching();
+    }
+  });
+
   it('persists a value to the user file and reflects it in the snapshot', () => {
     const svc = new SettingsService();
     svc.load({ userPath: userFile() });

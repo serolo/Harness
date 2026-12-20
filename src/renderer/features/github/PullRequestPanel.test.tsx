@@ -758,6 +758,11 @@ describe('PullRequestPanel', () => {
   it('hides or disables actions denied by GitHub capabilities', async () => {
     installApi({
       ...SNAPSHOT,
+      threads: SNAPSHOT.threads.map((thread) => ({
+        ...thread,
+        viewerCanReply: false,
+        viewerCanResolve: false,
+      })),
       capabilities: {
         canComment: false,
         canReview: false,
@@ -773,6 +778,12 @@ describe('PullRequestPanel', () => {
 
     await screen.findByText('Ship PR workspace');
     expect(screen.queryByTestId('pr-comment-composer')).not.toBeInTheDocument();
+    expect(
+      screen.queryByLabelText(/Reply to src\/a\.ts/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Resolve thread' }),
+    ).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Find reviewer')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Remove dana' })).toBeDisabled();
     expect(

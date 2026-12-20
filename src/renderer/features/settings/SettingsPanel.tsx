@@ -4,7 +4,7 @@
 // `useSettings`; this component is view + wiring only (all main access is inside the
 // hook via `@renderer/ipc`).
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
   CheckCircle2,
@@ -43,6 +43,7 @@ import {
   JIRA_STATUS_COLORS,
   isCompletionSound,
   type DelegationSettings,
+  type EffectiveSettings,
   type JiraCustomFieldRule,
   type JiraStatusColor,
   type JiraStatusColorRule,
@@ -53,22 +54,38 @@ import {
 } from '@shared/settings';
 import type { GitSshKey } from '@shared/git';
 import { Button, Input, Select, Switch } from '@renderer/components/ui';
-import { invoke, subscribeStream } from '@renderer/ipc';
+import { invoke, onEvent, subscribeStream } from '@renderer/ipc';
+import { getRendererTransport } from '@renderer/ipc/transport';
 import { useSettings } from './useSettings';
-import { SETTINGS_SECTIONS, getAtPath } from './fields';
+import { SETTINGS_SECTIONS, getAtPath, type FieldDef } from './fields';
 import { SettingRow } from './SettingRow';
-import { RunScriptEditor } from './RunScriptEditor';
-import { RepoScriptsEditor } from './RepoScriptsEditor';
-import { FolderReuseEditor } from './FolderReuseEditor';
 import {
+  canSimulateIntegrations,
+  OfflineIntegrationsPanel,
+} from './OfflineIntegrationsPanel';
+import { canSimulateEnvironment } from './OfflineEnvironmentEditor';
+import { RunScriptEditor } from './RunScriptEditor';
+import { FolderReuseEditor } from './FolderReuseEditor';
+import { RepoRunModeSelect, RepoScriptsEditor } from './RepoScriptsEditor';
+import {
+  agentConnectionPolicy,
+  synchronizeAgentMethod,
+} from './agentConnectionPolicy';
+import {
+  AgentAuthCard,
+  OfflineAgentConnection,
+  canSimulateAgents,
+} from './OfflineAgentConnection';
+import { DisposableAgentConnection } from './DisposableAgentConnection';
+import {
+  MODEL_PREFERENCE_EFFORTS,
+  modelPreferenceGroups,
   readModelPreferences,
   writeModelPreferences,
 } from './modelPreferences';
-import {
-  resolveProviderModelId,
-  visibleProviderModelGroups,
-} from '../chat/modelCatalog';
+import { resolveProviderModelId } from '../chat/modelCatalog';
 import { AgentMemoryImport } from '../knowledge/AgentMemoryImport';
+import { publishOfflineSettingsRecovery } from '../knowledge/offlineSettingsRecovery';
 import { OnboardingLoginTerminal } from '../onboarding/OnboardingLoginTerminal';
 import { TelemetryConsentControls } from '../privacy/TelemetryConsentControls';
 import { JiraSettingsPanel } from './JiraSettingsPanel';
@@ -89,7 +106,81 @@ export function SettingsPanel({
   onClose,
   initialProjectId = null,
 }: SettingsPanelProps): React.JSX.Element {
-  const { effective, provenance, issues, loading, error, set } = useSettings();
+  const disposable = getRendererTransport().disposableSettings === true;
+
+  return (
+    <div
+      className="flex h-full min-h-0 flex-col overflow-hidden bg-surface-overlay text-fg-1"
+      data-testid="settings-panel"
+    >
+      <div
+        className="flex h-16 shrink-0 items-center justify-between border-b border-border-1 px-6"
+        data-testid="settings-header"
+      >
+        <h1 className="font-display text-xl font-semibold text-fg-1">
+          Settings
+        </h1>
+        {onClose ? (
+          <button
+            type="button"
+            data-testid="settings-close"
+            aria-label="Close settings"
+            onClick={onClose}
+            className="grid h-9 w-9 place-items-center rounded-2 text-fg-2 transition-colors hover:bg-bg-3 hover:text-fg-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <X className="h-5 w-5" aria-hidden />
+          </button>
+        ) : null}
+      </div>
+      <RuntimeSettings
+        initialProjectId={initialProjectId}
+        disposable={disposable}
+      />
+    </div>
+  );
+}
+
+const DISPOSABLE_PROJECT_ID = 'dev-project';
+const REGISTERED_PROJECT_SENTINEL =
+  'synthetic://dev-shell/project-registration';
+const REGISTRATION_ID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+
+function isDisposableSettingsProject(project: Project): boolean {
+  return (
+    project.id === DISPOSABLE_PROJECT_ID ||
+    (project.repoPath === REGISTERED_PROJECT_SENTINEL &&
+      REGISTRATION_ID.test(project.id))
+  );
+}
+const DISPOSABLE_AGENT_FIELDS = new Set([
+  'agent.defaultHarness',
+  'agent.mode',
+  'agent.claudeAutoCompactWindow',
+  'agent.idleWatchdogMinutes',
+  'agent.claudeCodeIdleWatchdogMinutes',
+  'agent.codexIdleWatchdogMinutes',
+  'agent.planTurnWatchdogMinutes',
+]);
+const DISPOSABLE_NOTIFICATION_FIELDS = new Set([
+  'notifications.completionSound',
+  'notifications.enabled',
+  'notifications.onTurnComplete',
+  'notifications.onError',
+  'notifications.onNeedsAttention',
+]);
+type ProjectWriteLayer = 'project-shared' | 'project-local';
+
+function RuntimeSettings({
+  initialProjectId,
+  disposable,
+}: {
+  initialProjectId: string | null;
+  disposable: boolean;
+}): React.JSX.Element {
+  const { effective, provenance, issues, loading, error, set } =
+    useSettings(disposable);
+  const settingsTransport = getRendererTransport();
   const [scope, setScope] = useState<'user' | 'repo'>(
     initialProjectId === null ? 'user' : 'repo',
   );
@@ -107,12 +198,19 @@ export function SettingsPanel({
   const [githubPat, setGithubPat] = useState('');
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
-    initialProjectId,
+    disposable ? null : initialProjectId,
   );
-  const [repoSettings, setRepoSettings] =
-    useState<ProjectSettingsSnapshot | null>(null);
+  const [repoSettings, setRepoSettings] = useState<{
+    projectId: string;
+    snapshot: ProjectSettingsSnapshot;
+  } | null>(null);
+  const [soundPreviewError, setSoundPreviewError] = useState(false);
+  const soundRevision = useRef(0);
+  const soundSaveTail = useRef(Promise.resolve());
   const [repoLoading, setRepoLoading] = useState(false);
   const [repoError, setRepoError] = useState<string | null>(null);
+  const repoSelection = useRef(0);
+  const repoRevision = useRef(0);
   const [agents, setAgents] = useState<HarnessInfo[]>([]);
   const [agentLogin, setAgentLogin] = useState<{
     provider: 'claude' | 'codex';
@@ -129,9 +227,31 @@ export function SettingsPanel({
   );
 
   const updateSetting = (keyPath: string, value: unknown): void => {
+    if (
+      disposable &&
+      keyPath === 'notifications.completionSound' &&
+      isCompletionSound(value)
+    ) {
+      const revision = ++soundRevision.current;
+      setSoundPreviewError(false);
+      soundSaveTail.current = soundSaveTail.current
+        .then(async () => {
+          if (revision !== soundRevision.current) return;
+          await set(keyPath, value);
+          if (revision !== soundRevision.current) return;
+          try {
+            await invoke('notifications:previewSound', { sound: value });
+          } catch {
+            if (revision === soundRevision.current) setSoundPreviewError(true);
+          }
+        })
+        .catch(() => undefined);
+      return;
+    }
     void set(keyPath, value)
       .then(async () => {
         if (
+          !disposable &&
           keyPath === 'notifications.completionSound' &&
           isCompletionSound(value)
         ) {
@@ -143,7 +263,15 @@ export function SettingsPanel({
       });
   };
 
+  useEffect(
+    () => () => {
+      soundRevision.current++;
+    },
+    [],
+  );
+
   useEffect(() => {
+    if (disposable) return;
     let active = true;
     void invoke('knowledge:qmdStatus', undefined)
       .then((status) => {
@@ -155,9 +283,10 @@ export function SettingsPanel({
     return () => {
       active = false;
     };
-  }, []);
+  }, [disposable]);
 
   useEffect(() => {
+    if (disposable) return;
     let active = true;
     const loadGitMetadata = async (): Promise<void> => {
       const [keys, accounts, cli] = await Promise.all([
@@ -182,7 +311,7 @@ export function SettingsPanel({
     return () => {
       active = false;
     };
-  }, []);
+  }, [disposable]);
 
   const refreshAgents = useCallback(async (): Promise<void> => {
     try {
@@ -212,90 +341,157 @@ export function SettingsPanel({
   }, []);
 
   useEffect(() => {
-    void refreshAgents();
-  }, [refreshAgents]);
+    if (!disposable) void refreshAgents();
+  }, [disposable, refreshAgents]);
 
   useEffect(() => {
     if (scope !== 'repo') return;
-    let active = true;
-    setRepoLoading(true);
-    void invoke('project:list', undefined)
-      .then((nextProjects) => {
-        if (!active) return;
-        setProjects(nextProjects);
-        setSelectedProjectId((current) =>
-          current && nextProjects.some((project) => project.id === current)
-            ? current
-            : (nextProjects[0]?.id ?? null),
-        );
-        setRepoError(null);
-      })
-      .catch((err: unknown) => {
-        if (active)
-          setRepoError(err instanceof Error ? err.message : String(err));
-      })
-      .finally(() => {
-        if (active) setRepoLoading(false);
-      });
-    return () => {
-      active = false;
+    let revision = 0;
+    const load = (): void => {
+      const request = ++revision;
+      setRepoLoading(true);
+      void invoke('project:list', undefined)
+        .then((nextProjects) => {
+          if (request !== revision) return;
+          const available = disposable
+            ? nextProjects.filter(isDisposableSettingsProject)
+            : nextProjects;
+          setProjects(available);
+          setSelectedProjectId((current) =>
+            current && available.some((project) => project.id === current)
+              ? current
+              : (available.find((project) => project.id === initialProjectId)
+                  ?.id ??
+                available[0]?.id ??
+                null),
+          );
+          setRepoError(null);
+        })
+        .catch((err: unknown) => {
+          if (request === revision)
+            setRepoError(err instanceof Error ? err.message : String(err));
+        })
+        .finally(() => {
+          if (request === revision) setRepoLoading(false);
+        });
     };
-  }, [scope]);
+    const unsubscribe = disposable
+      ? onEvent('settings:changed', load)
+      : undefined;
+    load();
+    return () => {
+      revision++;
+      unsubscribe?.();
+    };
+  }, [disposable, initialProjectId, scope]);
 
   useEffect(() => {
     if (scope !== 'repo' || selectedProjectId === null) {
       setRepoSettings(null);
       return;
     }
-    let active = true;
-    setRepoLoading(true);
+    const selection = ++repoSelection.current;
     setRepoSettings(null);
-    void invoke('settings:getProject', { projectId: selectedProjectId })
-      .then((snapshot) => {
-        if (active) {
-          setRepoSettings(snapshot);
-          publishProjectJiraSettings(selectedProjectId, snapshot.settings.jira);
-          setRepoError(null);
-        }
-      })
-      .catch((err: unknown) => {
-        if (active)
-          setRepoError(err instanceof Error ? err.message : String(err));
-      })
-      .finally(() => {
-        if (active) setRepoLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [scope, selectedProjectId]);
-
-  const updateRepoSetting = (keyPath: string, value: unknown): void => {
-    if (selectedProjectId === null) return;
-    setRepoError(null);
-    const update = keyPath.startsWith('delegation.')
-      ? invoke('settings:setProjectLayer', {
-          projectId: selectedProjectId,
-          layer: 'project-local',
-          keyPath,
-          value,
+    const load = (): void => {
+      const revision = ++repoRevision.current;
+      const current = (): boolean =>
+        selection === repoSelection.current &&
+        revision === repoRevision.current;
+      setRepoLoading(true);
+      void invoke('settings:getProject', { projectId: selectedProjectId })
+        .then((snapshot) => {
+          if (current()) {
+            setRepoSettings({ projectId: selectedProjectId, snapshot });
+            publishProjectJiraSettings(
+              selectedProjectId,
+              snapshot.settings.jira,
+            );
+            setRepoError(null);
+          }
         })
-      : invoke('settings:setProject', {
-          projectId: selectedProjectId,
-          keyPath,
-          value,
+        .catch((err: unknown) => {
+          if (current())
+            setRepoError(err instanceof Error ? err.message : String(err));
+        })
+        .finally(() => {
+          if (current()) setRepoLoading(false);
         });
+    };
+    const unsubscribe = disposable
+      ? onEvent('settings:changed', load)
+      : undefined;
+    load();
+    return () => {
+      repoSelection.current++;
+      unsubscribe?.();
+    };
+  }, [disposable, scope, selectedProjectId]);
+
+  const updateRepoSetting = (
+    keyPath: string,
+    value: unknown,
+    layer?: ProjectWriteLayer,
+  ): void => {
+    if (scope !== 'repo' || selectedProjectId === null) return;
+    const selection = repoSelection.current;
+    const revision = ++repoRevision.current;
+    const current = (): boolean =>
+      selection === repoSelection.current && revision === repoRevision.current;
+    setRepoError(null);
+    const offlineKnowledge =
+      disposable &&
+      getRendererTransport().disposableFixtureKnowledge &&
+      selectedProjectId === 'dev-project' &&
+      keyPath.startsWith('knowledge.');
+    const update =
+      keyPath.startsWith('delegation.') ||
+      (offlineKnowledge && layer === 'project-local')
+        ? invoke('settings:setProjectLayer', {
+            projectId: selectedProjectId,
+            layer: layer ?? 'project-local',
+            keyPath,
+            value,
+          })
+        : invoke('settings:setProject', {
+            projectId: selectedProjectId,
+            keyPath,
+            value,
+          });
     void update
       .then((snapshot) => {
-        setRepoSettings(snapshot);
+        if (!current()) return;
+        setRepoSettings({ projectId: selectedProjectId, snapshot });
         publishProjectJiraSettings(selectedProjectId, snapshot.settings.jira);
-        if (keyPath.startsWith('scripts.')) {
+        // Only Electron may offer terminal actions sourced from settings.
+        if (!disposable && keyPath.startsWith('scripts.')) {
           publishProjectActionsChanged(selectedProjectId);
         }
       })
-      .catch((err: unknown) =>
-        setRepoError(err instanceof Error ? err.message : String(err)),
-      );
+      .catch(async (err: unknown) => {
+        if (offlineKnowledge) publishOfflineSettingsRecovery(selectedProjectId);
+        if (!current()) return;
+        if (disposable) {
+          // A lost reply can follow a commit. Refresh the layer state without replaying it.
+          try {
+            const snapshot = await invoke('settings:getProject', {
+              projectId: selectedProjectId,
+            });
+            if (!current()) return;
+            setRepoSettings({ projectId: selectedProjectId, snapshot });
+            publishProjectJiraSettings(
+              selectedProjectId,
+              snapshot.settings.jira,
+            );
+          } catch {
+            // Keep the last committed snapshot and preserve the original write error.
+          }
+        }
+        if (current())
+          setRepoError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (current()) setRepoLoading(false);
+      });
   };
 
   const refreshGithubAuth = async (): Promise<void> => {
@@ -376,43 +572,70 @@ export function SettingsPanel({
 
   const rowsBySection = useMemo(() => {
     const all = SETTINGS_SECTIONS.flatMap((section) => section.fields);
+    const general = all.filter((field) =>
+      field.keyPath.startsWith('notifications.'),
+    );
+    const agents = all.filter((field) => field.keyPath.startsWith('agent.'));
+    const git = all.filter((field) => field.keyPath.startsWith('git.'));
     return {
-      general: all.filter((field) =>
-        field.keyPath.startsWith('notifications.'),
-      ),
-      agents: all.filter((field) => field.keyPath.startsWith('agent.')),
-      git: all.filter((field) => field.keyPath.startsWith('git.')),
+      general: disposable
+        ? general
+            .filter((field) =>
+              DISPOSABLE_NOTIFICATION_FIELDS.has(field.keyPath),
+            )
+            .map((field) => ({ ...field, hint: undefined }))
+        : general,
+      agents: disposable
+        ? agents
+            .filter((field) => DISPOSABLE_AGENT_FIELDS.has(field.keyPath))
+            .map((field) => ({
+              ...field,
+              ...(field.keyPath === 'agent.mode'
+                ? { options: ['plan', 'default'] }
+                : {}),
+              hint:
+                field.keyPath === 'agent.defaultHarness'
+                  ? 'Used for new synthetic workspaces.'
+                  : field.fallbackKeyPath === undefined
+                    ? undefined
+                    : 'Clear the value to use the shared idle watchdog limit.',
+              commitNumberOnBlur: true,
+            }))
+        : agents,
+      git: disposable
+        ? git.map((field) => ({
+            ...field,
+            hint:
+              field.keyPath === 'git.branchPrefix'
+                ? 'Used in suggested names for new branches. Enter 1–32 letters, digits, underscores, or hyphens, starting with a letter or digit.'
+                : field.keyPath === 'git.mergeStrategy'
+                  ? 'Saved for this test session. Merging is unavailable.'
+                  : 'Turn this off to keep the synthetic checkout and its uncommitted files when archiving.',
+          }))
+        : git,
       appearance: all.filter((field) =>
         field.keyPath.startsWith('appearance.'),
       ),
     };
-  }, []);
+  }, [disposable]);
+
+  const renderAgentSettings = (
+    selected: HarnessId,
+    effective: EffectiveSettings,
+  ) => (
+    <SettingRows
+      fields={rowsBySection.agents.filter(
+        (field) =>
+          field.harnesses === undefined || field.harnesses.includes(selected),
+      )}
+      effective={effective}
+      provenance={provenance}
+      onSet={updateSetting}
+    />
+  );
 
   return (
-    <div
-      className="flex h-full min-h-0 flex-col overflow-hidden bg-surface-overlay text-fg-1"
-      data-testid="settings-panel"
-    >
-      <div
-        className="flex h-16 shrink-0 items-center justify-between border-b border-border-1 px-6"
-        data-testid="settings-header"
-      >
-        <h1 className="font-display text-xl font-semibold text-fg-1">
-          Settings
-        </h1>
-        {onClose ? (
-          <button
-            type="button"
-            data-testid="settings-close"
-            aria-label="Close settings"
-            onClick={onClose}
-            className="grid h-9 w-9 place-items-center rounded-2 text-fg-2 transition-colors hover:bg-bg-3 hover:text-fg-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-          >
-            <X className="h-5 w-5" aria-hidden />
-          </button>
-        ) : null}
-      </div>
-
+    <>
       {error ? (
         <div
           className="border-b border-danger bg-danger-muted px-4 py-2 text-xs text-danger"
@@ -423,6 +646,16 @@ export function SettingsPanel({
       ) : null}
 
       <SettingsIssuesBanner issues={issues} />
+
+      {disposable ? (
+        <p
+          className="border-b border-border-1 px-6 py-2 text-sm text-fg-2"
+          data-testid="settings-disposable-notice"
+        >
+          Disposable profile. Preferences reset when the development session
+          ends.
+        </p>
+      ) : null}
 
       <div className="grid min-h-0 flex-1 grid-cols-[300px_minmax(0,1fr)]">
         <aside
@@ -487,7 +720,11 @@ export function SettingsPanel({
             <RepoSettingsContent
               projects={projects}
               selectedProjectId={selectedProjectId}
-              snapshot={repoSettings}
+              snapshot={
+                repoSettings?.projectId === selectedProjectId
+                  ? repoSettings.snapshot
+                  : null
+              }
               loading={repoLoading}
               error={repoError}
               onSet={updateRepoSetting}
@@ -496,6 +733,7 @@ export function SettingsPanel({
               workerProvidersChecking={workerProvidersChecking}
               workerProviderError={workerProviderError}
               onRefreshWorkerProviders={() => void refreshWorkerProviders()}
+              disposable={disposable}
             />
           ) : loading && effective === null ? (
             <div
@@ -518,6 +756,21 @@ export function SettingsPanel({
                   title="General"
                   testId="settings-section-general"
                 >
+                  {disposable ? (
+                    <SettingsNote>
+                      Changing the completion sound previews it. Desktop
+                      notifications are unavailable in this test session.
+                    </SettingsNote>
+                  ) : null}
+                  {soundPreviewError ? (
+                    <p
+                      role="status"
+                      data-testid="settings-sound-preview-error"
+                      className="text-sm text-danger"
+                    >
+                      The sound was saved, but its preview was unavailable.
+                    </p>
+                  ) : null}
                   <SettingRows
                     fields={rowsBySection.general}
                     effective={effective}
@@ -527,10 +780,16 @@ export function SettingsPanel({
                 </SettingsSection>
               ) : null}
 
-              {activeSection === 'models' ? <ModelsSettings /> : null}
+              {activeSection === 'models' ? (
+                <ModelsSettings disposable={disposable} />
+              ) : null}
 
               {activeSection === 'agents' ? (
-                <>
+                disposable ? (
+                  <DisposableAgentsSettings>
+                    {(selected) => renderAgentSettings(selected, effective)}
+                  </DisposableAgentsSettings>
+                ) : (
                   <AgentsSettings
                     agents={agents}
                     authenticationTerminal={
@@ -580,45 +839,36 @@ export function SettingsPanel({
                       }
                     }}
                   >
-                    {(selected) => (
-                      <SettingRows
-                        fields={rowsBySection.agents.filter(
-                          (field) =>
-                            field.harnesses === undefined ||
-                            field.harnesses.includes(selected),
-                        )}
-                        effective={effective}
-                        provenance={provenance}
-                        onSet={updateSetting}
-                      />
-                    )}
+                    {(selected) => renderAgentSettings(selected, effective)}
                   </AgentsSettings>
-                </>
+                )
               ) : null}
 
               {activeSection === 'git' ? (
                 <SettingsSection title="Git" testId="settings-section-git">
-                  <GithubAuthPanel
-                    accounts={githubAccounts}
-                    cli={githubCli}
-                    mode={githubAuthMode}
-                    busy={githubBusy}
-                    error={githubAuthError}
-                    pat={githubPat}
-                    onPatChange={setGithubPat}
-                    onModeChange={setGithubAuthMode}
-                    onRefresh={() => void refreshGithubAuth()}
-                    onConnectCli={() => {
-                      if (githubCli?.authenticated) {
-                        void connectGithubFromCli();
-                      } else {
-                        setGithubLoginOpen(true);
-                      }
-                    }}
-                    onLogout={() => void logoutGithub()}
-                    onConnectPat={() => void connectGithubPat()}
-                  />
-                  {githubLoginOpen ? (
+                  {!disposable ? (
+                    <GithubAuthPanel
+                      accounts={githubAccounts}
+                      cli={githubCli}
+                      mode={githubAuthMode}
+                      busy={githubBusy}
+                      error={githubAuthError}
+                      pat={githubPat}
+                      onPatChange={setGithubPat}
+                      onModeChange={setGithubAuthMode}
+                      onRefresh={() => void refreshGithubAuth()}
+                      onConnectCli={() => {
+                        if (githubCli?.authenticated) {
+                          void connectGithubFromCli();
+                        } else {
+                          setGithubLoginOpen(true);
+                        }
+                      }}
+                      onLogout={() => void logoutGithub()}
+                      onConnectPat={() => void connectGithubPat()}
+                    />
+                  ) : null}
+                  {!disposable && githubLoginOpen ? (
                     <OnboardingLoginTerminal
                       provider="github"
                       onFinished={(authenticated) => {
@@ -634,7 +884,15 @@ export function SettingsPanel({
                     provenance={provenance}
                     onSet={updateSetting}
                   />
-                  <SshKeysPanel keys={sshKeys} error={sshError} />
+                  {disposable ? (
+                    <SettingsNote>
+                      Archive confirmation shows whether the synthetic worktree
+                      and any uncommitted files will be kept. SSH configuration
+                      and GitHub sign-in are unavailable.
+                    </SettingsNote>
+                  ) : (
+                    <SshKeysPanel keys={sshKeys} error={sshError} />
+                  )}
                 </SettingsSection>
               ) : null}
 
@@ -643,7 +901,16 @@ export function SettingsPanel({
                   title="Integrations"
                   testId="settings-section-integrations"
                 >
-                  <JiraSettingsPanel />
+                  {disposable && canSimulateIntegrations(settingsTransport) ? (
+                    <OfflineIntegrationsPanel transport={settingsTransport} />
+                  ) : disposable ? (
+                    <SettingsNote>
+                      GitHub and Jira account management is unavailable in this
+                      test session.
+                    </SettingsNote>
+                  ) : (
+                    <JiraSettingsPanel />
+                  )}
                 </SettingsSection>
               ) : null}
 
@@ -652,7 +919,16 @@ export function SettingsPanel({
                   title="Environment"
                   testId="settings-section-environment"
                 >
-                  {effective ? (
+                  {disposable && canSimulateEnvironment(settingsTransport) ? (
+                    <RunScriptEditor
+                      simulation={{ transport: settingsTransport }}
+                    />
+                  ) : disposable ? (
+                    <SettingsNote>
+                      Environment variables, scripts, and MCP configuration are
+                      unavailable in this test session.
+                    </SettingsNote>
+                  ) : effective ? (
                     <RunScriptEditor
                       effective={effective}
                       provenance={provenance}
@@ -681,11 +957,32 @@ export function SettingsPanel({
                   title="Privacy"
                   testId="settings-section-privacy"
                 >
-                  <TelemetryConsentControls />
+                  {disposable ? (
+                    <SettingsNote>
+                      Telemetry is off for this test session.
+                    </SettingsNote>
+                  ) : (
+                    <TelemetryConsentControls />
+                  )}
                 </SettingsSection>
               ) : null}
 
-              {activeSection === 'advanced' ? <AdvancedSettings /> : null}
+              {activeSection === 'advanced' ? (
+                disposable ? (
+                  <SettingsSection
+                    title="Advanced"
+                    testId="settings-section-advanced"
+                  >
+                    <SettingsNote>
+                      The test profile is temporary and is removed when the
+                      session ends. Moving or resetting the profile is
+                      unavailable.
+                    </SettingsNote>
+                  </SettingsSection>
+                ) : (
+                  <AdvancedSettings />
+                )
+              ) : null}
 
               {activeSection !== 'general' &&
               activeSection !== 'models' &&
@@ -707,8 +1004,16 @@ export function SettingsPanel({
           )}
         </main>
       </div>
-    </div>
+    </>
   );
+}
+
+function SettingsNote({
+  children,
+}: {
+  children: React.ReactNode;
+}): React.JSX.Element {
+  return <p className="my-4 text-sm text-fg-2">{children}</p>;
 }
 
 async function safeGithubCliStatus(): Promise<GithubCliAuthStatus> {
@@ -766,10 +1071,15 @@ const SECTION_LABELS: Record<SettingsSectionId, string> = {
 const PRIMARY_NAV: Array<{
   id: SettingsSectionId;
   icon: LucideIcon;
+  keywords?: readonly string[];
 }> = [
   { id: 'general', icon: Settings2 },
   { id: 'models', icon: Bot },
-  { id: 'agents', icon: TerminalSquare },
+  {
+    id: 'agents',
+    icon: TerminalSquare,
+    keywords: ['Disable built-in browser', 'web browser', 'Claude in Chrome'],
+  },
   { id: 'environment', icon: Laptop },
   { id: 'integrations', icon: Plug },
   { id: 'git', icon: GitBranch },
@@ -812,8 +1122,10 @@ function SettingsNav({
   query: string;
 }): React.JSX.Element {
   const normalizedQuery = query.trim().toLocaleLowerCase();
-  const visibleItems = PRIMARY_NAV.filter((item) =>
-    SECTION_LABELS[item.id].toLocaleLowerCase().includes(normalizedQuery),
+  const visibleItems = PRIMARY_NAV.filter(({ id, keywords = [] }) =>
+    [SECTION_LABELS[id], ...keywords].some((term) =>
+      term.toLocaleLowerCase().includes(normalizedQuery),
+    ),
   );
   const firstGroup = visibleItems.filter((item) =>
     [
@@ -930,18 +1242,20 @@ function RepoSettingsContent({
   workerProvidersChecking,
   workerProviderError,
   onRefreshWorkerProviders,
+  disposable,
 }: {
   projects: Project[];
   selectedProjectId: string | null;
   snapshot: ProjectSettingsSnapshot | null;
   loading: boolean;
   error: string | null;
-  onSet: (keyPath: string, value: unknown) => void;
+  onSet: (keyPath: string, value: unknown, layer?: ProjectWriteLayer) => void;
   qmdStatus: QmdStatus | null;
   workerProviders: WorkerProviderStatus[] | null;
   workerProvidersChecking: boolean;
   workerProviderError: string | null;
   onRefreshWorkerProviders: () => void;
+  disposable: boolean;
 }): React.JSX.Element {
   const [activeProjectSection, setActiveProjectSection] = useState<
     'scripts' | 'delegation' | 'knowledge' | 'jira'
@@ -1019,7 +1333,9 @@ function RepoSettingsContent({
   if (project === undefined) {
     return (
       <div className="flex h-full items-center justify-center px-8 text-center text-sm text-fg-3">
-        Add a project to configure its workspace scripts.
+        {disposable
+          ? 'The disposable project is unavailable.'
+          : 'Add a project to configure its workspace scripts.'}
       </div>
     );
   }
@@ -1041,7 +1357,9 @@ function RepoSettingsContent({
           {project.name}
         </h1>
         <p className="mt-1 truncate text-xs text-fg-3">
-          Project settings; delegation overrides stay local to this checkout
+          {disposable
+            ? 'Preferences for this disposable project'
+            : 'Project settings; delegation overrides stay local to this checkout'}
         </p>
       </div>
       <div
@@ -1114,36 +1432,112 @@ function RepoSettingsContent({
       <SettingsIssuesBanner issues={snapshot.issues} />
       {activeProjectSection === 'scripts' ? (
         <div role="tabpanel" aria-label="Actions">
-          <RepoScriptsEditor
-            scripts={snapshot.settings.scripts}
+          {disposable ? (
+            <>
+              <SettingsNote>
+                {getRendererTransport().disposableFixtureRuns
+                  ? 'This mode controls the two built-in actions in the workspace Run panel.'
+                  : 'The run mode is saved for this test session. Editing or executing commands and scripts is unavailable.'}
+              </SettingsNote>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-y border-border-1 py-4">
+                <div className="flex items-center gap-2 text-sm font-medium text-fg-1">
+                  Run script mode
+                  <span
+                    data-testid="repo-actions-run-mode-source"
+                    data-layer={
+                      snapshot.provenance['scripts.run_mode'] ?? 'default'
+                    }
+                    className="rounded-2 bg-bg-3 px-2 py-1 text-xs font-normal text-fg-2"
+                  >
+                    {snapshot.provenance['scripts.run_mode'] ===
+                    'project-shared'
+                      ? 'shared'
+                      : 'default'}
+                  </span>
+                </div>
+                <RepoRunModeSelect
+                  mode={snapshot.settings.scripts.run_mode}
+                  onModeChange={(mode) => onSet('scripts.run_mode', mode)}
+                />
+              </div>
+            </>
+          ) : (
+            <>
+              <RepoScriptsEditor
+                scripts={snapshot.settings.scripts}
+                onSet={onSet}
+              />
+              <FolderReuseEditor
+                key={project.id}
+                folders={
+                  snapshot.settings.workspace?.reuseFolders ??
+                  EMPTY_REUSE_FOLDERS
+                }
+                onSet={onSet}
+              />
+            </>
+          )}
+        </div>
+      ) : activeProjectSection === 'delegation' ? (
+        disposable ? (
+          <DisposableProjectFields
+            key="delegation"
+            section="delegation"
+            snapshot={snapshot}
             onSet={onSet}
           />
-          <FolderReuseEditor
-            key={project.id}
-            folders={
-              snapshot.settings.workspace?.reuseFolders ?? EMPTY_REUSE_FOLDERS
-            }
+        ) : (
+          <DelegationProjectSettings
+            settings={snapshot.settings.delegation}
+            providers={workerProviders}
+            providersChecking={workerProvidersChecking}
+            providerError={workerProviderError}
+            onRefreshProviders={onRefreshWorkerProviders}
+            onSet={onSet}
+          />
+        )
+      ) : activeProjectSection === 'jira' ? (
+        <>
+          {disposable ? (
+            <SettingsNote>
+              These preferences apply to the test project. Connecting to Jira is
+              unavailable.
+            </SettingsNote>
+          ) : null}
+          <JiraProjectKeysEditor
+            projectKeys={snapshot.settings.jira.projectKeys}
+            statusColors={snapshot.settings.jira.statusColors}
+            customFields={snapshot.settings.jira.customFields}
+            onSetProjectKeys={(keys) => onSet('jira.projectKeys', keys)}
+            onSetStatusColors={(rules) => onSet('jira.statusColors', rules)}
+            onSetCustomFields={(rules) => onSet('jira.customFields', rules)}
+          />
+        </>
+      ) : disposable &&
+        getRendererTransport().disposableFixtureKnowledge &&
+        selectedProjectId === 'dev-project' ? (
+        <DisposableProjectFields
+          key="knowledge"
+          section="knowledge"
+          snapshot={snapshot}
+          onSet={onSet}
+        />
+      ) : disposable ? (
+        <div role="tabpanel" aria-label="Project knowledge">
+          <h2 className="font-display text-lg font-semibold text-fg-1">
+            Project knowledge
+          </h2>
+          <SettingsNote>
+            Knowledge is off. The preferences below are saved for this test
+            session.
+          </SettingsNote>
+          <SettingRows
+            fields={DISPOSABLE_KNOWLEDGE_FIELDS}
+            effective={snapshot.settings}
+            provenance={snapshot.provenance}
             onSet={onSet}
           />
         </div>
-      ) : activeProjectSection === 'delegation' ? (
-        <DelegationProjectSettings
-          settings={snapshot.settings.delegation}
-          providers={workerProviders}
-          providersChecking={workerProvidersChecking}
-          providerError={workerProviderError}
-          onRefreshProviders={onRefreshWorkerProviders}
-          onSet={onSet}
-        />
-      ) : activeProjectSection === 'jira' ? (
-        <JiraProjectKeysEditor
-          projectKeys={snapshot.settings.jira.projectKeys}
-          statusColors={snapshot.settings.jira.statusColors}
-          customFields={snapshot.settings.jira.customFields}
-          onSetProjectKeys={(keys) => onSet('jira.projectKeys', keys)}
-          onSetStatusColors={(rules) => onSet('jira.statusColors', rules)}
-          onSetCustomFields={(rules) => onSet('jira.customFields', rules)}
-        />
       ) : (
         <div role="tabpanel" aria-label="Project knowledge">
           <h2 className="font-display text-lg font-semibold text-fg-1">
@@ -1335,9 +1729,11 @@ function RepoSettingsContent({
           ) : null}
         </div>
       )}
-      <p className="mt-8 text-xs text-fg-3">
-        These settings are stored locally in the Harness database.
-      </p>
+      {!disposable ? (
+        <p className="mt-8 text-xs text-fg-3">
+          These settings are stored locally in the Harness database.
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -1346,6 +1742,154 @@ const WORKER_PROVIDER_OPTIONS = [
   { value: 'gemini', label: 'Gemini CLI' },
   { value: 'kimi', label: 'Kimi Code CLI' },
 ];
+
+const DISPOSABLE_DELEGATION_FIELDS: readonly FieldDef[] = [
+  ...['bulkReader', 'codeWriter'].map((role): FieldDef => ({
+    keyPath: `delegation.${role}.provider`,
+    label:
+      role === 'bulkReader' ? 'Bulk reader provider' : 'Code writer provider',
+    kind: 'select',
+    options: WORKER_PROVIDER_OPTIONS.map(({ value }) => value),
+    optionLabels: Object.fromEntries(
+      WORKER_PROVIDER_OPTIONS.map(({ value, label }) => [value, label]),
+    ),
+  })),
+  {
+    keyPath: 'delegation.bulkReader.minLines',
+    label: 'Bulk reader minimum lines',
+    kind: 'number',
+    min: 201,
+    max: 100_000,
+    commitNumberOnBlur: true,
+  },
+];
+
+const KNOWLEDGE_RESULT_LIMIT: FieldDef = {
+  keyPath: 'knowledge.search.max_results',
+  label: 'Maximum knowledge search results',
+  kind: 'number',
+  min: 1,
+  max: 100,
+  commitNumberOnBlur: true,
+};
+
+const DISPOSABLE_KNOWLEDGE_FIELDS: readonly FieldDef[] = [
+  {
+    keyPath: 'knowledge.inject_context',
+    label: 'Allow project knowledge retrieval',
+    kind: 'boolean',
+  },
+  {
+    keyPath: 'knowledge.extract_after_turn',
+    label: 'Extract after each turn',
+    kind: 'boolean',
+  },
+  KNOWLEDGE_RESULT_LIMIT,
+];
+
+const OFFLINE_KNOWLEDGE_FIELDS: readonly FieldDef[] = [
+  {
+    keyPath: 'knowledge.enabled',
+    label: 'Enable project knowledge wiki',
+    kind: 'boolean',
+    hint: 'Turn off the wiki to hide the sample pages and stop search.',
+  },
+  {
+    keyPath: 'knowledge.search.enabled',
+    label: 'Enable knowledge search',
+    kind: 'boolean',
+    hint: 'You can still browse the wiki with search turned off.',
+  },
+  {
+    keyPath: 'knowledge.search.provider',
+    label: 'Search provider',
+    kind: 'select',
+    options: ['basic', 'none'],
+    optionLabels: { basic: 'Basic', none: 'None' },
+    hint: 'Basic searches locally. Choose None to disable search.',
+  },
+  KNOWLEDGE_RESULT_LIMIT,
+];
+
+function DisposableProjectFields({
+  section,
+  snapshot,
+  onSet,
+}: {
+  section: 'delegation' | 'knowledge';
+  snapshot: ProjectSettingsSnapshot;
+  onSet: (keyPath: string, value: unknown, layer: ProjectWriteLayer) => void;
+}): React.JSX.Element {
+  const [layer, setLayer] = useState<ProjectWriteLayer>('project-shared');
+  const knowledge = section === 'knowledge';
+  const fields = knowledge
+    ? OFFLINE_KNOWLEDGE_FIELDS
+    : DISPOSABLE_DELEGATION_FIELDS;
+  return (
+    <div
+      role="tabpanel"
+      aria-label={knowledge ? 'Project knowledge' : 'Delegation'}
+      data-testid={`${section}-settings`}
+    >
+      <h2 className="font-display text-lg font-semibold text-fg-1">
+        {knowledge ? 'Project knowledge' : 'Worker delegation'}
+      </h2>
+      <SettingsNote>
+        {knowledge
+          ? 'Browse read-only sample pages offline from More → Knowledge. Agent retrieval and extraction stay off.'
+          : 'Workers are off.'}{' '}
+        Local overrides take precedence over shared project preferences.
+      </SettingsNote>
+      <label className="flex items-center justify-between gap-3 border-y border-border-1 py-4 text-sm font-medium text-fg-1">
+        Save to layer
+        <Select
+          className="min-w-44"
+          data-testid={`repo-${section}-layer`}
+          value={layer}
+          options={[
+            { value: 'project-shared', label: 'Project shared' },
+            { value: 'project-local', label: 'Project local' },
+          ]}
+          onChange={({ currentTarget }) => {
+            setLayer(
+              currentTarget.value === 'project-local'
+                ? 'project-local'
+                : 'project-shared',
+            );
+          }}
+        />
+      </label>
+      {fields.map((field) => {
+        const { keyPath } = field;
+        const value = getAtPath(snapshot.settings, keyPath);
+        const source = snapshot.provenance[keyPath];
+        return (
+          <div key={keyPath}>
+            <SettingRow
+              field={field}
+              value={value}
+              layer={source}
+              onSet={(key, next) => onSet(key, next, layer)}
+            />
+            {layer === 'project-shared' && source === 'project-local' ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 text-sm text-fg-2">
+                <p>The local override is the effective value.</p>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  aria-label={`Use local value for ${field.label} in project shared`}
+                  onClick={() => onSet(keyPath, value, 'project-shared')}
+                >
+                  Use local value for shared preference
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 function DelegationProjectSettings({
   settings,
@@ -1678,19 +2222,28 @@ function NavButton({
   );
 }
 
-const EFFORT_OPTIONS = [
-  ['low', 'Effort low'],
-  ['medium', 'Effort medium'],
-  ['high', 'Effort high'],
-  ['max', 'Effort max'],
-] as const;
-
-function ModelsSettings(): React.JSX.Element {
+function ModelsSettings({
+  disposable,
+}: {
+  disposable: boolean;
+}): React.JSX.Element {
   const [preferences, setPreferences] = useState(readModelPreferences);
+  const [disposableSaveFailed, setDisposableSaveFailed] = useState(false);
   const updatePreference = (
     key: keyof typeof preferences,
     value: string | boolean,
   ): void => {
+    if (disposable) {
+      try {
+        const next = { ...preferences, [key]: value };
+        writeModelPreferences(next);
+        setPreferences(readModelPreferences());
+        setDisposableSaveFailed(false);
+      } catch {
+        setDisposableSaveFailed(true);
+      }
+      return;
+    }
     setPreferences((current) => {
       const next = { ...current, [key]: value };
       writeModelPreferences(next);
@@ -1703,6 +2256,17 @@ function ModelsSettings(): React.JSX.Element {
       <h1 className="mb-10 font-display text-3xl font-semibold text-fg-1">
         Models
       </h1>
+      {disposable ? (
+        <SettingsNote>
+          Model preferences are saved for this test session. This shell does not
+          send provider requests.
+        </SettingsNote>
+      ) : null}
+      {disposableSaveFailed ? (
+        <p role="alert" className="my-4 text-sm text-danger">
+          Model preferences could not be saved for this session.
+        </p>
+      ) : null}
       <div className="divide-y divide-border-1">
         <ModelPreferenceRow
           title="Default model"
@@ -1765,7 +2329,7 @@ function ModelPreferenceRow({
           aria-label={`${title} model`}
           className="h-12 min-w-0 border-r border-border-2 bg-transparent px-4 text-base text-fg-1 outline-none"
         >
-          {visibleProviderModelGroups().map((group) => (
+          {modelPreferenceGroups().map((group) => (
             <optgroup key={group.id} label={group.label}>
               {group.options.map((option) => (
                 <option key={option.id} value={option.id}>
@@ -1782,9 +2346,9 @@ function ModelPreferenceRow({
           aria-label={`${title} effort`}
           className="h-12 min-w-0 bg-transparent px-4 text-base text-fg-1 outline-none"
         >
-          {EFFORT_OPTIONS.map(([value, label]) => (
+          {MODEL_PREFERENCE_EFFORTS.map((value) => (
             <option key={value} value={value}>
-              {label}
+              Effort {value}
             </option>
           ))}
         </select>
@@ -1835,7 +2399,6 @@ const AGENT_AUTH_COPY: Record<
     cliDetail: string;
     apiTitle: string;
     apiDetail: string;
-    supportsApiKey: boolean;
   }
 > = {
   claude_code: {
@@ -1843,23 +2406,79 @@ const AGENT_AUTH_COPY: Record<
     cliDetail: 'Use the account signed in through Claude Code',
     apiTitle: 'API Key',
     apiDetail: 'Use an Anthropic API key',
-    supportsApiKey: true,
   },
   codex: {
     cliTitle: 'CLI',
     cliDetail: 'Use your ChatGPT plan',
     apiTitle: 'API key',
     apiDetail: 'Use OpenAI Platform usage billing',
-    supportsApiKey: true,
   },
   cursor: {
     cliTitle: 'Cursor account',
     cliDetail: 'Use the account signed in through Cursor CLI',
     apiTitle: 'API key',
     apiDetail: 'Not supported by the Cursor CLI',
-    supportsApiKey: false,
   },
 };
+
+function AgentSettingsTabs({
+  selected,
+  onSelect,
+}: {
+  selected: HarnessId;
+  onSelect: (id: HarnessId) => void;
+}): React.JSX.Element {
+  return (
+    <div className="mb-7 flex gap-7 border-b border-border-1">
+      {AGENT_TABS.map((agent) => (
+        <button
+          key={agent.id}
+          type="button"
+          data-testid={`agent-tab-${agent.id}`}
+          aria-pressed={selected === agent.id}
+          onClick={() => onSelect(agent.id)}
+          className={`border-b-2 px-1 pb-3 text-sm font-semibold ${
+            selected === agent.id
+              ? 'border-accent text-fg-1'
+              : 'border-transparent text-fg-3 hover:text-fg-1'
+          }`}
+        >
+          {agent.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function DisposableAgentsSettings({
+  children,
+}: {
+  children: (selected: HarnessId) => React.ReactNode;
+}): React.JSX.Element {
+  const [selected, setSelected] = useState<HarnessId>('claude_code');
+  const transport = getRendererTransport();
+  return (
+    <SettingsSection title="Agents" testId="settings-section-agents">
+      <AgentSettingsTabs selected={selected} onSelect={setSelected} />
+      {canSimulateAgents(transport) ? (
+        <OfflineAgentConnection selected={selected} transport={transport} />
+      ) : transport.disposableAgentConnections &&
+        !(
+          'disposableWorkspaceReview' in transport &&
+          transport.disposableWorkspaceReview
+        ) &&
+        transport.disconnectDisposableAgent ? (
+        <DisposableAgentConnection selected={selected} transport={transport} />
+      ) : (
+        <SettingsNote>
+          Agent preferences are saved for this test session. Agent execution and
+          account setup are unavailable.
+        </SettingsNote>
+      )}
+      <div className="divide-y divide-border-1">{children(selected)}</div>
+    </SettingsSection>
+  );
+}
 
 function AgentsSettings({
   agents,
@@ -1894,31 +2513,31 @@ function AgentsSettings({
   const [refreshing, setRefreshing] = useState(false);
   const [editingApiKey, setEditingApiKey] = useState(false);
   const info = agents.find((agent) => agent.id === selected);
-  const connected = info?.detect.authenticated ?? false;
-  const installed = info?.detect.installed ?? false;
-  const authMethod: AgentAuthMethod = connected
-    ? (info?.detect.authMethod ?? 'cli')
-    : 'none';
+  const {
+    installed,
+    authMethod,
+    supportsApiKey,
+    selectedMethodConnected,
+    canLogin,
+    isManagedApiKey,
+    isManagedCli,
+  } = agentConnectionPolicy(selected, selectedAuthMethod, info?.detect);
   const authCopy = AGENT_AUTH_COPY[selected];
   const selectedMethodTitle =
     selectedAuthMethod === 'api_key' ? authCopy.apiTitle : authCopy.cliTitle;
-  const selectedMethodConnected =
-    connected && authMethod === selectedAuthMethod;
-  const selectedMethodSupported =
-    selectedAuthMethod === 'cli' || authCopy.supportsApiKey;
-  const canLogin =
-    selected !== 'cursor' &&
-    selectedMethodSupported &&
-    !selectedMethodConnected;
-  const isManagedApiKey =
-    (selected === 'claude_code' || selected === 'codex') &&
-    selectedAuthMethod === 'api_key';
-  const isManagedCli =
-    (selected === 'claude_code' || selected === 'codex') &&
-    selectedAuthMethod === 'cli';
+  const previous = useRef<{ provider: HarnessId; method: AgentAuthMethod }>();
 
   useEffect(() => {
-    if (authMethod !== 'none') setSelectedAuthMethod(authMethod);
+    const last = previous.current;
+    previous.current = { provider: selected, method: authMethod };
+    setSelectedAuthMethod((choice) =>
+      synchronizeAgentMethod(
+        choice,
+        last?.method ?? 'none',
+        authMethod,
+        last?.provider !== selected,
+      ),
+    );
   }, [authMethod, selected]);
 
   useEffect(() => {
@@ -1940,26 +2559,13 @@ function AgentsSettings({
       <h1 className="mb-8 font-display text-3xl font-semibold text-fg-1">
         Agents
       </h1>
-      <div className="mb-7 flex gap-7 border-b border-border-1">
-        {AGENT_TABS.map((agent) => (
-          <button
-            key={agent.id}
-            type="button"
-            data-testid={`agent-tab-${agent.id}`}
-            onClick={() => {
-              setSelected(agent.id);
-              onSelectionChange();
-            }}
-            className={`border-b-2 px-1 pb-3 text-sm font-semibold ${
-              selected === agent.id
-                ? 'border-accent text-fg-1'
-                : 'border-transparent text-fg-3 hover:text-fg-1'
-            }`}
-          >
-            {agent.label}
-          </button>
-        ))}
-      </div>
+      <AgentSettingsTabs
+        selected={selected}
+        onSelect={(id) => {
+          setSelected(id);
+          onSelectionChange();
+        }}
+      />
 
       <div className="border-l-2 border-accent pl-4">
         <h2 className="mb-4 text-base font-semibold text-fg-1">
@@ -1984,9 +2590,9 @@ function AgentsSettings({
             method="api_key"
             title={authCopy.apiTitle}
             selected={selectedAuthMethod === 'api_key'}
-            disabled={!authCopy.supportsApiKey}
+            disabled={!supportsApiKey}
             detail={
-              !authCopy.supportsApiKey
+              !supportsApiKey
                 ? authCopy.apiDetail
                 : !installed
                   ? 'CLI not detected on this machine'
@@ -2054,7 +2660,7 @@ function AgentsSettings({
         </button>
       ) : null}
 
-      {isManagedApiKey && editingApiKey ? (
+      {selected !== 'cursor' && isManagedApiKey && editingApiKey ? (
         <AgentApiKeyEditor
           provider={selected}
           onSave={async (apiKey) => {
@@ -2065,7 +2671,7 @@ function AgentsSettings({
         />
       ) : null}
 
-      {isManagedApiKey && selectedMethodConnected ? (
+      {selected !== 'cursor' && isManagedApiKey && selectedMethodConnected ? (
         <AgentApiKeyDetails
           provider={selected}
           version={info?.detect.version}
@@ -2074,7 +2680,7 @@ function AgentsSettings({
           onEdit={() => setEditingApiKey(true)}
           onDelete={() => onDeleteApiKey(selected)}
         />
-      ) : isManagedCli && selectedMethodConnected ? (
+      ) : selected !== 'cursor' && isManagedCli && selectedMethodConnected ? (
         <AgentCliDetails
           provider={selected}
           info={info}
@@ -2341,45 +2947,6 @@ function AgentDetailRow({
   );
 }
 
-function AgentAuthCard({
-  method,
-  title,
-  selected,
-  disabled,
-  detail,
-  onClick,
-}: {
-  method: Exclude<AgentAuthMethod, 'none'>;
-  title: string;
-  selected: boolean;
-  disabled: boolean;
-  detail: string;
-  onClick: () => void;
-}): React.JSX.Element {
-  const Icon = method === 'cli' ? TerminalSquare : KeyRound;
-  return (
-    <button
-      type="button"
-      data-testid={`agent-auth-${method}`}
-      data-selected={selected ? 'true' : 'false'}
-      disabled={disabled}
-      onClick={onClick}
-      className={`relative flex min-h-28 flex-col items-center justify-center rounded-2 border ${
-        selected
-          ? 'border-accent bg-bg-4 text-fg-1'
-          : 'border-border-1 bg-surface-well text-fg-2 enabled:hover:border-border-2 enabled:hover:bg-bg-4'
-      } disabled:cursor-default disabled:opacity-70`}
-    >
-      {selected ? (
-        <CheckCircle2 className="absolute right-3 top-3 h-4 w-4" aria-hidden />
-      ) : null}
-      <Icon className="mb-2 h-5 w-5" aria-hidden />
-      <span className="text-sm font-semibold">{title}</span>
-      <span className="mt-1 text-xs text-fg-3">{detail}</span>
-    </button>
-  );
-}
-
 function AgentCapability({
   label,
   enabled,
@@ -2595,7 +3162,7 @@ function SettingRows({
   provenance,
   onSet,
 }: {
-  fields: (typeof SETTINGS_SECTIONS)[number]['fields'][number][];
+  fields: readonly FieldDef[];
   effective: NonNullable<ReturnType<typeof useSettings>['effective']>;
   provenance: Record<string, SettingLayer>;
   onSet: (keyPath: string, value: unknown) => void;

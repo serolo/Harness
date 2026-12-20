@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Closed read and terminal access for the disposable full-renderer development shell",
+  "windows": ["main"],
+  "permissions": [
+    "allow-dev-shell-invoke",
+    "allow-dev-shell-stream-start",
+    "allow-dev-shell-stream-cancel"
+  ]
+}

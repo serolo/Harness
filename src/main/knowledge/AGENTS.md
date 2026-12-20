@@ -71,3 +71,13 @@
   turn stream closes. Report skipped/disabled/no-proposal/proposed/failed states and rejected
   counts, including partial success. Never expose model content or exception details in this
   outcome. Curator work is capped by attempted blocks, including invalid blocks.
+- Browser paths enter through an explicit pending proposal only. The source is the reviewed, bounded structural journal in main, independent of repository edits or post-turn extraction. Keep browser tools usable when knowledge is disabled and never inject browsing history automatically.
+
+## Basic panel search
+
+- Keep the Basic panel helpers in `basicSearch.ts` in sync with the disposable Tauri kernel.
+  `basicSearchReplay.ts` is a synthetic verification entry point. Electron still reads canonical
+  pages sequentially and skips enumeration for an empty token list. Preserve duplicate terms,
+  locale-based stable path order and the offset from the entire haystack applied to the compacted
+  body. JavaScript snippets can end within a surrogate pair. Repair only at the Tauri JSON boundary.
+  The agent gateway has its own retrieval algorithm and settings.

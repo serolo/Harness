@@ -10,10 +10,12 @@ import {
 } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createQueryClient } from '@renderer/app/providers';
+import * as rendererTransport from '@renderer/ipc/transport';
 import { Sidebar } from './Sidebar';
 import { useWorkspacesStore } from '@renderer/stores/workspaces';
 import { useWorkspaceCreationStore } from '@renderer/stores/workspaceCreation';
 import { useUiStore } from '@renderer/stores/ui';
+import { ArchiveWorkspaceDialog } from '@renderer/features/workspace/ArchiveWorkspaceDialog';
 import type { PrSummary } from '@shared/github';
 import type { Project, Workspace } from '@shared/models';
 
@@ -129,6 +131,7 @@ function renderSidebar(): void {
   render(
     <QueryClientProvider client={createQueryClient()}>
       <Sidebar />
+      <ArchiveWorkspaceDialog />
     </QueryClientProvider>,
   );
 }
@@ -497,6 +500,68 @@ describe('Sidebar project tree', () => {
     expect(screen.getAllByTestId('workspace-item')).toHaveLength(1);
   });
 
+  it('keeps archived rows inside the synthetic project tree and surfaces restore conflicts in the app', async () => {
+    const project = { ...PROJECT_ONE, id: 'dev-project' };
+    const archived: Workspace = {
+      ...workspace('dev-workspace', project.id, 'finished-session'),
+      status: 'archived',
+      worktreePath: 'synthetic://dev-shell/workspace/dev-workspace',
+    };
+    const { invoke } = installApi([project], [archived]);
+    const fallback = invoke.getMockImplementation()!;
+    invoke.mockImplementation((route, request) =>
+      route === 'workspace:restore'
+        ? Promise.reject(new Error('A live workspace already has this name.'))
+        : fallback(route, request),
+    );
+    const electron = rendererTransport.getRendererTransport();
+    vi.spyOn(rendererTransport, 'getRendererTransport').mockReturnValue({
+      confirmWorkspaceArchiveInApp: true,
+      invoke: electron.invoke.bind(electron),
+      onEvent: electron.onEvent.bind(electron),
+      subscribeStream: electron.subscribeStream.bind(electron),
+      getPathForFile: electron.getPathForFile.bind(electron),
+    });
+    const nativeConfirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const nativeAlert = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    renderSidebar();
+
+    const archivedToggle = await screen.findByTestId('project-archived-toggle');
+    expect(invoke).toHaveBeenCalledWith('workspace:list', {
+      projectId: project.id,
+      includeArchived: true,
+    });
+    expect(screen.queryByTestId('restore-btn')).not.toBeInTheDocument();
+    fireEvent.click(archivedToggle);
+    const restore = screen.getByTestId('restore-btn');
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Collapse project my-repo' }),
+    );
+    expect(restore).not.toBeVisible();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Expand project my-repo' }),
+    );
+    fireEvent.click(restore);
+    const dialog = await screen.findByTestId('workspace-restore-dialog');
+    expect(dialog).toHaveTextContent('Restore using the preserved checkout.');
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    });
+    expect(invoke).not.toHaveBeenCalledWith(
+      'workspace:restore',
+      expect.anything(),
+    );
+    fireEvent.click(screen.getByTestId('restore-btn'));
+    fireEvent.click(await screen.findByTestId('workspace-restore-confirm'));
+    expect(
+      await screen.findByRole('dialog', {
+        name: 'Failed to restore workspace',
+      }),
+    ).toHaveTextContent('A live workspace already has this name.');
+    expect(nativeConfirm).not.toHaveBeenCalled();
+    expect(nativeAlert).not.toHaveBeenCalled();
+  });
+
   it('sorts pinned workspaces before unpinned siblings', async () => {
     const first = workspace('ws-first', PROJECT_ONE.id, 'first');
     const pinned = {
@@ -654,6 +719,41 @@ describe('Sidebar project tree', () => {
     expect(window.confirm).toHaveBeenCalledWith(
       'Remove “my-repo” from Harness?\n\nThe repository and archived chat history will stay on disk.',
     );
+  });
+
+  it('requires the in-app confirmation when the transport opts in', async () => {
+    const api = installApi([PROJECT_ONE, PROJECT_TWO], []);
+    const electron = rendererTransport.getRendererTransport();
+    vi.spyOn(rendererTransport, 'getRendererTransport').mockReturnValue({
+      confirmProjectRemovalInApp: true,
+      invoke: electron.invoke.bind(electron),
+      onEvent: electron.onEvent.bind(electron),
+      subscribeStream: electron.subscribeStream.bind(electron),
+      getPathForFile: electron.getPathForFile.bind(electron),
+    });
+    const nativeConfirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    renderSidebar();
+
+    const remove = await screen.findByLabelText('Remove project my-repo');
+    fireEvent.click(remove);
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Remove “my-repo” from Harness?',
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(api.invoke).not.toHaveBeenCalledWith(
+      'project:remove',
+      expect.anything(),
+    );
+    expect(nativeConfirm).not.toHaveBeenCalled();
+
+    fireEvent.click(remove);
+    fireEvent.click(await screen.findByTestId('project-remove-confirm'));
+    await waitFor(() =>
+      expect(screen.queryByText('my-repo')).not.toBeInTheDocument(),
+    );
+    expect(api.invoke).toHaveBeenCalledWith('project:remove', {
+      projectId: PROJECT_ONE.id,
+    });
   });
 
   it('updates a visible session from workspace status events', async () => {

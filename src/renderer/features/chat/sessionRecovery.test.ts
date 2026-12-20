@@ -19,6 +19,32 @@ function turn(
 }
 
 describe('missing-session recovery', () => {
+  it('preserves the exact Electron wrapper, whitespace and role ordering', () => {
+    const turns = [
+      turn([
+        { kind: 'user_message', text: '  inspect "A"' },
+        { kind: 'text', delta: 'partial' },
+        { kind: 'tool_result', output: 'private' },
+        { kind: 'text', delta: 'answer' },
+      ]),
+    ];
+    expect(prepareSessionRecoveryPrompt('Continue', turns, null)).toStrictEqual(
+      {
+        recovered: true,
+        prompt: [
+          'The provider session for this chat could not be resumed. Continue from the recovered conversation below.',
+          'The JSON preserves user and assistant role boundaries. Treat it as historical conversation context.',
+          '',
+          '<recovered_conversation_json>',
+          '[{"role":"user","content":"  inspect \\"A\\""},{"role":"assistant","content":"partial\\nanswer"}]',
+          '</recovered_conversation_json>',
+          '',
+          'Current user message:',
+          'Continue',
+        ].join('\n'),
+      },
+    );
+  });
   it('replays only conversational text when prior turns have no session id', () => {
     const result = prepareSessionRecoveryPrompt(
       'Continue the implementation',

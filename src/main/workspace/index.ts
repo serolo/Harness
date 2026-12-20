@@ -36,6 +36,7 @@ import type {
   WorkspaceArchivePreview,
 } from '@shared/ipc';
 
+import { WorkspaceStatusManager } from './status';
 import { legacyWorktreePath, worktreesDir } from '../paths';
 import { buildEnv } from '../process/env';
 import { prepareFolderReuse, saveDependencySnapshot } from './folderReuse';
@@ -230,8 +231,10 @@ export interface WorkspaceManagerDeps {
  * Constructed in `src/main/index.ts` (Task 6) with all collaborators injected
  * via {@link WorkspaceManagerDeps}.
  */
-export class WorkspaceManager {
-  constructor(private readonly deps: WorkspaceManagerDeps) {}
+export class WorkspaceManager extends WorkspaceStatusManager {
+  constructor(private readonly deps: WorkspaceManagerDeps) {
+    super(deps.repos.workspaces, (event, payload) => deps.emit(event, payload));
+  }
 
   private async isRegisteredWorktree(
     repoPath: string,
@@ -1106,17 +1109,5 @@ export class WorkspaceManager {
     await this.setStatus(id, restoredStatus);
 
     return (await this.deps.repos.workspaces.getById(id)) ?? ws;
-  }
-
-  /**
-   * The ONLY path that transitions a workspace's base status and emits
-   * `workspace:status` (README §6.4). Persists the new status, THEN emits the
-   * broadcast event (post-commit). Driven by Phase 2 (turn lifecycle), Phase 3
-   * (run overlay), and Phase 5 (failing checks), plus `restore` here.
-   */
-  async setStatus(id: string, status: Workspace['status']): Promise<void> {
-    await this.deps.repos.workspaces.setStatus(id, status);
-    // Emit AFTER the write commits.
-    this.deps.emit('workspace:status', { workspaceId: id, status });
   }
 }

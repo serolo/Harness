@@ -1,0 +1,22 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": false,
+    "declaration": false,
+    "declarationMap": false,
+    "sourceMap": false,
+    "baseUrl": "../../..",
+    "paths": {
+      "@shared/*": ["src/shared/*"]
+    },
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": [
+    "../../../src/main/tauri/devShellSidecar.ts",
+    "../../../src/main/tauri/devShellPty.ts",
+    "../../../src/main/tauri/devShellWorkspace.ts",
+    "../../../src/main/workspace/naming.ts",
+    "../../../src/main/workspace/ports.ts"
+  ]
+}

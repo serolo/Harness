@@ -51,6 +51,8 @@ import { ProjectsRepo } from '../db/repos/projects';
 import { WorkspacesRepo } from '../db/repos/workspaces';
 import { ScheduledTasksRepo } from '../db/repos/tasks';
 import { ChatContextsRepo } from '../db/repos/chatContexts';
+import { TurnRecorder } from '../harness/turns';
+import { EventsRepo } from '../db/repos/events';
 import { TurnsRepo } from '../db/repos/turns';
 import { registerIpc } from './register';
 import { decodeAppErrorMessage } from '@shared/errors';
@@ -725,4 +727,94 @@ describe('pricing:getCatalog — handler registration', () => {
     expect(await invokeCode('pricing:getCatalog', undefined)).toBe('OK');
     expect(pricingReady).toHaveBeenCalledOnce();
   });
+});
+
+describe('Electron conversation action reference', () => {
+  it.each(['codex', 'claude_code'] as const)(
+    'preserves %s fork seeds, events, detached history and previous clear timestamps',
+    async (harness) => {
+      const model = harness === 'codex' ? 'fixture-model' : null;
+      const contexts = new ChatContextsRepo(db);
+      const turns = new TurnsRepo(db);
+      const events = new EventsRepo(db);
+      Object.assign(appContext, {
+        recorder: new TurnRecorder({ turns, events }),
+      });
+      const a = await contexts.create({ workspaceId });
+      const b = await contexts.create({ workspaceId });
+      const sessionId = 'synthetic-only';
+      const source = await turns.create({
+        workspaceId,
+        contextId: a.id,
+        idx: 0,
+        status: 'completed',
+        harness,
+        model,
+        sessionId,
+      });
+      await events.append({
+        turnId: source.id,
+        event: { kind: 'text', delta: 'Answer' },
+        ts: 1,
+      });
+      const sibling = await turns.create({
+        workspaceId,
+        contextId: b.id,
+        idx: 1,
+        status: 'completed',
+      });
+      const detached = await turns.create({
+        workspaceId,
+        idx: 2,
+        status: 'completed',
+      });
+      const rows = () =>
+        db.selectFrom('turns').selectAll().orderBy('idx').execute();
+      const original = await rows();
+      const child = await invokeRaw('chat:contexts:fork', {
+        workspaceId,
+        turnId: source.id,
+      });
+      expect(child).toMatchObject({
+        workspaceId,
+        label: 'Forked chat',
+        position: 2,
+        initialHarness: harness,
+        initialModel: model,
+        initialSessionId: sessionId,
+        forkSession: true,
+      });
+      expect(await rows()).toEqual(original);
+      const clearTab = () =>
+        invokeCode('chat:clearContext', { workspaceId, contextId: a.id });
+      activeContextIds.add(a.id);
+      expect(await clearTab()).toBe('conflict');
+      const active = vi
+        .spyOn(appContext.harness, 'isActive')
+        .mockReturnValue(true);
+      expect(await invokeCode('chat:clear', { workspaceId })).toBe('conflict');
+      expect(await rows()).toEqual(original);
+      active.mockReturnValue(false);
+      activeContextIds.delete(a.id);
+      vi.spyOn(Date, 'now').mockReturnValue(4000);
+      expect(await clearTab()).toBe('OK');
+      expect(
+        (await turns.listByWorkspace(workspaceId)).map((t) => t.id),
+      ).toEqual([sibling.id, detached.id]);
+      vi.mocked(Date.now).mockReturnValue(6000);
+      expect(await clearTab()).toBe('OK');
+      expect(await invokeCode('chat:clear', { workspaceId })).toBe('OK');
+      expect(await rows()).toEqual(
+        original.map((t, i) => ({ ...t, reverted_at: i === 0 ? 4000 : 6000 })),
+      );
+      expect(await contexts.listOrBootstrap(workspaceId)).toEqual([
+        a,
+        b,
+        child,
+      ]);
+      expect(await events.listByTurn(source.id)).toHaveLength(1);
+      expect(await turns.nextIdx(workspaceId)).toBe(3);
+      expect(await turns.latestSessionId(workspaceId)).toBeUndefined();
+    },
+  );
 });

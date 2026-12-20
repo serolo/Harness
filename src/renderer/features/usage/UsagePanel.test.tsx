@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   act,
@@ -464,5 +465,110 @@ describe('WorkspaceMetricsPanel', () => {
       await newTrace;
     });
     expect(await screen.findByText('Turn 2 detail')).toBeVisible();
+  });
+});
+
+describe('disposable analytics panels', () => {
+  it('pages through local leap February and the March DST transition without replaying a stale month', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2024, 2, 31, 23, 59));
+    try {
+      const march = {
+        scope: { kind: 'all' },
+        startAt: +new Date(2024, 2, 1),
+        endAt: +new Date(2024, 3, 1),
+        comparison: 'previous_period',
+      };
+      const february = {
+        ...march,
+        startAt: +new Date(2024, 1, 1),
+        endAt: march.startAt,
+      };
+      let old!: (value: LocalAnalyticsDashboard) => void;
+      const pending = new Promise<LocalAnalyticsDashboard>((resolve) => {
+        old = resolve;
+      });
+      const fresh = dashboard({ kind: 'all' });
+      const stale = dashboard({ kind: 'all' });
+      stale.metrics[0]!.value = 73;
+      const invoke = vi
+        .fn()
+        .mockResolvedValueOnce(fresh)
+        .mockReturnValueOnce(pending)
+        .mockResolvedValueOnce(fresh);
+      installApi(invoke);
+      const { rerender } = render(
+        <UsagePanel overviewOnly onClose={vi.fn()} />,
+      );
+      await screen.findByTestId('metric-turns.total');
+      rerender(<UsagePanel overviewOnly onClose={vi.fn()} />);
+      const next = screen.getByRole('button', { name: 'Next month' });
+      expect(next).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Previous month' }));
+      await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+      expect(screen.queryByTestId('metric-turns.total')).toBeNull();
+      expect(next).toBeEnabled();
+      fireEvent.click(next);
+      await screen.findByTestId('metric-turns.total');
+      await act(async () => old(stale));
+      expect(next).toBeDisabled();
+      expect(screen.queryByText('73')).toBeNull();
+      expect(screen.getByText('1')).toBeVisible();
+      expect(screen.getByText(/synthetic/i)).toBeVisible();
+      expect(screen.getByText(/read.only/i)).toBeVisible();
+      expect(invoke.mock.calls).toEqual([
+        ['observability:dashboard', march],
+        ['observability:dashboard', february],
+        ['observability:dashboard', march],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('captures one rolling interval across StrictMode effects and unrelated renders without exposing period or detail controls', async () => {
+    const endAt = Date.UTC(2024, 2, 31, 12);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(endAt);
+    const scope = { kind: 'workspace', workspaceId: 'dev-workspace' } as const;
+    const invoke = vi.fn().mockResolvedValue({
+      ...dashboard(scope),
+      periodComparisons: [
+        {
+          metricId: 'turns.total',
+          current: 1,
+          previous: 2,
+          delta: -1,
+          unit: 'count',
+        },
+      ],
+    });
+    installApi(invoke);
+    const view = () => (
+      <StrictMode>
+        <WorkspaceMetricsPanel
+          overviewOnly
+          workspaceId={scope.workspaceId}
+          workspaceName="Development"
+          onTryModel={vi.fn()}
+          onOpenFeature={vi.fn()}
+        />
+      </StrictMode>
+    );
+    const { rerender } = render(view());
+    await screen.findByTestId('metric-turns.total');
+    clock.mockReturnValue(endAt + 60_000);
+    rerender(view());
+    expect(screen.getByText('Development')).toBeVisible();
+    expect(screen.getByText(/synthetic/i)).toBeVisible();
+    expect(screen.getByText(/read.only/i)).toBeVisible();
+    expect(screen.queryByText(/previous.period/i)).toBeNull();
+    expect(screen.queryAllByRole('button', { hidden: true })).toHaveLength(0);
+    expect(screen.queryAllByRole('tab', { hidden: true })).toHaveLength(0);
+    expect(invoke.mock.calls).toEqual([
+      [
+        'observability:dashboard',
+        { scope, startAt: endAt - 366 * 86_400_000, endAt, comparison: 'none' },
+      ],
+    ]);
   });
 });

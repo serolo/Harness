@@ -4,7 +4,7 @@
 // form can show the resolved inherited mode. All main access happens inside
 // `useTasks` / a one-shot `settings:getEffective`, via `@renderer/ipc`.
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CircleCheck, CircleOff, History, Plus, Search } from 'lucide-react';
 import type { AgentMode } from '@shared/harness';
 import type { PrSummary } from '@shared/github';
@@ -18,11 +18,13 @@ import type {
   WikiSearchResult,
 } from '@shared/knowledge';
 import { invoke, onEvent } from '@renderer/ipc';
+import { getRendererTransport } from '@renderer/ipc/transport';
 import { Button, PanelTab, PanelTabBar } from '@renderer/components/ui';
 import { useTasks } from './useTasks';
 import { TaskRow } from './TaskRow';
 import { TaskForm, type TaskFormValues } from './TaskForm';
 import { KnowledgeFolderBrowser } from '../knowledge/KnowledgeFolderBrowser';
+import { onOfflineSettingsRecovery } from '../knowledge/offlineSettingsRecovery';
 import { Markdown } from '../chat/markdown';
 import { AgentsPanel } from '../agents/AgentsPanel';
 import { SkillsPanel } from '../skills/SkillsPanel';
@@ -36,7 +38,10 @@ import { useWorkspacesStore } from '@renderer/stores/workspaces';
 
 export interface TasksPanelProps {
   workspaceId: string | null;
+  /** Keep previously mounted terminals alive without opening the selected checkout. */
+  suspended?: boolean;
   projectId?: string | null;
+  knowledgeVisible?: boolean;
   knowledgeReviewRequestId?: number;
   pullRequestOpenRequestId?: number;
   onPullRequestOpenHandled?: () => void;
@@ -66,7 +71,9 @@ type FormState =
 
 export function TasksPanel({
   workspaceId,
+  suspended = false,
   projectId = null,
+  knowledgeVisible = true,
   knowledgeReviewRequestId = 0,
   pullRequestOpenRequestId = 0,
   onPullRequestOpenHandled = () => {},
@@ -77,8 +84,10 @@ export function TasksPanel({
   requestedTab,
   showTabBar = true,
 }: TasksPanelProps): React.JSX.Element {
+  const fixtureKnowledge =
+    getRendererTransport().disposableFixtureKnowledge === true;
   const { tasks, loading, error, updateTask, deleteTask, runNow, markDone } =
-    useTasks(workspaceId);
+    useTasks(suspended ? null : workspaceId);
   const [form, setForm] = useState<FormState>({ kind: 'closed' });
   const [defaultMode, setDefaultMode] = useState<AgentMode | undefined>();
   const [agentRevisions, setAgentRevisions] = useState<Map<
@@ -178,11 +187,11 @@ export function TasksPanel({
   }, [jiraOpenRequestId, onJiraOpenHandled]);
 
   useEffect(() => {
-    if (activeTab !== 'terminal' || !workspaceId) return;
+    if (suspended || activeTab !== 'terminal' || !workspaceId) return;
     setTerminalWorkspaceIds((ids) =>
       ids.includes(workspaceId) ? ids : [...ids, workspaceId],
     );
-  }, [activeTab, workspaceId]);
+  }, [activeTab, workspaceId, suspended]);
 
   useEffect(() => {
     if (activeTab !== 'activity') return;
@@ -236,7 +245,33 @@ export function TasksPanel({
     };
   }, [projectId]);
 
+  // The terminal host survives a hidden workbench. Reset the disposable
+  // browser across closure, archive, and workspace switches.
+  const knowledgePanel =
+    activeTab === 'knowledge' && (!fixtureKnowledge || knowledgeVisible) ? (
+      <WorkspaceKnowledgeStatus
+        key={
+          fixtureKnowledge
+            ? JSON.stringify([projectId, workspaceId])
+            : undefined
+        }
+        projectId={projectId}
+        fixtureKnowledge={fixtureKnowledge}
+        reviewRequestId={knowledgeReviewRequestId}
+        expandedFolders={expandedKnowledgeFolders}
+        onExpandedFoldersChange={setExpandedKnowledgeFolders}
+      />
+    ) : null;
+
   if (!workspaceId) {
+    // Archiving the last workspace leaves its project and sample pages active.
+    if (fixtureKnowledge && knowledgePanel && projectId) {
+      return (
+        <div className="flex h-full min-h-0 flex-col bg-surface-app">
+          {knowledgePanel}
+        </div>
+      );
+    }
     return (
       <div
         className="flex h-full items-center justify-center p-6 text-sm text-fg-3"
@@ -419,7 +454,8 @@ export function TasksPanel({
         ))}
       </div>
 
-      {activeTab === 'activity' ||
+      {suspended ||
+      activeTab === 'activity' ||
       activeTab === 'terminal' ? null : activeTab === 'agents' ? (
         <AgentsPanel projectId={projectId} workspaceId={workspaceId} />
       ) : activeTab === 'skills' ? (
@@ -447,12 +483,7 @@ export function TasksPanel({
           </div>
         )
       ) : activeTab === 'knowledge' ? (
-        <WorkspaceKnowledgeStatus
-          projectId={projectId}
-          reviewRequestId={knowledgeReviewRequestId}
-          expandedFolders={expandedKnowledgeFolders}
-          onExpandedFoldersChange={setExpandedKnowledgeFolders}
-        />
+        knowledgePanel
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto">
           {error ? (
@@ -511,7 +542,7 @@ export function TasksPanel({
         </div>
       )}
 
-      {form.kind !== 'closed' ? (
+      {!suspended && form.kind !== 'closed' ? (
         <TaskForm
           mode={form.kind === 'create' ? 'create' : 'edit'}
           initial={form.kind === 'edit' ? form.task : undefined}
@@ -527,23 +558,64 @@ export function TasksPanel({
   );
 }
 
+type KnowledgeView = 'content' | 'review' | 'history';
+
+function offlineSearchEnabled(config: KnowledgeConfig): boolean {
+  return (
+    config.enabled &&
+    config.search.enabled &&
+    config.search.provider === 'basic'
+  );
+}
+
+// One synthetic project can be reviewed in this WebView. A sidecar commit can
+// outlive the panel. Keep only the in-flight selector across remounts, never
+// the reason or proposal. Reconcile the currently visible Review on settlement.
+interface OfflineDecision {
+  projectId: string;
+  proposalId: string;
+  expected: 'accepted' | 'rejected';
+  observed: boolean;
+}
+let inFlightDecision: OfflineDecision | undefined;
+const onDecisionSettled = new Set<(attempt: OfflineDecision) => void>();
+
 function WorkspaceKnowledgeStatus({
   projectId,
+  fixtureKnowledge,
   reviewRequestId,
   expandedFolders,
   onExpandedFoldersChange,
 }: {
   projectId: string | null;
+  fixtureKnowledge: boolean;
   reviewRequestId: number;
   expandedFolders: ReadonlySet<string>;
   onExpandedFoldersChange: (folders: Set<string>) => void;
 }): React.JSX.Element {
+  const rejectionEnabled =
+    fixtureKnowledge &&
+    getRendererTransport().disposableFixtureKnowledgeRejection === true;
+  const approvalEnabled =
+    rejectionEnabled &&
+    getRendererTransport().disposableFixtureKnowledgeApproval === true;
+  const [unconfirmed, setUnconfirmed] = useState<
+    OfflineDecision['expected'] | null
+  >(null);
+  // A delayed event can supersede the settlement read. Carry the intended
+  // outcome across Review refreshes without keeping any proposal or draft.
+  const reviewCheck = useRef<Pick<
+    OfflineDecision,
+    'proposalId' | 'expected'
+  > | null>(null);
+  // Only retain the selection key across an invalidation. The body may have changed.
+  const readerKey = useRef<Pick<WikiPage, 'id' | 'path'> | null>(null);
   const [config, setConfig] = useState<KnowledgeConfig | null>(null);
-  const [pages, setPages] = useState<WikiPageSummary[]>([]);
+  const [pages, setPages] = useState<WikiPageSummary[] | null>(null);
+  const [pagesFailed, setPagesFailed] = useState(false);
   const [selectedPage, setSelectedPage] = useState<WikiPage | null>(null);
-  const [knowledgeView, setKnowledgeView] = useState<
-    'content' | 'review' | 'history'
-  >('content');
+  const [knowledgeView, setKnowledgeView] = useState<KnowledgeView>('content');
+  const offlineView = useRef<KnowledgeView>('content');
   const [history, setHistory] = useState<WikiHistoryEntry[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState(false);
@@ -558,49 +630,303 @@ function WorkspaceKnowledgeStatus({
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<WikiSearchResult[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
+  const [searchFailed, setSearchFailed] = useState(false);
   const searchDebounce = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // All disposable views share one request generation so changing tabs
+  // invalidates a pending page, search, History or Review read immediately.
+  const contentRequest = useRef(0);
 
-  useEffect(() => {
-    setConfig(null);
-    setPages([]);
-    setSelectedPage(null);
-    setKnowledgeView('content');
+  const currentQuery = useRef('');
+  const handleSearchChange = useCallback(
+    (query: string): void => {
+      currentQuery.current = query;
+      const request = ++contentRequest.current;
+      setSearchQuery(query);
+      setSearchFailed(false);
+      if (searchDebounce.current) clearTimeout(searchDebounce.current);
+      const trimmed = query.trim();
+      if (!trimmed || projectId === null) {
+        setSearchResults([]);
+        setSearchLoading(false);
+        return;
+      }
+      setSearchLoading(true);
+      searchDebounce.current = setTimeout(() => {
+        void invoke('knowledge:search', { projectId, query: trimmed })
+          .then((results) => {
+            if (request !== contentRequest.current) return;
+            setSearchResults(results);
+            setSearchLoading(false);
+          })
+          .catch(() => {
+            if (request !== contentRequest.current) return;
+            setSearchResults([]);
+            setSearchFailed(fixtureKnowledge);
+            setSearchLoading(false);
+          });
+      }, 250);
+    },
+    [fixtureKnowledge, projectId],
+  );
+
+  const clearActivity = useCallback(() => {
+    setUnconfirmed(null);
     setHistory([]);
     setHistoryError(false);
+    setHistoryLoading(false);
     setProposals([]);
     setProposalsError(false);
-    setError(false);
-    setSearchQuery('');
-    setSearchResults([]);
+    setProposalsLoading(false);
+  }, []);
+
+  const openOfflineView = useCallback(
+    (view: KnowledgeView): void => {
+      if (!fixtureKnowledge || projectId === null) return;
+      offlineView.current = view;
+      if (view !== 'review') reviewCheck.current = null;
+      readerKey.current = null;
+      setKnowledgeView(view);
+      setSelectedPage(null);
+      clearActivity();
+      // Owner loss may arrive as a rejected read without a Settings event.
+      // Never retain a manifest across tabs, even during an in-flight read.
+      setPages(null);
+      setPagesFailed(false);
+      handleSearchChange('');
+      const request = contentRequest.current;
+      const current = () => contentRequest.current === request;
+      if (view === 'history') {
+        setHistoryLoading(true);
+        void invoke('knowledge:history', { projectId })
+          .then((items) => {
+            if (current()) setHistory(items);
+          })
+          .catch(() => {
+            if (current()) setHistoryError(true);
+          })
+          .finally(() => {
+            if (current()) setHistoryLoading(false);
+          });
+      } else if (view === 'review') {
+        setProposalsLoading(true);
+        void invoke('knowledge:listProposals', { projectId })
+          .then((items) => {
+            if (!current()) return;
+            const pending = items.filter(
+              (item) => item.status === 'pending_review',
+            );
+            const attempt = inFlightDecision;
+            if (
+              rejectionEnabled &&
+              attempt?.projectId === projectId &&
+              items.some(
+                (item) =>
+                  item.id === attempt.proposalId &&
+                  item.status === attempt.expected,
+              )
+            ) {
+              // The event already established the outcome. A lost reply cannot undo it.
+              attempt.observed = true;
+            }
+            const verify = reviewCheck.current;
+            if (
+              verify &&
+              items.some(
+                (item) =>
+                  item.id === verify.proposalId &&
+                  item.status === verify.expected,
+              )
+            )
+              reviewCheck.current = null;
+            setUnconfirmed(reviewCheck.current?.expected ?? null);
+            setProposals(pending);
+          })
+          .catch(() => {
+            if (current()) setProposalsError(true);
+          })
+          .finally(() => {
+            if (current()) setProposalsLoading(false);
+          });
+      } else {
+        void invoke('knowledge:listPages', { projectId })
+          .then((items) => {
+            if (current()) setPages(items);
+          })
+          .catch(() => {
+            if (current()) setPagesFailed(true);
+          });
+      }
+    },
+    [
+      fixtureKnowledge,
+      projectId,
+      clearActivity,
+      handleSearchChange,
+      rejectionEnabled,
+    ],
+  );
+
+  useEffect(() => {
+    const clearView = (): void => {
+      clearActivity();
+      setConfig(null);
+      setPages(null);
+      setPagesFailed(false);
+      setSearchResults([]);
+      setSearchFailed(false);
+      setSearchLoading(false);
+      setError(false);
+    };
+    const clearQuery = (): void => {
+      currentQuery.current = '';
+      setSearchQuery('');
+    };
+    setSelectedPage(null);
+    readerKey.current = null;
+    reviewCheck.current = null;
+    offlineView.current = 'content';
+    setKnowledgeView('content');
+    clearQuery();
     if (projectId === null) {
+      clearView();
       setLoading(false);
       return;
     }
-    let active = true;
-    setLoading(true);
-    void invoke('knowledge:config', { projectId })
-      .then(async (nextConfig) => {
-        if (!active) return;
-        setConfig(nextConfig);
-        if (nextConfig.enabled) {
-          await invoke('knowledge:initialize', { projectId });
-          const nextPages = await invoke('knowledge:listPages', { projectId });
-          if (active) setPages(nextPages);
-        }
-      })
-      .catch(() => {
-        if (active) setError(true);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
+
+    let revision = 0;
+    const invalidate = (): void => {
+      revision++;
+      contentRequest.current++;
+      if (searchDebounce.current) clearTimeout(searchDebounce.current);
     };
-  }, [projectId]);
+    const load = (): void => {
+      // Revoke the old view and pending work before any asynchronous read.
+      // An empty Settings event can affect this project even while it is off.
+      invalidate();
+      const request = revision;
+      setLoading(true);
+      clearView();
+      if (approvalEnabled) setSelectedPage(null);
+      void invoke('knowledge:config', { projectId })
+        .then(async (nextConfig) => {
+          if (request !== revision) return;
+          setConfig(nextConfig);
+          if (fixtureKnowledge && !offlineSearchEnabled(nextConfig))
+            clearQuery();
+          if (!nextConfig.enabled) {
+            reviewCheck.current = null;
+            readerKey.current = null;
+            setSelectedPage(null);
+            if (fixtureKnowledge) {
+              offlineView.current = 'content';
+              setKnowledgeView('content');
+            }
+            return;
+          }
+          if (fixtureKnowledge && offlineView.current !== 'content') {
+            openOfflineView(offlineView.current);
+            return;
+          }
+          if (!fixtureKnowledge) {
+            await invoke('knowledge:initialize', { projectId });
+          }
+          if (request !== revision) return;
+          const nextPages = await invoke('knowledge:listPages', { projectId });
+          if (request !== revision) return;
+          setPages(nextPages);
+          if (fixtureKnowledge) {
+            const key = readerKey.current;
+            if (
+              !key ||
+              !nextPages.some(
+                ({ id, path }) => id === key.id && path === key.path,
+              )
+            ) {
+              readerKey.current = null;
+              setSelectedPage(null);
+            } else if (approvalEnabled) {
+              const fresh = await invoke('knowledge:getPage', {
+                projectId,
+                path: key.path,
+              });
+              if (request !== revision) return;
+              if (fresh.id === key.id && fresh.path === key.path)
+                setSelectedPage(fresh);
+              else readerKey.current = null;
+            }
+            if (currentQuery.current.trim() && offlineSearchEnabled(nextConfig))
+              handleSearchChange(currentQuery.current);
+          }
+        })
+        .catch(() => {
+          if (request !== revision) return;
+          setError(true);
+          reviewCheck.current = null;
+          readerKey.current = null;
+          setSelectedPage(null);
+          clearQuery();
+        })
+        .finally(() => {
+          if (request === revision) setLoading(false);
+        });
+    };
+    const settle = (attempt: OfflineDecision) => {
+      if (attempt.projectId !== projectId) return;
+      setApprovingProposalId(null);
+      if (attempt.observed) return;
+      if (offlineView.current === 'review') {
+        reviewCheck.current = {
+          proposalId: attempt.proposalId,
+          expected: attempt.expected,
+        };
+        load();
+      } else if (approvalEnabled) load();
+    };
+    if (rejectionEnabled) {
+      onDecisionSettled.add(settle);
+      setApprovingProposalId(
+        inFlightDecision?.projectId === projectId
+          ? inFlightDecision.proposalId
+          : null,
+      );
+    }
+    const unsubscribeDecisions = rejectionEnabled
+      ? onEvent('knowledge:changed', (event) => {
+          if (
+            event.projectId === projectId &&
+            (approvalEnabled || offlineView.current === 'review')
+          )
+            load();
+        })
+      : undefined;
+    const unsubscribe = fixtureKnowledge
+      ? onEvent('settings:changed', () => load())
+      : undefined;
+    const unsubscribeRecovery = fixtureKnowledge
+      ? onOfflineSettingsRecovery((affectedProject) => {
+          if (affectedProject === projectId) load();
+        })
+      : undefined;
+    load();
+    return () => {
+      invalidate();
+      unsubscribe?.();
+      unsubscribeRecovery?.();
+      unsubscribeDecisions?.();
+      onDecisionSettled.delete(settle);
+    };
+  }, [
+    projectId,
+    approvalEnabled,
+    rejectionEnabled,
+    fixtureKnowledge,
+    handleSearchChange,
+    clearActivity,
+    openOfflineView,
+  ]);
 
   useEffect(() => {
-    if (projectId === null || !config?.enabled) return;
+    if (fixtureKnowledge || projectId === null || !config?.enabled) return;
     let active = true;
     const reload = (): void => {
       void invoke('knowledge:listPages', { projectId })
@@ -661,36 +987,28 @@ function WorkspaceKnowledgeStatus({
       active = false;
       unsubscribe();
     };
-  }, [projectId, config?.enabled, knowledgeView, selectedPage?.path]);
+  }, [
+    fixtureKnowledge,
+    projectId,
+    config?.enabled,
+    knowledgeView,
+    selectedPage?.path,
+  ]);
 
   const openPage = (path: string): void => {
     if (projectId === null) return;
+    const request = ++contentRequest.current;
     void invoke('knowledge:getPage', { projectId, path })
-      .then(setSelectedPage)
-      .catch(() => setError(true));
-  };
-
-  const handleSearchChange = (query: string): void => {
-    setSearchQuery(query);
-    if (searchDebounce.current) clearTimeout(searchDebounce.current);
-    const trimmed = query.trim();
-    if (!trimmed || projectId === null) {
-      setSearchResults([]);
-      setSearchLoading(false);
-      return;
-    }
-    setSearchLoading(true);
-    searchDebounce.current = setTimeout(() => {
-      void invoke('knowledge:search', { projectId, query: trimmed })
-        .then((results) => {
-          setSearchResults(results);
-          setSearchLoading(false);
-        })
-        .catch(() => {
-          setSearchResults([]);
-          setSearchLoading(false);
-        });
-    }, 250);
+      .then((page) => {
+        if (request === contentRequest.current) {
+          if (fixtureKnowledge)
+            readerKey.current = { id: page.id, path: page.path };
+          setSelectedPage(page);
+        }
+      })
+      .catch(() => {
+        if (request === contentRequest.current) setError(true);
+      });
   };
 
   const openHistory = (): void => {
@@ -746,6 +1064,51 @@ function WorkspaceKnowledgeStatus({
       .finally(() => setApprovingProposalId(null));
   };
 
+  const decideSample = (
+    proposalId: string,
+    expected: OfflineDecision['expected'],
+    reason = '',
+  ): void => {
+    if (
+      !rejectionEnabled ||
+      projectId === null ||
+      inFlightDecision ||
+      offlineView.current !== 'review' ||
+      !config?.enabled ||
+      (expected === 'accepted'
+        ? !approvalEnabled || proposalId !== 'sample-queue'
+        : !validSampleReason(reason))
+    )
+      return;
+    const attempt: OfflineDecision = {
+      projectId,
+      proposalId,
+      expected,
+      observed: false,
+    };
+    // Claim synchronously so a second click cannot race React's disabled state.
+    inFlightDecision = attempt;
+    reviewCheck.current = null;
+    setApprovingProposalId(proposalId);
+    setUnconfirmed(null);
+    const normalized = reason.replace(/^ +| +$/gu, '');
+    const reconcile = () => {
+      inFlightDecision = undefined;
+      for (const listener of onDecisionSettled) listener(attempt);
+    };
+    // Both an acknowledgement and a timeout require authoritative state if
+    // no scoped event has confirmed this ID. Never replay the mutation.
+    const submission =
+      expected === 'accepted'
+        ? invoke('knowledge:acceptProposal', { projectId, proposalId })
+        : invoke('knowledge:rejectProposal', {
+            projectId,
+            proposalId,
+            ...(normalized ? { reason: normalized } : {}),
+          });
+    void submission.then(reconcile, reconcile);
+  };
+
   const rejectProposal = (proposalId: string, reason: string): void => {
     if (projectId === null) return;
     setApprovingProposalId(proposalId);
@@ -764,9 +1127,10 @@ function WorkspaceKnowledgeStatus({
   };
 
   useEffect(() => {
-    if (reviewRequestId > 0 && config?.enabled) openReview();
+    if (!fixtureKnowledge && reviewRequestId > 0 && config?.enabled)
+      openReview();
     // The request id is the navigation trigger; config gates the initial async load.
-  }, [reviewRequestId, config?.enabled]);
+  }, [fixtureKnowledge, reviewRequestId, config?.enabled]);
 
   if (projectId === null) {
     return (
@@ -798,11 +1162,21 @@ function WorkspaceKnowledgeStatus({
       <KnowledgeMessage
         icon={CircleOff}
         title="Knowledge is disabled"
-        body="Enable it from Settings → Repo → Project knowledge."
+        body={
+          fixtureKnowledge
+            ? 'Enable it from Settings → Projects → Project knowledge.'
+            : 'Enable it from Settings → Repo → Project knowledge.'
+        }
       />
     );
   }
 
+  const searchAvailable = !fixtureKnowledge || offlineSearchEnabled(config);
+  const openContent = (): void => {
+    if (!fixtureKnowledge) setKnowledgeView('content');
+    else if (knowledgeView !== 'content' || pagesFailed)
+      openOfflineView('content');
+  };
   return (
     <div
       className="min-h-0 flex-1 overflow-y-auto bg-surface-app p-3"
@@ -810,8 +1184,25 @@ function WorkspaceKnowledgeStatus({
     >
       <div className="mb-3 flex items-center gap-2 rounded-2 border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">
         <CircleCheck className="h-4 w-4 shrink-0" aria-hidden />
-        Available · OKF {config.format.version} · {pages.length} pages
+        {approvalEnabled
+          ? 'Disposable session · Changes are discarded on quit'
+          : rejectionEnabled
+            ? 'Disposable session · Reject only'
+            : fixtureKnowledge
+              ? 'Offline · Read-only samples'
+              : 'Available'}{' '}
+        · OKF {config.format.version}
+        {pages ? ` · ${pages.length} pages` : null}
       </div>
+      {!searchAvailable ? (
+        <p
+          role="status"
+          className="mb-3 text-xs text-fg-2"
+          data-testid="knowledge-search-disabled"
+        >
+          Search is disabled. You can still browse the sample pages.
+        </p>
+      ) : null}
       <div
         className="mb-3 flex border-b border-border-1"
         role="tablist"
@@ -827,7 +1218,7 @@ function WorkspaceKnowledgeStatus({
               ? 'border-accent text-fg-1'
               : 'border-transparent text-fg-3 hover:text-fg-1'
           }`}
-          onClick={() => setKnowledgeView('content')}
+          onClick={openContent}
         >
           Content
         </button>
@@ -841,7 +1232,9 @@ function WorkspaceKnowledgeStatus({
               ? 'border-accent text-fg-1'
               : 'border-transparent text-fg-3 hover:text-fg-1'
           }`}
-          onClick={openReview}
+          onClick={
+            fixtureKnowledge ? () => openOfflineView('review') : openReview
+          }
         >
           Review
           {proposals.length > 0 ? ` (${proposals.length})` : ''}
@@ -856,7 +1249,9 @@ function WorkspaceKnowledgeStatus({
               ? 'border-accent text-fg-1'
               : 'border-transparent text-fg-3 hover:text-fg-1'
           }`}
-          onClick={openHistory}
+          onClick={
+            fixtureKnowledge ? () => openOfflineView('history') : openHistory
+          }
         >
           History
         </button>
@@ -864,20 +1259,48 @@ function WorkspaceKnowledgeStatus({
       {knowledgeView === 'content' && selectedPage ? (
         <button
           type="button"
-          onClick={() => setSelectedPage(null)}
+          data-testid="knowledge-all-pages"
+          onClick={() => {
+            readerKey.current = null;
+            setSelectedPage(null);
+          }}
           className="mb-2 text-xs text-accent hover:underline"
         >
           ← All pages
         </button>
+      ) : null}
+      {knowledgeView === 'review' && rejectionEnabled && unconfirmed ? (
+        <p role="status" className="mb-2 text-xs text-fg-2">
+          {unconfirmed === 'accepted' ? 'Approval' : 'Rejection'} was not
+          confirmed. Check the proposal before retrying.
+        </p>
       ) : null}
       {knowledgeView === 'review' ? (
         <KnowledgeProposalReview
           proposals={proposals}
           loading={proposalsLoading}
           error={proposalsError}
-          approvingProposalId={approvingProposalId}
-          onApprove={approveProposal}
-          onReject={rejectProposal}
+          decisions={
+            rejectionEnabled
+              ? {
+                  approvingProposalId,
+                  disposable: true,
+                  onReject: (id, reason) =>
+                    decideSample(id, 'rejected', reason),
+                  ...(approvalEnabled
+                    ? {
+                        onApprove: (id: string) => decideSample(id, 'accepted'),
+                      }
+                    : {}),
+                }
+              : fixtureKnowledge
+                ? undefined
+                : {
+                    approvingProposalId,
+                    onApprove: approveProposal,
+                    onReject: rejectProposal,
+                  }
+          }
         />
       ) : knowledgeView === 'history' ? (
         <KnowledgeHistory
@@ -885,8 +1308,17 @@ function WorkspaceKnowledgeStatus({
           loading={historyLoading}
           error={historyError}
         />
+      ) : pages === null ? (
+        <p role="status" className="text-xs text-fg-3">
+          {pagesFailed
+            ? 'Knowledge pages could not be loaded. Select Content to retry.'
+            : 'Loading knowledge pages…'}
+        </p>
       ) : selectedPage ? (
-        <div className="rounded-2 border border-border-1 bg-surface-panel p-3">
+        <div
+          className="rounded-2 border border-border-1 bg-surface-panel p-3"
+          data-testid="knowledge-page"
+        >
           <div className="text-sm font-semibold text-fg-1">
             {selectedPage.title}
           </div>
@@ -899,27 +1331,32 @@ function WorkspaceKnowledgeStatus({
         </div>
       ) : (
         <>
-          <div className="relative mb-3">
-            <Search
-              className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-3"
-              aria-hidden
-            />
-            <input
-              type="search"
-              placeholder="Search knowledge pages…"
-              aria-label="Search knowledge pages"
-              data-testid="knowledge-search-input"
-              className="w-full rounded-2 border border-border-1 bg-bg-3 py-1.5 pl-8 pr-3 text-xs text-fg-1 placeholder:text-fg-3 outline-none focus:border-accent focus:ring-1 focus:ring-accent"
-              value={searchQuery}
-              onChange={(e) => handleSearchChange(e.target.value)}
-            />
-          </div>
-          {searchQuery.trim() ? (
+          {searchAvailable ? (
+            <div className="relative mb-3">
+              <Search
+                className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-3"
+                aria-hidden
+              />
+              <input
+                type="search"
+                placeholder="Search knowledge pages…"
+                aria-label="Search knowledge pages"
+                data-testid="knowledge-search-input"
+                maxLength={fixtureKnowledge ? 512 : undefined}
+                className="w-full rounded-2 border border-border-1 bg-bg-3 py-1.5 pl-8 pr-3 text-xs text-fg-1 placeholder:text-fg-3 outline-none focus:border-accent focus:ring-1 focus:ring-accent"
+                value={searchQuery}
+                onChange={(e) => handleSearchChange(e.target.value)}
+              />
+            </div>
+          ) : null}
+          {searchAvailable && searchQuery.trim() ? (
             <KnowledgeSearchResults
               results={searchResults}
               loading={searchLoading}
+              failed={searchFailed}
               onOpenPage={(path) => {
                 openPage(path);
+                currentQuery.current = '';
                 setSearchQuery('');
                 setSearchResults([]);
               }}
@@ -939,20 +1376,23 @@ function WorkspaceKnowledgeStatus({
   );
 }
 
+interface ProposalDecisions {
+  disposable?: true;
+  approvingProposalId: string | null;
+  onApprove?: (proposalId: string) => void;
+  onReject: (proposalId: string, reason: string) => void;
+}
+
 function KnowledgeProposalReview({
   proposals,
   loading,
   error,
-  approvingProposalId,
-  onApprove,
-  onReject,
+  decisions,
 }: {
   proposals: WikiProposal[];
   loading: boolean;
   error: boolean;
-  approvingProposalId: string | null;
-  onApprove: (proposalId: string) => void;
-  onReject: (proposalId: string, reason: string) => void;
+  decisions?: ProposalDecisions;
 }): React.JSX.Element {
   if (loading) {
     return (
@@ -981,10 +1421,7 @@ function KnowledgeProposalReview({
         <KnowledgeProposalItem
           key={proposal.id}
           proposal={proposal}
-          busy={approvingProposalId !== null}
-          approving={approvingProposalId === proposal.id}
-          onApprove={onApprove}
-          onReject={onReject}
+          decisions={decisions}
         />
       ))}
     </div>
@@ -993,18 +1430,11 @@ function KnowledgeProposalReview({
 
 function KnowledgeProposalItem({
   proposal,
-  busy,
-  approving,
-  onApprove,
-  onReject,
+  decisions,
 }: {
   proposal: WikiProposal;
-  busy: boolean;
-  approving: boolean;
-  onApprove: (proposalId: string) => void;
-  onReject: (proposalId: string, reason: string) => void;
+  decisions?: ProposalDecisions;
 }): React.JSX.Element {
-  const [reason, setReason] = useState('');
   return (
     <section className="rounded-2 border border-border-1 bg-surface-panel p-3">
       <h3 className="text-sm font-semibold text-fg-1">{proposal.title}</h3>
@@ -1020,34 +1450,79 @@ function KnowledgeProposalItem({
           </li>
         ))}
       </ul>
+      {decisions && <ProposalControls proposal={proposal} {...decisions} />}
+    </section>
+  );
+}
+
+function validSampleReason(reason: string): boolean {
+  return (
+    !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(reason) &&
+    new TextEncoder().encode(reason).length <= 256
+  );
+}
+
+function ProposalControls({
+  proposal,
+  approvingProposalId,
+  disposable,
+  onApprove,
+  onReject,
+}: ProposalDecisions & { proposal: WikiProposal }): React.JSX.Element {
+  const [reason, setReason] = useState('');
+  const busy = approvingProposalId !== null;
+  const approving = approvingProposalId === proposal.id;
+  const invalid = disposable === true && !validSampleReason(reason);
+  const canApprove =
+    !disposable ||
+    (proposal.id === 'sample-queue' &&
+      proposal.operations.length === 1 &&
+      proposal.operations[0].op === 'update' &&
+      proposal.operations[0].path === 'guides/queue.md');
+  return (
+    <>
       <label className="mt-3 block text-xs text-fg-2">
         Rejection reason
         <textarea
           aria-label={`Rejection reason for ${proposal.title}`}
           className="mt-1 w-full rounded-2 border border-border-1 bg-bg-3 px-3 py-2 text-xs text-fg-1"
           value={reason}
+          disabled={disposable === true && busy}
+          aria-invalid={invalid || undefined}
           onChange={(event) => setReason(event.target.value)}
         />
       </label>
+      {disposable && (
+        <p className="mt-1 text-2xs text-fg-3">
+          Use synthetic text only. Reasons are discarded on quit.
+        </p>
+      )}
+      {invalid && (
+        <p role="alert" className="mt-1 text-xs text-danger">
+          Use a single line of up to 256 UTF-8 bytes.
+        </p>
+      )}
       <div className="mt-3 flex gap-2">
-        <Button
-          variant="primary"
-          size="sm"
-          disabled={busy}
-          onClick={() => onApprove(proposal.id)}
-        >
-          {approving ? 'Saving…' : 'Approve changes'}
-        </Button>
+        {onApprove && canApprove && (
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={busy}
+            onClick={() => onApprove(proposal.id)}
+          >
+            {approving ? 'Saving…' : 'Approve changes'}
+          </Button>
+        )}
         <Button
           variant="secondary"
           size="sm"
-          disabled={busy}
+          disabled={busy || invalid}
           onClick={() => onReject(proposal.id, reason)}
         >
           Reject
         </Button>
       </div>
-    </section>
+    </>
   );
 }
 
@@ -1116,14 +1591,31 @@ function KnowledgeHistory({
 function KnowledgeSearchResults({
   results,
   loading,
+  failed,
   onOpenPage,
 }: {
   results: WikiSearchResult[];
   loading: boolean;
+  failed: boolean;
   onOpenPage: (path: string) => void;
 }): React.JSX.Element {
   if (loading) {
-    return <div className="py-8 text-center text-xs text-fg-3">Searching…</div>;
+    return (
+      <div role="status" className="py-8 text-center text-xs text-fg-3">
+        Searching…
+      </div>
+    );
+  }
+  if (failed) {
+    return (
+      <div
+        role="alert"
+        className="py-8 text-center text-xs text-danger"
+        data-testid="knowledge-search-error"
+      >
+        Offline search failed. Clear the search to browse the sample pages.
+      </div>
+    );
   }
   if (results.length === 0) {
     return (
@@ -1158,7 +1650,10 @@ function KnowledgeSearchResults({
                   § {result.heading}
                 </span>
               ) : null}
-              <span className="mt-0.5 block text-2xs leading-relaxed text-fg-3 line-clamp-2">
+              <span
+                data-testid="knowledge-search-snippet"
+                className="mt-0.5 block text-2xs leading-relaxed text-fg-3 line-clamp-2"
+              >
                 {result.snippet}
               </span>
             </span>

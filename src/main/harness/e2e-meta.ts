@@ -114,6 +114,55 @@ async function runDebbyScenario(auth: BrokerAuth): Promise<string> {
   return 'Debby synthesis preserves both partner answers and both critiques.';
 }
 
+/** Exercise the shipped stdio entry, private broker and visible guest together. */
+async function browserScenario(opts: StartTurnOpts): Promise<string> {
+  const config = opts.mcpConfig.find((item) => item.name === 'harness-browser');
+  if (!opts.revokeBrowser || !config || config.command !== process.execPath)
+    return 'No shared browser';
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { StdioClientTransport } =
+    await import('@modelcontextprotocol/sdk/client/stdio.js');
+  const client = new Client({ name: 'harness-e2e', version: '1.0' });
+  try {
+    await client.connect(new StdioClientTransport(config));
+    const url = opts.displayPrompt?.split(' ')[1];
+    if (url) {
+      const result = await client.callTool({
+        name: 'navigate',
+        arguments: { url },
+      });
+      if (
+        result.isError ||
+        !JSON.stringify(result.content).includes('Navigated')
+      )
+        throw new Error('Browser launch failed');
+    }
+    const password = 'fixture-login-' + crypto.randomUUID();
+    for (const [name, args, marker] of [
+      ['inspect', {}, 'input password'],
+      ['fill', { selector: '#login', value: password }, 'Filled'],
+      ['inspect', {}, 'Submit order'],
+      ['click', { selector: '#sign-in' }, 'Clicked'],
+      ['check', { text: 'Signed in' }, 'PASS:'],
+      ['fill', { selector: '#item', value: 'fixture-value' }, 'Filled'],
+      ['click', { selector: '#submit' }, 'Clicked'],
+      ['check', { text: 'Order placed' }, 'PASS:'],
+    ] as const) {
+      const result = await client.callTool({ name, arguments: args });
+      const response = JSON.stringify(result.content);
+      if (
+        result.isError ||
+        !response.includes(marker) ||
+        response.includes(password)
+      )
+        throw new Error('Browser scenario failed at ' + name);
+    }
+    return 'Browser scenario passed';
+  } finally {
+    await client.close();
+  }
+}
+
 export class E2EMetaHarness implements Harness {
   constructor(readonly id: HarnessId) {}
 
@@ -163,7 +212,9 @@ export class E2EMetaHarness implements Harness {
       if (opts.prompt.includes(HOLD_MARKER) && controlPath) return;
       try {
         let summary = `Working on: ${opts.prompt.trim().slice(0, 160)}`;
-        if (controlPath) {
+        if (opts.displayPrompt?.split(' ')[0] === 'E2E_VALIDATE_BROWSER') {
+          summary = await browserScenario(opts);
+        } else if (controlPath) {
           const auth = await loadControlAuth(controlPath);
           if (opts.prompt.includes(TWO_CHILDREN_MARKER))
             summary = await runPollyScenario(auth);

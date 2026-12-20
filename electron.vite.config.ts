@@ -27,6 +27,7 @@ export default defineConfig({
           index: resolve(__dirname, 'src/main/index.ts'),
           'mcp-stdio': resolve(__dirname, 'src/main/meta-harness/mcp-stdio.ts'),
           'knowledge-mcp': resolve(__dirname, 'src/main/knowledge-mcp.ts'),
+          'browser-mcp': resolve(__dirname, 'src/main/browser-mcp.ts'),
           'question-mcp': resolve(__dirname, 'src/main/question-mcp.ts'),
           'progress-mcp': resolve(__dirname, 'src/main/progress-mcp.ts'),
           'delegation-mcp': resolve(__dirname, 'src/main/delegation-mcp.ts'),
@@ -39,6 +40,14 @@ export default defineConfig({
           'pty-command-launcher': resolve(
             __dirname,
             'src/main/pty-command-launcher.ts',
+          ),
+          'read-model-sidecar': resolve(
+            __dirname,
+            'src/main/tauri/readModelSidecar.ts',
+          ),
+          'dev-shell-sidecar': resolve(
+            __dirname,
+            'src/main/tauri/devShellSidecar.ts',
           ),
         },
       },
@@ -54,7 +63,10 @@ export default defineConfig({
     build: {
       sourcemap: 'hidden',
       rollupOptions: {
-        input: { index: resolve(__dirname, 'src/preload/index.ts') },
+        input: {
+          index: resolve(__dirname, 'src/preload/index.ts'),
+          browser: resolve(__dirname, 'src/preload/browser.ts'),
+        },
         // A sandboxed preload (`sandbox: true`) is loaded by Electron as
         // CommonJS. Because package.json sets `"type": "module"`, a `.js`/`.mjs`
         // preload would be treated as ESM and fail with "Cannot use import

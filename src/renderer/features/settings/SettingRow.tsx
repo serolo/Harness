@@ -68,7 +68,10 @@ export function SettingRow({
           <ProvenanceBadge layer={effectiveLayer} />
         </div>
         {field.hint ? (
-          <div className="mt-1 text-sm leading-relaxed text-fg-2">
+          <div
+            id={`setting-hint-${field.keyPath}`}
+            className="mt-1 text-sm leading-relaxed text-fg-2"
+          >
             {field.hint}
           </div>
         ) : null}
@@ -95,6 +98,17 @@ function FieldControl({
   if (field.kind === 'boolean') {
     return (
       <Switch
+        aria-label={field.label}
+        aria-describedby={
+          field.hint ? `setting-hint-${field.keyPath}` : undefined
+        }
+        tabIndex={0}
+        onKeyDown={(event) => {
+          if (event.key === ' ' || event.key === 'Enter') {
+            event.preventDefault();
+            if (!event.repeat) event.currentTarget.click();
+          }
+        }}
         checked={value === true}
         onChange={(checked) => onSet(field.keyPath, checked)}
         data-testid={testId}
@@ -111,6 +125,7 @@ function FieldControl({
         }))}
         className="w-full"
         data-testid={testId}
+        aria-label={field.label}
         value={typeof value === 'string' ? value : ''}
         onChange={(e) => onSet(field.keyPath, e.target.value)}
       />
@@ -118,6 +133,16 @@ function FieldControl({
   }
 
   if (field.kind === 'number') {
+    if (field.commitNumberOnBlur) {
+      return (
+        <NumberControl
+          field={field}
+          testId={testId}
+          value={typeof value === 'number' ? value : undefined}
+          onCommit={(value) => onSet(field.keyPath, value)}
+        />
+      );
+    }
     return (
       <Input
         type="number"
@@ -125,6 +150,7 @@ function FieldControl({
         min={field.min}
         max={field.max}
         data-testid={testId}
+        aria-label={field.label}
         value={typeof value === 'number' ? value : ''}
         onChange={(e) => {
           const next = e.target.valueAsNumber;
@@ -137,8 +163,59 @@ function FieldControl({
   return (
     <TextControl
       testId={testId}
+      label={field.label}
       value={typeof value === 'string' ? value : ''}
       onCommit={(v) => onSet(field.keyPath, v)}
+    />
+  );
+}
+
+function NumberControl({
+  field,
+  testId,
+  value,
+  onCommit,
+}: {
+  field: FieldDef;
+  testId: string;
+  value: number | undefined;
+  onCommit: (value: number | undefined) => void;
+}): React.JSX.Element {
+  const [draft, setDraft] = useState(value?.toString() ?? '');
+  useEffect(() => setDraft(value?.toString() ?? ''), [value]);
+
+  return (
+    <Input
+      type="number"
+      className="w-full"
+      min={field.min}
+      max={field.max}
+      step={1}
+      data-testid={testId}
+      aria-label={field.label}
+      value={draft}
+      onChange={(event) => setDraft(event.currentTarget.value)}
+      onBlur={(event) => {
+        const input = event.currentTarget;
+        const next = input.valueAsNumber;
+        setDraft(value?.toString() ?? '');
+        if (
+          field.fallbackKeyPath !== undefined &&
+          input.value === '' &&
+          !input.validity.badInput
+        ) {
+          onCommit(undefined);
+        } else if (
+          Number.isInteger(next) &&
+          input.validity.valid &&
+          next !== value
+        ) {
+          onCommit(next);
+        }
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') event.currentTarget.blur();
+      }}
     />
   );
 }
@@ -150,10 +227,12 @@ function FieldControl({
  */
 function TextControl({
   testId,
+  label,
   value,
   onCommit,
 }: {
   testId: string;
+  label: string;
   value: string;
   onCommit: (value: string) => void;
 }): React.JSX.Element {
@@ -169,6 +248,7 @@ function TextControl({
       type="text"
       className="w-full"
       data-testid={testId}
+      aria-label={label}
       value={draft}
       onChange={(e) => setDraft(e.target.value)}
       onBlur={commit}

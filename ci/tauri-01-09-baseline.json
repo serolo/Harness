@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "baseline": "tauri-01-09",
+  "commit": "af35da7ce309b90cf3a092aad5413fe372baca92",
+  "reviewedAt": "2026-11-25",
+  "reviewedBy": "Sebastian Romero",
+  "closureDigests": {
+    "reports/tauri-09-profile-migration-read-shell.md": "0065b9c129818404bb59cef61640e34935426d5e5051e07d2671f64218b82b1b",
+    "reports/tauri-09-profile-migration-read-shell-implementation-report.md": "4602b141580a263189b22e415626142a6f7206d3643eb8c01f520475426ad927"
+  }
+}

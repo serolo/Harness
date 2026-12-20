@@ -1,0 +1,40 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Harness Tauri Development Shell",
+  "version": "0.1.0",
+  "identifier": "com.serolo.harness.tauri-dev-shell",
+  "build": {
+    "beforeDevCommand": "npm run tauri:dev:frontend:dev",
+    "beforeBuildCommand": "npm run tauri:dev:frontend:build",
+    "devUrl": "http://localhost:1433",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Harness — Tauri Development Shell",
+        "incognito": true,
+        "width": 1440,
+        "height": 900,
+        "minWidth": 960,
+        "minHeight": 640
+      }
+    ],
+    "security": {
+      "capabilities": ["main"],
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src ipc: http://ipc.localhost",
+      "devCsp": "default-src 'self' http://localhost:1433; script-src 'self' http://localhost:1433; style-src 'self' 'unsafe-inline' http://localhost:1433; img-src 'self' data: blob: http://localhost:1433; font-src 'self' data:; worker-src 'self' blob:; connect-src ipc: http://ipc.localhost http://localhost:1433 ws://localhost:1433"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app"],
+    "externalBin": ["binaries/harness-dev-shell-node"],
+    "resources": {
+      "resources/dev-shell/": "dev-shell/"
+    },
+    "icon": ["../../../build/icon.png"]
+  }
+}

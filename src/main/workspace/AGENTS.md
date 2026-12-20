@@ -46,3 +46,8 @@
 - Keep node_modules/.yarn-state.yml with its relative locations, but do not copy Yarn's
   transient .yarn/install-state.gz. Normal `yarn install --immutable` refreshes that state.
   Do not suggest skipping Yarn setup solely because root node_modules exists.
+
+- Keep the manager's shared status transition in `status.ts` Electron-free. Disposable
+  chat recovery uses it inside a transaction before the first IPC request. Suppress
+  startup events and publish viewed-status events only after the transaction commits.
+  Never launch a provider to recover a saved manual turn.

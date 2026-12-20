@@ -19,6 +19,7 @@ import {
 } from '@testing-library/react';
 
 import { NewWorkspaceDialog } from './NewWorkspaceDialog';
+import * as rendererTransport from '@renderer/ipc/transport';
 import { useComposerStore } from '@renderer/stores/composer';
 import { useWorkspacesStore } from '@renderer/stores/workspaces';
 import { useWorkspaceCreationStore } from '@renderer/stores/workspaceCreation';
@@ -74,6 +75,7 @@ const BRANCHES = ['main', 'local-only', 'origin/main', 'origin/release'];
 function installApi(opts?: {
   prReject?: boolean;
   issueReject?: boolean;
+  loadIssues?: () => Promise<IssueListItem[]>;
   githubCliAuthenticated?: boolean;
   createdId?: string;
   fetchWarning?: string;
@@ -144,6 +146,7 @@ function installApi(opts?: {
       );
     }
     if (channel === 'github:listIssues') {
+      if (opts?.loadIssues) return opts.loadIssues();
       return !githubConnected
         ? Promise.reject(new Error('no GitHub account'))
         : Promise.resolve(ISSUES);
@@ -246,6 +249,194 @@ afterEach(() => {
   vi.restoreAllMocks();
   delete (window as unknown as { api?: unknown }).api;
   resetStores();
+});
+
+describe('NewWorkspaceDialog — disposable GitHub preview', () => {
+  const projectId = 'dev-project';
+  function openDialog(
+    grant: boolean | 'offline',
+    project = projectId,
+    opts?: Parameters<typeof installApi>[0],
+  ) {
+    const api = installApi(opts);
+    vi.spyOn(rendererTransport, 'getRendererTransport').mockReturnValue({
+      disposableSettings: true,
+      ...(grant === 'offline'
+        ? { disposableWorkspaceReview: true as const }
+        : grant
+          ? { disposableGithubReads: true as const }
+          : {}),
+      invoke: api.invoke as rendererTransport.RendererTransport['invoke'],
+      onEvent: vi.fn(),
+      subscribeStream:
+        api.stream as rendererTransport.RendererTransport['subscribeStream'],
+      getPathForFile: vi.fn(),
+    });
+    render(<NewWorkspaceDialog projectId={project} onClose={vi.fn()} />);
+    return api;
+  }
+
+  it('filters offline samples locally without account, remote lookup or creation calls', async () => {
+    const api = openDialog('offline');
+    await screen.findAllByTestId('branch-item');
+    fireEvent.click(screen.getByTestId('source-tab-pr'));
+    const rows = await screen.findAllByTestId('pr-item');
+    expect(screen.getByTestId('offline-github-preview')).toHaveTextContent(
+      /sample data only/i,
+    );
+    expect(rows).toHaveLength(2);
+    for (const row of rows) expect(row).toBeDisabled();
+    const filter = (value: string) =>
+      fireEvent.change(screen.getByTestId('source-filter'), {
+        target: { value },
+      });
+    filter(' ALIce ');
+    expect(screen.getByTestId('pr-item')).toHaveTextContent('Add search');
+    filter('#5');
+    expect(screen.getByTestId('pr-item')).toHaveTextContent('Fix crash');
+    filter('#999');
+    expect(screen.queryByTestId('pr-item')).toBeNull();
+    expect(screen.queryByText(/Looking up PR/)).toBeNull();
+    expect(screen.getByText(/No matching open pull requests/)).toBeVisible();
+    fireEvent.click(screen.getByTestId('source-tab-issue'));
+    expect(await screen.findByTestId('issue-item')).toBeDisabled();
+    expect(screen.getByTestId('source-filter')).toHaveValue('');
+    filter('absent');
+    expect(screen.queryByTestId('issue-item')).toBeNull();
+    expect(screen.getByText(/No open issues/)).toBeVisible();
+    filter('7');
+    expect(screen.getByTestId('issue-item')).toBeDisabled();
+    expect(screen.getByTestId('create-workspace-submit')).toBeDisabled();
+    expect(api.stream).not.toHaveBeenCalled();
+    expect(
+      api.invoke.mock.calls.filter(([route]) => route.startsWith('github:')),
+    ).toEqual([
+      ['github:listPrs', { projectId }],
+      ['github:listIssues', { projectId }],
+    ]);
+  });
+
+  it.each(['resolve', 'reject'])(
+    'ignores a late issue %s after switching back to PRs',
+    async (action) => {
+      let done!: () => void;
+      const old = new Promise<IssueListItem[]>((resolve, reject) => {
+        done = () =>
+          action === 'resolve'
+            ? resolve(ISSUES)
+            : reject(new Error('private-error-canary'));
+      });
+      const api = openDialog('offline', projectId, { loadIssues: () => old });
+      await screen.findAllByTestId('branch-item');
+      fireEvent.click(screen.getByTestId('source-tab-issue'));
+      expect(api.invoke).toHaveBeenCalledWith('github:listIssues', {
+        projectId,
+      });
+      fireEvent.click(screen.getByTestId('source-tab-pr'));
+      await screen.findAllByTestId('pr-item');
+      await act(async () => {
+        done();
+        await old.catch(() => undefined);
+      });
+      expect(screen.getAllByTestId('pr-item')).toHaveLength(2);
+      expect(screen.queryByTestId('issue-item')).toBeNull();
+      expect(screen.queryByTestId('github-list-error')).toBeNull();
+      expect(api.stream).not.toHaveBeenCalled();
+    },
+  );
+  it('retries failed offline reads without connecting or disclosing private details', async () => {
+    const loadIssues = vi
+      .fn<() => Promise<IssueListItem[]>>()
+      .mockRejectedValueOnce(new Error('private-error-canary'))
+      .mockResolvedValueOnce(ISSUES);
+    const api = openDialog('offline', projectId, { loadIssues });
+    await screen.findAllByTestId('branch-item');
+    fireEvent.click(screen.getByTestId('source-tab-issue'));
+    expect(
+      await screen.findByTestId('github-list-error'),
+    ).not.toHaveTextContent('private-error-canary');
+    expect(screen.queryByTestId('github-token-input')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Retry preview/i }));
+    expect(await screen.findByTestId('issue-item')).toBeDisabled();
+    expect(loadIssues).toHaveBeenCalledTimes(2);
+    expect(api.stream).not.toHaveBeenCalled();
+  });
+  it('keeps branch creation available without a GitHub grant', async () => {
+    const api = openDialog(false);
+    await screen.findAllByTestId('branch-item');
+    expect(
+      await screen.findByTestId('current-workspace-branch'),
+    ).toHaveTextContent('feature/current-work');
+    expect(screen.queryByTestId('source-tab-pr')).toBeNull();
+    expect(screen.queryByTestId('source-tab-issue')).toBeNull();
+    expect(screen.queryByLabelText('Creation mode')).toBeNull();
+    expect(screen.queryByText('Project folder')).toBeNull();
+    const release = screen
+      .getAllByTestId('branch-item')
+      .find((row) => row.textContent?.includes('release'));
+    fireEvent.click(release!);
+    fireEvent.click(screen.getByTestId('create-workspace-submit'));
+    await waitFor(() => expect(api.stream).toHaveBeenCalledTimes(1));
+    expect(api.stream.mock.calls[0]?.slice(0, 2)).toEqual([
+      'workspace:create',
+      expect.objectContaining({
+        projectId,
+        sourceKind: 'branch',
+        baseBranch: 'origin/release',
+      }),
+    ]);
+    expect(
+      api.invoke.mock.calls.some(([route]) => route.startsWith('github:')),
+    ).toBe(false);
+  });
+
+  it('previews recommendations, exact PRs and issues without auth or seeded creation', async () => {
+    const api = openDialog(true, projectId, {
+      lookupPr: async (number) => ({
+        number,
+        title: 'Older PR',
+        url: 'https://github.com/x/y/pull/900',
+      }),
+    });
+    fireEvent.click(screen.getByTestId('source-tab-pr'));
+    expect(
+      await screen.findByRole('button', { name: /Add search/ }),
+    ).toBeDisabled();
+    expect(screen.getByTestId('create-workspace-submit')).toBeDisabled();
+    fireEvent.change(screen.getByTestId('source-filter'), {
+      target: { value: '900' },
+    });
+    expect(
+      await screen.findByRole('button', { name: /Older PR/ }),
+    ).toBeDisabled();
+    fireEvent.click(screen.getByTestId('source-tab-issue'));
+    expect(await screen.findByTestId('issue-item')).toBeDisabled();
+    expect(screen.getByTestId('create-workspace-submit')).toBeDisabled();
+    expect(
+      api.invoke.mock.calls.filter(([route]) => route.startsWith('github:')),
+    ).toEqual([
+      ['github:listWorkspacePrs', { projectId }],
+      ['github:findOpenPr', { projectId, number: 900 }],
+      ['github:listIssues', { projectId }],
+    ]);
+    expect(api.stream).not.toHaveBeenCalled();
+  });
+
+  it('keeps account controls unavailable after a failed GitHub read', async () => {
+    const api = openDialog(true, projectId, { prReject: true });
+    fireEvent.click(screen.getByTestId('source-tab-pr'));
+    expect(await screen.findByTestId('github-list-error')).toBeVisible();
+    expect(screen.queryByTestId('github-token-input')).toBeNull();
+    expect(screen.queryByTestId('github-connect-submit')).toBeNull();
+    expect(api.stream).not.toHaveBeenCalled();
+  });
+
+  it('does not extend fixture authority to registered projects', () => {
+    const api = openDialog(true, 'other-project');
+    expect(screen.queryByTestId('source-tab-pr')).toBeNull();
+    expect(screen.queryByTestId('source-tab-issue')).toBeNull();
+    expect(api.invoke).not.toHaveBeenCalled();
+  });
 });
 
 describe('NewWorkspaceDialog — Branch tab', () => {

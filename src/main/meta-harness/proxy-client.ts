@@ -60,7 +60,7 @@ function parseResponse(
  */
 export function callBroker(
   auth: BrokerAuth,
-  method: BrokerMethod | WorkerOperation | 'hook_degraded',
+  method: BrokerMethod | WorkerOperation | 'hook_degraded' | 'browser',
   params: unknown,
   options: BrokerCallOptions = {},
 ): Promise<unknown> {

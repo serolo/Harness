@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Closed commands for the disposable promotion-readiness proof",
+  "windows": ["main"],
+  "permissions": ["allow-promotion-status", "allow-promotion-run-proof"]
+}

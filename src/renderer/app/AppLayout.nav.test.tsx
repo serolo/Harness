@@ -4,11 +4,15 @@
 // with a stubbed `window.api`; captures the event listeners so the test can fire
 // `nav:deepLink` like main would.
 
+import * as transport from '@renderer/ipc/transport';
+import type { LocalAnalyticsDashboardQuery } from '@shared/observability';
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import { StrictMode } from 'react';
 import {
   render,
   screen,
   waitFor,
+  within,
   act,
   fireEvent,
 } from '@testing-library/react';
@@ -174,6 +178,92 @@ afterEach(() => {
 });
 
 describe('AppLayout deep-link navigation', () => {
+  it('reveals the browser only for the selected chat and closes it when switching to Chrome', async () => {
+    let claudeChromeEnabled = false;
+    const { api, listeners } = installApi((channel) => {
+      if (channel === 'settings:getEffective')
+        return { agent: { claudeChromeEnabled } };
+      return channel === 'chat:contexts:list'
+        ? [
+            {
+              id: 'chat-a',
+              workspaceId: 'ws-a',
+              label: 'Browser test',
+              initialHarness: null,
+              initialSessionId: null,
+            },
+          ]
+        : undefined;
+    });
+    useWorkspacesStore.setState({
+      selectedWorkspaceId: 'ws-a',
+      selectedProjectId: 'project-1',
+    });
+    const { unmount } = render(
+      <StrictMode>
+        <Providers>
+          <AppLayout />
+        </Providers>
+      </StrictMode>,
+    );
+    await waitFor(() =>
+      expect(useComposerStore.getState().activeContextByWorkspace['ws-a']).toBe(
+        'chat-a',
+      ),
+    );
+    await screen.findByTestId('right-tool-browser');
+    const reveal = (workspaceId: string, contextId: string) =>
+      act(() => {
+        listeners['browser:reveal']?.at(-1)?.({
+          workspaceId,
+          contextId,
+          requestId: 'request',
+        });
+      });
+    reveal('ws-b', 'chat-a');
+    reveal('ws-a', 'chat-b');
+    expect(screen.queryByTestId('browser-panel')).not.toBeInTheDocument();
+    reveal('ws-a', 'chat-a');
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith(
+        'browser:control',
+        expect.objectContaining({
+          action: 'ready',
+          requestId: 'request',
+          workspaceId: 'ws-a',
+          contextId: 'chat-a',
+        }),
+      ),
+    );
+    expect(
+      api.invoke.mock.calls.filter(
+        ([channel, req]) =>
+          channel === 'browser:control' && req.action === 'open',
+      ),
+    ).toHaveLength(1);
+    const switchChrome = (enabled: boolean) => {
+      claudeChromeEnabled = enabled;
+      act(() => listeners['settings:changed']?.forEach((cb) => cb({})));
+    };
+    switchChrome(true);
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId('right-tool-browser'),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByTestId('browser-panel')).not.toBeInTheDocument();
+    expect(api.invoke).toHaveBeenCalledWith(
+      'browser:control',
+      expect.objectContaining({ action: 'close', contextId: 'chat-a' }),
+    );
+    reveal('ws-a', 'chat-a');
+    expect(screen.getByTestId('right-pane')).toHaveClass('hidden');
+    switchChrome(false);
+    expect(await screen.findByTestId('right-tool-browser')).toBeEnabled();
+    expect(screen.queryByTestId('browser-panel')).not.toBeInTheDocument();
+    unmount();
+  });
+
   it('selects the workspace and keeps diff in the right pane on a nav:deepLink event', async () => {
     const { listeners } = installApi();
     render(
@@ -1190,4 +1280,200 @@ describe('AppLayout menu:action dispatch (Track H1)', () => {
       ),
     );
   });
+});
+
+describe('ordinary disposable analytics navigation', () => {
+  const workspace = {
+    id: 'dev-workspace',
+    projectId: 'dev-project',
+    name: 'Development',
+    branch: 'feature/tauri-dev-shell',
+    status: 'idle',
+    archivedAt: null,
+  } as Workspace;
+  function openShell(
+    read: (request: LocalAnalyticsDashboardQuery) => unknown,
+    offline = false,
+  ) {
+    const { api } = installApi((channel, request) => {
+      if (channel === 'observability:dashboard')
+        return read(request as LocalAnalyticsDashboardQuery);
+      if (channel === 'workspace:list') return [workspace];
+      if (channel === 'chat:contexts:list')
+        return [
+          {
+            id: '01923456-aaaa-7abc-8bcd-0123456789ab',
+            workspaceId: workspace.id,
+            label: 'Untitled',
+            initialSessionId: null,
+            position: 0,
+            createdAt: 1,
+          },
+        ];
+      if (offline && channel === 'github:getWorkspacePr')
+        return Promise.reject({
+          __appError: true,
+          code: 'integration',
+          message: 'no GitHub account connected',
+        });
+      return undefined;
+    });
+    const { invoke, onEvent, subscribeStream, getPathForFile } =
+      transport.getRendererTransport();
+    const review = {
+      invoke,
+      onEvent,
+      subscribeStream,
+      getPathForFile,
+      disposableWorkspaceReview: true as const,
+    };
+    vi.spyOn(transport, 'getRendererTransport').mockReturnValue(review);
+    useWorkspacesStore.setState({
+      selectedWorkspaceId: workspace.id,
+      selectedProjectId: workspace.projectId,
+      workspaces: [workspace],
+    });
+    render(
+      <Providers loadRuntimeTheme={false}>
+        <AppLayout />
+      </Providers>,
+    );
+    return () =>
+      api.invoke.mock.calls.filter(([channel]) =>
+        /^(observability|usageCoach):/.test(channel),
+      );
+  }
+
+  it('shows verified disconnection without enabling issue insertion in the composer', async () => {
+    openShell(() => undefined, true);
+    const status = await screen.findByTestId('github-pr-error');
+    expect(status).toHaveAttribute('data-offline-disconnected', 'true');
+    expect(status).toHaveTextContent(/no GitHub account connected/i);
+    expect(status.querySelector('button')).toBeNull();
+    expect(screen.queryByTestId('chat-pr-banner')).toBeNull();
+    expect(await screen.findByTestId('chat-fixture-prompt')).toBeEnabled();
+    expect(screen.queryByTestId('composer-plus')).toBeNull();
+    expect(screen.queryByTestId('composer-plus-issue')).toBeNull();
+    expect(screen.queryByTestId('composer-model')).toBeNull();
+    expect(window.api.invoke).not.toHaveBeenCalledWith(
+      'github:listIssues',
+      expect.anything(),
+    );
+  });
+
+  function result(
+    { scope, startAt, endAt }: LocalAnalyticsDashboardQuery,
+    turns: number,
+  ) {
+    return {
+      ...emptyAnalyticsDashboard(),
+      scope,
+      range: { startAt, endAt },
+      metrics: [
+        {
+          metricId: 'turns.total',
+          evidence: 'measured',
+          unit: 'count',
+          value: turns,
+          coverage: {
+            eligible: turns,
+            observed: turns,
+            percentage: 100,
+            status: 'complete',
+          },
+        },
+      ],
+    };
+  }
+
+  it('restricts global Usage and retires pending Metrics on close without recreating a terminal', async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let first = true;
+    const reads = openShell((query) => {
+      if (query.scope.kind === 'all') return result(query, 4);
+      if (!first) return result(query, 3);
+      first = false;
+      return pending.then(() => result(query, 71));
+    });
+    fireEvent.click(screen.getByTestId('right-tool-terminal'));
+    const terminal = await screen.findByTestId(/^terminal-surface-/);
+    fireEvent.click(screen.getByTestId('open-usage'));
+    const usage = within(screen.getByRole('dialog', { name: 'Usage' }));
+    expect(await usage.findByTestId('metric-turns.total')).toHaveTextContent(
+      '4 of 4 observed',
+    );
+    expect(usage.getByText(/synthetic/i)).toBeVisible();
+    expect(usage.queryByRole('tablist')).toBeNull();
+    expect(usage.queryByRole('button', { name: /clear/i })).toBeNull();
+    fireEvent.click(usage.getByRole('button', { name: 'Close usage' }));
+    expect(screen.queryByTestId('usage-overlay')).toBeNull();
+
+    const metrics = screen.getByTestId('open-workspace-metrics');
+    fireEvent.click(metrics);
+    await waitFor(() => expect(reads()).toHaveLength(2));
+    fireEvent.click(screen.getByTestId('close-right-pane'));
+    expect(screen.queryByTestId('analytics-dashboard')).toBeNull();
+    fireEvent.click(metrics);
+    const pane = within(await screen.findByTestId('right-metrics-pane'));
+    expect(await pane.findByTestId('metric-turns.total')).toHaveTextContent(
+      '3 of 3 observed',
+    );
+    expect(pane.getByText(/synthetic/i)).toBeVisible();
+    expect(pane.queryByRole('tablist')).toBeNull();
+    await act(async () => release());
+    expect(pane.getByTestId('metric-turns.total')).toHaveTextContent(
+      '3 of 3 observed',
+    );
+    fireEvent.click(screen.getByTestId('right-tool-terminal'));
+    expect(screen.queryByTestId('analytics-dashboard')).toBeNull();
+    expect(screen.getByTestId(/^terminal-surface-/)).toBe(terminal);
+    const scoped = [
+      'observability:dashboard',
+      expect.objectContaining({
+        scope: { kind: 'workspace', workspaceId: workspace.id },
+        comparison: 'none',
+      }),
+    ];
+    expect(reads()).toEqual([
+      [
+        'observability:dashboard',
+        expect.objectContaining({
+          scope: { kind: 'all' },
+          comparison: 'previous_period',
+        }),
+      ],
+      scoped,
+      scoped,
+    ]);
+  });
+
+  it.each([
+    ['another workspace', [{ ...workspace, id: 'other' }]],
+    [
+      'archival',
+      [{ ...workspace, status: 'archived' as const, archivedAt: 1 }],
+    ],
+    ['lost registration', []],
+  ] as const)(
+    'drops existing metrics on %s without widening scope',
+    async (_reason, workspaces) => {
+      const reads = openShell((query) => result(query, 3));
+      fireEvent.click(screen.getByTestId('open-workspace-metrics'));
+      await screen.findByTestId('metric-turns.total');
+      act(() => {
+        useWorkspacesStore.setState({
+          selectedWorkspaceId: workspaces.at(0)?.id ?? workspace.id,
+          workspaces: [...workspaces],
+        });
+      });
+      expect(screen.queryByTestId('metric-turns.total')).toBeNull();
+      expect(screen.getByTestId('right-pane')).toHaveTextContent(
+        /unavailable/i,
+      );
+      expect(reads()).toHaveLength(1);
+    },
+  );
 });

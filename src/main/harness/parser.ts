@@ -32,6 +32,7 @@ import {
   normalizeInteractionTool,
   stringField,
 } from './interactions';
+import { BROWSER_RESULT_PREFIX, isBrowserTool } from '../browser/protocol';
 import { sanitizeSessionActivityObservation } from './sessionActivity';
 
 // ---------------------------------------------------------------------------
@@ -160,6 +161,7 @@ const FILE_EDIT_OPS: Readonly<Record<string, 'create' | 'modify'>> = {
 const MAX_TOOL_ACTIVITY_CORRELATIONS = 128;
 
 interface ToolActivityCorrelation {
+  browser?: boolean;
   station: SessionActivityStation;
   label: string;
   action: SessionActivityAction;
@@ -167,17 +169,21 @@ interface ToolActivityCorrelation {
 }
 
 interface ToolActivityCorrelations {
+  readonly requireKnownTool: boolean;
   remember(operationId: string, correlation: ToolActivityCorrelation): void;
   take(operationId: string): ToolActivityCorrelation | undefined;
   clear(): void;
 }
 
 /** Turn-scoped normalizer which correlates content-free tool classifications to results. */
-export function createClaudeStreamNormalizer(): {
+export function createClaudeStreamNormalizer(
+  options: { chromeEnabled?: boolean } = {},
+): {
   normalize: (obj: unknown) => NormalizeResult[];
 } {
   const entries = new Map<string, ToolActivityCorrelation>();
   const correlations: ToolActivityCorrelations = {
+    requireKnownTool: options.chromeEnabled === true,
     remember: (operationId, correlation) => {
       entries.delete(operationId);
       entries.set(operationId, correlation);
@@ -373,6 +379,7 @@ function normalizeToolUse(block: Record<string, unknown>): AgentEvent | null {
   if (name === undefined) {
     return null;
   }
+  if (isBrowserTool(name)) return null;
   const input = block.input;
 
   const interaction = normalizeInteractionTool(name, input, asString(block.id));
@@ -411,6 +418,14 @@ function normalizeControlRequest(
 
   const requestId = asString(obj.request_id);
   const toolName = stringField(request, 'tool_name');
+  if (toolName && isBrowserTool(toolName)) {
+    return [
+      {
+        type: 'event',
+        event: { kind: 'permission_request', requestId, toolName, input: {} },
+      },
+    ];
+  }
   const input = request.input;
   if (toolName) {
     const interaction = normalizeInteractionTool(toolName, input, requestId);
@@ -444,9 +459,11 @@ function normalizeUser(
   for (const block of content) {
     if (isRecord(block) && asString(block.type) === 'tool_result') {
       const operationId = asString(block.tool_use_id);
+      const correlation = operationId
+        ? correlations?.take(operationId)
+        : undefined;
       if (operationId) {
         const failed = block.is_error === true;
-        const correlation = correlations?.take(operationId);
         const activity = sanitizeSessionActivityObservation({
           operationId:
             correlation?.action === 'mcp_tool'
@@ -466,6 +483,25 @@ function normalizeUser(
         });
         if (activity) out.push({ type: 'event', event: activity });
       }
+      // Native Chrome results lack the Harness marker. After eviction or a
+      // missing ID, an unmatched result could contain signed-in page data.
+      if (
+        correlation?.browser ||
+        (!correlation && correlations?.requireKnownTool)
+      )
+        continue;
+      // The embedded browser marks its own results even without a matching call.
+      if (
+        typeof block.content === 'string'
+          ? block.content.startsWith(BROWSER_RESULT_PREFIX)
+          : Array.isArray(block.content) &&
+            block.content.some(
+              (part: unknown) =>
+                isRecord(part) &&
+                asString(part.text)?.startsWith(BROWSER_RESULT_PREFIX),
+            )
+      )
+        continue;
       // `content` may be a string or an array of blocks — carry it opaquely.
       out.push({
         type: 'event',
@@ -511,6 +547,7 @@ function activityForToolUse(
   if (activity) {
     correlations?.remember(operationId, {
       ...correlation,
+      browser: isBrowserTool(name),
       ...(activity.commandSummary
         ? { commandSummary: activity.commandSummary }
         : {}),

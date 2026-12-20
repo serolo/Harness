@@ -31,6 +31,8 @@ export interface FieldDef {
   hint?: string;
   min?: number;
   max?: number;
+  /** Save a complete number after editing, so intermediate digits never reach IPC. */
+  commitNumberOnBlur?: boolean;
   /** Show this setting only on the listed provider tabs. */
   harnesses?: readonly HarnessId[];
   /** Read this setting when the provider-specific key has not been set. */
@@ -99,9 +101,9 @@ export const SETTINGS_SECTIONS: readonly SectionDef[] = [
       },
       {
         keyPath: 'agent.claudeChromeEnabled',
-        label: 'Claude in Chrome',
+        label: 'Disable built-in browser',
         kind: 'boolean',
-        hint: 'Allow manual Claude Code turns to control your signed-in browser. Requires the Claude in Chrome extension.',
+        hint: 'Closes Browser in all workspaces. Manual Claude Code chats can use your signed-in Chrome session through the Claude in Chrome extension. Requires Claude Code sign-in. Codex loses browser access.',
       },
       {
         keyPath: 'agent.claudeAutoCompactWindow',

@@ -1,0 +1,16 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": false,
+    "declaration": false,
+    "declarationMap": false,
+    "sourceMap": false,
+    "baseUrl": "../../..",
+    "paths": {
+      "@shared/*": ["src/shared/*"]
+    },
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": ["../../../src/main/tauri/readModelSidecar.ts"]
+}

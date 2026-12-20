@@ -17,6 +17,11 @@ import type {
   SessionActivityStatus,
 } from '@shared/harness';
 import type { StreamSink } from '@shared/ipc';
+import {
+  helperRuntimeEnvEntries,
+  resolveHelperRuntime,
+  type HelperRuntime,
+} from '../process/helperRuntime';
 import { sanitizeSessionActivityObservation } from './sessionActivity';
 
 const MAX_REQUEST_BYTES = 16 * 1024;
@@ -88,6 +93,7 @@ export class ClaudeActivityObserver {
 
   static async create(
     sink: StreamSink<AgentEvent>,
+    runtime?: HelperRuntime,
   ): Promise<ClaudeActivityObserver> {
     const cleanupDir = await mkdtemp(
       join(tmpdir(), 'harness-claude-activity-'),
@@ -112,7 +118,12 @@ export class ClaudeActivityObserver {
     let observer: ClaudeActivityObserver | undefined;
     try {
       const entry = resolveHookEntry(fileURLToPath(import.meta.url));
-      const hook = await writeHookLauncher(cleanupDir, entry, authFile);
+      const hook = await writeHookLauncher(
+        cleanupDir,
+        entry,
+        authFile,
+        runtime,
+      );
       observer = new ClaudeActivityObserver(session, sink, hook);
       server.on('connection', (socket) => observer?.accept(socket));
       server.on('error', () => undefined);
@@ -410,12 +421,17 @@ async function writeHookLauncher(
   cleanupDir: string,
   entry: string,
   authFile: string,
+  runtimeInput?: HelperRuntime,
 ): Promise<ClaudeActivityHookTrace> {
+  const runtime = resolveHelperRuntime(runtimeInput);
+  const electronNode =
+    helperRuntimeEnvEntries(runtime).ELECTRON_RUN_AS_NODE === '1';
   if (process.platform === 'win32') {
     const wrapper = join(cleanupDir, 'hook.ps1');
+    const nodeMode = electronNode ? `$env:ELECTRON_RUN_AS_NODE='1'\n` : '';
     await writeFile(
       wrapper,
-      `$env:ELECTRON_RUN_AS_NODE='1'\n& ${powershellQuote(process.execPath)} ${powershellQuote(entry)} ${powershellQuote(authFile)}\nexit 0\n`,
+      `${nodeMode}& ${powershellQuote(runtime.executable)} ${powershellQuote(entry)} ${powershellQuote(authFile)}\nexit 0\n`,
       { encoding: 'utf8', mode: 0o600, flag: 'wx' },
     );
     return {
@@ -424,9 +440,10 @@ async function writeHookLauncher(
     };
   }
   const wrapper = join(cleanupDir, 'hook.sh');
+  const nodeMode = electronNode ? 'ELECTRON_RUN_AS_NODE=1 ' : '';
   await writeFile(
     wrapper,
-    `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 ${shellQuote(process.execPath)} ${shellQuote(entry)} ${shellQuote(authFile)}\nexit 0\n`,
+    `#!/bin/sh\n${nodeMode}${shellQuote(runtime.executable)} ${shellQuote(entry)} ${shellQuote(authFile)}\nexit 0\n`,
     { encoding: 'utf8', mode: 0o700, flag: 'wx' },
   );
   return { command: '/bin/sh', args: [wrapper] };

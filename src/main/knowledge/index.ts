@@ -1,3 +1,4 @@
+import { basicWords, basicPageMatch } from './basicSearch';
 import {
   mkdir,
   readFile,
@@ -68,40 +69,6 @@ const MAX_PROPOSAL_TOTAL_CHARACTERS = 5 * 1024 * 1024;
 const MAX_PROPOSAL_TITLE_CHARACTERS = 200;
 const MAX_PROPOSAL_SUMMARY_CHARACTERS = 4_000;
 const CATALOG_FALLBACK_MAX_CHARACTERS = 2_048;
-const BASIC_SEARCH_STOP_WORDS = new Set([
-  'about',
-  'and',
-  'are',
-  'been',
-  'being',
-  'but',
-  'did',
-  'do',
-  'does',
-  'for',
-  'from',
-  'how',
-  'into',
-  'its',
-  'our',
-  'that',
-  'the',
-  'their',
-  'these',
-  'this',
-  'those',
-  'was',
-  'were',
-  'what',
-  'when',
-  'where',
-  'which',
-  'who',
-  'why',
-  'with',
-  'your',
-]);
-
 interface SearchSelection {
   results: WikiSearchResult[];
   requestedProvider: KnowledgeRetrievalTrace['requestedProvider'];
@@ -742,10 +709,7 @@ export class WikiService {
         );
       }
     }
-    const words = query
-      .toLowerCase()
-      .split(/\W+/)
-      .filter((word) => word.length > 1 && !BASIC_SEARCH_STOP_WORDS.has(word));
+    const words = basicWords(query);
     if (words.length === 0) {
       return {
         results: [],
@@ -759,35 +723,13 @@ export class WikiService {
     for (const summary of await this.listPages(projectId)) {
       if (summary.status !== 'canonical') continue;
       const page = await this.getPage(projectId, summary.path);
-      const haystack = [
-        page.title,
-        page.path,
-        page.description ?? '',
-        page.tags.join(' '),
-        page.appliesWhen?.join(' ') ?? '',
-        page.globs?.join(' ') ?? '',
-        page.source?.join(' ') ?? '',
-        page.body,
-      ]
-        .join('\n')
-        .toLowerCase();
-      const score = words.reduce(
-        (total, word) => total + (haystack.includes(word) ? 1 : 0),
-        0,
-      );
-      if (score === 0) continue;
-      const first = Math.max(
-        0,
-        Math.min(
-          ...words.map((word) => haystack.indexOf(word)).filter((i) => i >= 0),
-        ) - 80,
-      );
+      const match = basicPageMatch(page, words);
+      if (!match) continue;
       results.push({
         pageId: page.id,
         path: page.path,
         title: page.title,
-        snippet: page.body.replace(/\s+/g, ' ').slice(first, first + 240),
-        score,
+        ...match,
         status: page.status,
       });
     }

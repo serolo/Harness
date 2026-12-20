@@ -1,0 +1,28 @@
+[package]
+name = "harness-tauri-sidecar-spike"
+version = "0.1.0"
+description = "Disposable Harness Tauri sidecar runtime proof"
+edition = "2021"
+rust-version = "1.100"
+publish = false
+
+[lib]
+name = "harness_tauri_sidecar_spike"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[build-dependencies]
+tauri-build = { version = "=2.7.6", features = [] }
+
+[dependencies]
+base64 = "=0.22.1"
+hmac = "=0.12.1"
+libc = "=0.2.177"
+rand = "=0.8.5"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = { version = "=1.0.145", features = ["preserve_order"] }
+sha2 = "=0.10.9"
+tauri = { version = "=2.12.7", features = [] }
+tauri-plugin-shell = "=2.6.0"
+
+[dev-dependencies]
+tempfile = "=3.23.0"

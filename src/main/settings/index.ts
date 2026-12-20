@@ -24,6 +24,7 @@
 //     throw-on-malformed contract (Phase-0 callers + tests rely on it).
 //   - HOT-RELOAD — `watch(cb)` re-merges on file change (`./watch.ts`).
 
+import { isDeepStrictEqual } from 'node:util';
 import type { EffectiveSettings } from './schema';
 import { EffectiveSettingsSchema } from './schema';
 import type {
@@ -98,6 +99,7 @@ export class SettingsService {
   private lastOptions: LoadOptions = {};
   /** The live hot-reload watcher, if {@link watch} is active. */
   private watcher: SettingsWatcher | undefined;
+  private notify?: SettingsChangeListener;
 
   /**
    * Load and merge the settings layers, replacing the current snapshot.
@@ -181,26 +183,35 @@ export class SettingsService {
       userPath: this.lastOptions.userPath,
       projectDir: this.lastOptions.projectDir,
     });
-    this.loadResult(this.lastOptions);
+    // Apply permission changes before returning, without waiting for chokidar.
+    const result = this.loadResult(this.lastOptions);
+    this.notify?.(result);
     return this.get();
   }
 
   /**
-   * Start hot-reloading: watch the current layer files and, on each valid change,
-   * refresh the snapshot and invoke `listener` with the new result. Calling `watch`
+   * Notify on local writes and external edits to the current layer files.
+   * Refresh the snapshot before invoking `listener` with the new result. Calling `watch`
    * again replaces the previous watcher. Stop via {@link stopWatching}.
    */
   watch(listener: SettingsChangeListener): void {
     this.stopWatching();
     const files = layerFiles(this.lastOptions).map((l) => l.file);
-    this.watcher = createSettingsWatcher(files, () => {
-      const result = this.loadResult(this.lastOptions);
+    let last: LoadResult | undefined;
+    this.notify = (result) => {
+      // A local write also generates a debounced file event.
+      if (isDeepStrictEqual(last, result)) return;
+      last = result;
       listener(result);
+    };
+    this.watcher = createSettingsWatcher(files, () => {
+      this.notify?.(this.loadResult(this.lastOptions));
     });
   }
 
   /** Stop the hot-reload watcher (quit teardown). Safe to call when not watching. */
   stopWatching(): void {
+    this.notify = undefined;
     if (this.watcher !== undefined) {
       void this.watcher.close();
       this.watcher = undefined;

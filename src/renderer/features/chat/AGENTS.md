@@ -1,5 +1,92 @@
 # Chat session continuity
 
+- Ordinary Development reuses the offline stream UI on the workspace
+  review grant. Require a fresh list then history and verify literal text,
+  saved context and ordered reply before another Send or Resume in that tab.
+  Bind explicit Resume to that exact read and the latest committed
+  interruption. Preserve the draft and send only the short follow-up
+  with a null session. Never reuse a newer read for an older click.
+  After a lost acknowledgement, refresh without resending. Keep
+  provider hooks, attachments and tools dormant.
+  Display the committed first-message title without invoking rename.
+- Ordinary tab edits use the private binding from that exact history read.
+  Keep selection and unsent drafts local to the workspace and tab ID.
+  Switching tabs never moves a running job. Require a positive scoped
+  grant for each of at most two jobs in distinct tabs. Each established
+  child needs its own paired action on the exact read, even when both
+  forks came from the same example. A separate first-message grant can
+  coexist with an ordinary Send or Resume. With a verified established
+  peer it requires firstWithEstablished plus that peer’s paired action.
+  Never upgrade ordinaryOnly or combine two first actions. Keep the first
+  role through settlement. Verify a sibling’s spent seed separately from
+  its inserted message and title. Advance surviving tabs and history
+  together on coherent readback. Missing-session recovery stays exclusive.
+  Confirm saved history even when further actions are unavailable.
+  Verify each terminal against its own started
+  turn and preserve sibling previews, controls and independent drafts.
+  Close requires confirmation with Cancel focused. For a running target
+  verify its terminal turn on readback before requesting detachment. Never
+  stop a sibling or replay a pending close after navigation or recovery.
+  Preserve the separate fixture and Electron paths.
+- In ordinary Development, capture the exact clear callback before showing
+  its confirmation. Cancel has initial focus. Discard the callback when the
+  selection, view or read changes. Block both scopes while any tab runs,
+  because settlement verifies the whole visible prefix. Workspace clear can
+  remain available for closed conversations alone. Never infer that scope
+  from a missing tab. Check the same membership and exact surviving history
+  before reporting success. Keep drafts by tab ID until reload. After an
+  uncertain result offer only a fresh read, then require a new confirmation.
+- In ordinary Development keep Add offline fork example separate from New
+  chat. Bind Fork to the selected example's final response and exact read.
+  Discard stale actions on selection changes. Verify the saved append and
+  history before selecting the new tab. On uncertainty offer Refresh only.
+  The visible example and orphaned pending children allow local drafts
+  only. Require the exact child callback and a deliberate activation of
+  Send first message. Textarea Enter and form submission cannot spend a
+  seed. Reject callbacks captured before switching away and back. Verify
+  the selected child's saved turn before clearing its submitted draft.
+  Keep sibling drafts and any edits during Resume. On ambiguous delivery
+  require Refresh. Explain a spent empty branch before fresh Send.
+  Never infer ordinary authority from projected null metadata.
+
+- In the separate offline fork-stream fixture use the private start method
+  for first Send, ordinary Send and explicit Resume. Never pass parent metadata
+  as a child session. Re-read tab state as well as history after a lost reply.
+  A consumed empty child needs a fresh ordinary Send. Preserve sibling jobs,
+  per-tab drafts and literal prompts. No edit, clear or live-chat fallback.
+
+- In the disposable Resume fixture require the viewer, streaming and Resume
+  hints. Keep Resume outside the Send form. Capture the selected interruption
+  before awaiting transport and preserve the draft, including edits during
+  recovery. Check the synthetic session and mode before reducing frames.
+  Confirm the exact committed successor and refresh on ambiguity. Never
+  retry a start automatically or fall through to a live chat hook.
+
+- Only the separate streaming fixture pairs the base viewer grant with
+  `disposableFixtureChatStream`. Keep live hooks dormant and render test prompts
+  as literal text even after reload. A tab switch retains the send, while leaving
+  its workspace retires all subscriptions. Stop and Force use the exact manual
+  context and keep listening. A terminal frame cannot distinguish interruption
+  from completion. Re-list and confirm the saved turn ID without replacing the
+  sibling's in-flight transcript. Lost delivery allows read-only refresh only.
+
+- In disposable chat viewing mode, load the manual tabs and history together and
+  discard late responses after navigation. Keep the transcript local to this
+  view. Never offer Resume, a composer, task hydration, speech or tab editing
+  here. The shared projection helpers also supply the Rust Anything reference.
+- The separate disposable editing fixture requires both chat hints. List tabs
+  before requesting history so the broker can validate ownership. Keep the
+  transcript read-only. Confirm closes in the app, with Cancel focused. The
+  sidecar creates the replacement for a final close in its own transaction.
+  Refetch after success. On uncertain replies offer a read-only retry and
+  never repeat the write. Discard completions after navigation or unmount.
+  Keep selection and label decisions in `chatTabSelection.ts` for parity checks.
+- The standalone conversation actions fixture requires all three hints. Show Fork
+  only at the eligible final response without enabling live transcript tools.
+  The child stays empty with its synthetic seed unconsumed. Confirm each
+  clear scope separately against the current workspace and tab. Never infer
+  workspace scope from a missing tab. Confirm success from both the list and
+  history because clearing hides messages while leaving tab rows unchanged.
 - Resume a manual chat from its latest persisted provider `sessionId`.
 - Offer Resume only for an idle manual tab whose latest turn is interrupted and has
   a saved user message. Starting or reopening Harness must never send a follow-up.

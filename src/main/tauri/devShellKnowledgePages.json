@@ -1,0 +1,10 @@
+[
+  [
+    "cache",
+    "guides/cache.md",
+    "Cache basics",
+    "Cache entries expire after one minute."
+  ],
+  ["queue", "guides/queue.md", "Queue basics", "Queue jobs use a local cache."],
+  ["retry", "guides/retry.md", "Retry policy", "Retry failed queue jobs once."]
+]

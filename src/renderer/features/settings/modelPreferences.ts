@@ -1,3 +1,9 @@
+import { getRendererTransport } from '@renderer/ipc/transport';
+import {
+  PROVIDER_MODEL_GROUPS,
+  visibleProviderModelGroups,
+} from '../chat/modelCatalog';
+
 export interface ModelPreferences {
   defaultModel: string;
   defaultEffort: string;
@@ -8,6 +14,23 @@ export interface ModelPreferences {
 }
 
 const STORAGE_KEY = 'harness:model-preferences';
+const DISPOSABLE_STORAGE_KEY = 'harness:tauri-dev:model-preferences';
+
+export const MODEL_PREFERENCE_EFFORTS = [
+  'low',
+  'medium',
+  'high',
+  'max',
+] as const;
+const disposableModelGroups = PROVIDER_MODEL_GROUPS.filter(
+  (group) => group.id !== 'opencode',
+);
+
+export function modelPreferenceGroups() {
+  return getRendererTransport().disposableSettings
+    ? disposableModelGroups
+    : visibleProviderModelGroups();
+}
 
 export const DEFAULT_MODEL_PREFERENCES: ModelPreferences = {
   defaultModel: 'opus',
@@ -20,6 +43,12 @@ export const DEFAULT_MODEL_PREFERENCES: ModelPreferences = {
 
 export function readModelPreferences(): ModelPreferences {
   try {
+    if (getRendererTransport().disposableSettings) {
+      const stored = window.sessionStorage.getItem(DISPOSABLE_STORAGE_KEY);
+      return decodeDisposablePreferences(
+        stored === null ? null : JSON.parse(stored),
+      );
+    }
     const stored = window.localStorage.getItem(STORAGE_KEY);
     if (stored === null) return DEFAULT_MODEL_PREFERENCES;
     const preferences = {
@@ -34,6 +63,32 @@ export function readModelPreferences(): ModelPreferences {
   } catch {
     return DEFAULT_MODEL_PREFERENCES;
   }
+}
+
+function decodeDisposablePreferences(value: unknown): ModelPreferences {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return DEFAULT_MODEL_PREFERENCES;
+  }
+  const record = value as Partial<Record<keyof ModelPreferences, unknown>>;
+  const options = disposableModelGroups.flatMap((group) => group.options);
+  const model = (value: unknown, fallback: string): string =>
+    typeof value === 'string' &&
+    options.some((option) => option.id === value || option.model === value)
+      ? value
+      : fallback;
+  const effort = (value: unknown, fallback: string): string =>
+    MODEL_PREFERENCE_EFFORTS.some((choice) => choice === value)
+      ? (value as string)
+      : fallback;
+  const defaults = DEFAULT_MODEL_PREFERENCES;
+  return {
+    defaultModel: model(record.defaultModel, defaults.defaultModel),
+    defaultEffort: effort(record.defaultEffort, defaults.defaultEffort),
+    reviewModel: model(record.reviewModel, defaults.reviewModel),
+    reviewEffort: effort(record.reviewEffort, defaults.reviewEffort),
+    planMode: record.planMode === true,
+    fastMode: record.fastMode === true,
+  };
 }
 
 function migrateClaudeModel(model: string): string {
@@ -57,5 +112,12 @@ function migrateClaudeModel(model: string): string {
 }
 
 export function writeModelPreferences(preferences: ModelPreferences): void {
+  if (getRendererTransport().disposableSettings) {
+    window.sessionStorage.setItem(
+      DISPOSABLE_STORAGE_KEY,
+      JSON.stringify(decodeDisposablePreferences(preferences)),
+    );
+    return;
+  }
   window.localStorage.setItem(STORAGE_KEY, JSON.stringify(preferences));
 }

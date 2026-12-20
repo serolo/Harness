@@ -5,13 +5,13 @@
 **Audience:** implementing agents. Each phase file under `docs/implementation-plan/phase-*.md` is
 self-contained enough to hand to one agent.
 
-> ### Shell = **Electron**
-> The spec (§2.1) and this plan agree: the app is built on **Electron**. The "core" is a **TypeScript
-> Node.js main process**, not a Rust crate; the renderer is React + TypeScript. Everything downstream
-> (language, DB driver, git access, PTY, IPC, packaging) follows from that and is specified below. The
-> spec's *product* requirements (§1, §3 data model, §4 harness semantics, §5 subsystems, §6
-> integrations, §7 security, §8 milestones, §9 risks) are the source of truth for *what* to build; this
-> README is the binding decision for the *stack* used to build it.
+> ### Current shell = **Electron** · accepted target = **Tauri v2 + Node sidecar**
+> The implementation described below is the current, supported Electron runtime. On 2026-11-19 the
+> project accepted a staged migration to a Tauri v2 shell with the existing TypeScript core initially
+> running in a supervised Node sidecar. See [`ADR: Electron-to-Tauri migration`](../adr/tauri-migration.md)
+> and the parent roadmap in `plans/tauri-migration-plan.md`. Until a bounded child phase lands and
+> verifies its replacement, every Electron instruction, security rule, test, and gate in this document
+> remains authoritative. Documentation must not claim an unimplemented Tauri capability exists.
 
 ---
 
@@ -31,10 +31,14 @@ self-contained enough to hand to one agent.
 
 ---
 
-## 2. Tech stack (locked for v1 — Electron)
+## 2. Tech stack (implemented today — Electron)
 
 Because main and renderer are **both TypeScript**, the IPC contract is expressed as **shared TS types**
 — there is no cross-language codegen step (this is the big simplification vs the Tauri plan).
+
+The accepted Tauri target preserves this TypeScript contract at the renderer boundary. Any
+cross-language broker representation is an implementation detail and must demonstrate route, error,
+event, stream, cancellation, and cleanup parity before it becomes authoritative.
 
 | Layer | Choice | Notes |
 |---|---|---|

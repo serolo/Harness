@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Closed four-route access for the disposable copied-profile proof",
+  "windows": ["main"],
+  "permissions": [
+    "allow-read-model-call",
+    "allow-read-model-run-proof",
+    "allow-read-model-status"
+  ]
+}

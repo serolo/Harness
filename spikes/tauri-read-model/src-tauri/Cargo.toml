@@ -1,0 +1,27 @@
+[package]
+name = "harness-tauri-read-model-spike"
+version = "0.1.0"
+description = "Disposable Harness copied-profile read-model proof"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+[lib]
+name = "harness_tauri_read_model_spike"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[build-dependencies]
+tauri-build = { version = "=2.7.6", features = [] }
+
+[dependencies]
+base64 = "=0.22.1"
+hmac = "=0.12.1"
+libc = "=0.2.177"
+rand = "=0.8.5"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.145"
+sha2 = "=0.10.9"
+tauri = { version = "=2.12.7", features = [] }
+
+[dev-dependencies]
+tempfile = "=3.23.0"

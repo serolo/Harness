@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 3,
+  "status": "pending",
+  "runtime": "electron",
+  "targets": [
+    {
+      "platform": "darwin",
+      "architecture": "x64",
+      "status": "pending",
+      "reason": "architecture-hardware-unavailable"
+    }
+  ]
+}

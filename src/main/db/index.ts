@@ -8,18 +8,15 @@
 // move the SQLite handle into an Electron `utilityProcess` and marshal queries over
 // a port — the Kysely `Database` type below is the seam that would move with it.
 
-import BetterSqlite3 from 'better-sqlite3';
-import { Kysely, SqliteDialect } from 'kysely';
 import { dbPath } from '../paths';
-import type { Database } from './schema';
-import { runMigrations } from './migrations';
+import { openDbAtPath, type AppDatabase } from './openAtPath';
 
 /**
  * The typed database handle. `AppContext` (Task 5) imports THIS type (type-only)
  * so every subsystem shares one contract. Re-exported so callers depend on the
  * alias, not on `Kysely` + the schema module directly.
  */
-export type AppDatabase = Kysely<Database>;
+export type { AppDatabase } from './openAtPath';
 
 export type { Database } from './schema';
 
@@ -37,17 +34,5 @@ export type { Database } from './schema';
  *   - `foreign_keys = ON`   — enforce the workspaces→projects FK (off by default in SQLite).
  */
 export function openDb(path?: string): AppDatabase {
-  const file = path ?? dbPath();
-
-  const sqlite = new BetterSqlite3(file);
-  // WAL must be set before other writes to take effect for the connection.
-  sqlite.pragma('journal_mode = WAL');
-  sqlite.pragma('foreign_keys = ON');
-
-  // Run migrations directly against the raw handle (synchronous, transactional).
-  runMigrations(sqlite);
-
-  return new Kysely<Database>({
-    dialect: new SqliteDialect({ database: sqlite }),
-  });
+  return openDbAtPath(path ?? dbPath());
 }

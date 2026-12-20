@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dev-shell-stream-start"
+description = "Enables the dev_shell_stream_start command without any pre-configured scope."
+commands.allow = ["dev_shell_stream_start"]
+
+[[permission]]
+identifier = "deny-dev-shell-stream-start"
+description = "Denies the dev_shell_stream_start command without any pre-configured scope."
+commands.deny = ["dev_shell_stream_start"]

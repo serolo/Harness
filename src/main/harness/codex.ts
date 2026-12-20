@@ -54,8 +54,15 @@ import type {
 import type { StreamSink } from '@shared/ipc';
 import { logger } from '../logging';
 import { childProcessEnv } from '../process/childEnv';
+import {
+  helperRuntimeEnvEntries,
+  resolveHelperRuntime,
+  type HelperRuntime,
+} from '../process/helperRuntime';
 import { preparePtyCommand } from '../process/pty-command';
+import { resolveCodexAuthMethod } from './agentAuthMethods';
 import { resolveHarnessExecutable } from './executable';
+import { BROWSER_SERVER, isBrowserTool } from '../browser/protocol';
 import { createJsonLineSplitter } from './parser';
 import type { RawPtyHandle, RawPtySpawner } from './raw-terminal';
 import {
@@ -82,7 +89,10 @@ const APP_SERVER_NEGOTIATION_TIMEOUT_MS = 5_000;
 export class CodexHarness implements Harness {
   readonly id = 'codex' as const;
 
-  constructor(private readonly rawPtySpawner?: RawPtySpawner) {}
+  constructor(
+    private readonly rawPtySpawner?: RawPtySpawner,
+    private readonly helperRuntime?: HelperRuntime,
+  ) {}
 
   capabilities(): HarnessCapabilities {
     // These reflect the Codex CLI's documented capabilities and are the exact point
@@ -200,7 +210,10 @@ export class CodexHarness implements Harness {
     opts: StartTurnOpts,
     sink: StreamSink<AgentEvent>,
   ): Promise<TurnHandle> {
-    const preparedMcp = prepareCodexMcpConfig(opts.mcpConfig);
+    const preparedMcp = prepareCodexMcpConfig(
+      opts.mcpConfig,
+      this.helperRuntime,
+    );
     let args: string[];
     try {
       args = buildArgs(opts, preparedMcp.override);
@@ -360,7 +373,7 @@ export class CodexHarness implements Harness {
     const stderrPath = join(captureDir, 'stderr');
     let preparedMcp: ReturnType<typeof prepareCodexMcpConfig>;
     try {
-      preparedMcp = prepareCodexMcpConfig(opts.mcpConfig);
+      preparedMcp = prepareCodexMcpConfig(opts.mcpConfig, this.helperRuntime);
     } catch (error) {
       rmSync(captureDir, { recursive: true, force: true });
       throw error;
@@ -375,6 +388,7 @@ export class CodexHarness implements Harness {
         env: childProcessEnv(),
         stdoutPath,
         stderrPath,
+        runtime: this.helperRuntime,
       });
       handle = await this.rawPtySpawner!.spawn({
         workspaceId: opts.workspaceId ?? opts.workspaceDir,
@@ -685,7 +699,7 @@ export class CodexHarness implements Harness {
     let preparedMcp: ReturnType<typeof prepareCodexMcpConfig>;
     let args: string[];
     try {
-      preparedMcp = prepareCodexMcpConfig(opts.mcpConfig);
+      preparedMcp = prepareCodexMcpConfig(opts.mcpConfig, this.helperRuntime);
       args = buildArgs(opts, preparedMcp.override);
     } catch (error) {
       rmSync(captureDir, { recursive: true, force: true });
@@ -700,6 +714,7 @@ export class CodexHarness implements Harness {
         env: childProcessEnv(),
         stdoutPath,
         stderrPath,
+        runtime: this.helperRuntime,
       });
       handle = await this.rawPtySpawner!.spawn({
         workspaceId: opts.workspaceId ?? opts.workspaceDir,
@@ -1652,7 +1667,11 @@ function normalizeToolCall(
   obj: Record<string, unknown>,
 ): CodexNormalizeResult[] {
   const name = asString(obj.name);
-  if (name === undefined) {
+  if (
+    name === undefined ||
+    isBrowserTool(name) ||
+    obj.server === BROWSER_SERVER
+  ) {
     return [];
   }
   const interaction = normalizeInteractionTool(
@@ -1780,11 +1799,16 @@ export function buildArgs(
  * Codex sees only the app launcher and private file paths; server args and environment
  * values stay out of process argv. The caller must run cleanup after the provider exits.
  */
-export function prepareCodexMcpConfig(servers: McpServerConfig[]): {
+export function prepareCodexMcpConfig(
+  servers: McpServerConfig[],
+  runtimeInput?: HelperRuntime,
+): {
   override?: string;
   cleanup: () => void;
 } {
   if (!servers || servers.length === 0) return { cleanup: () => undefined };
+  const runtime = resolveHelperRuntime(runtimeInput);
+  const runtimeEnv = helperRuntimeEnvEntries(runtime);
 
   // Preserve the previous last-definition-wins behavior for duplicate names.
   const byName = new Map(servers.map((server) => [server.name, server]));
@@ -1805,7 +1829,14 @@ export function prepareCodexMcpConfig(servers: McpServerConfig[]): {
         }),
         { encoding: 'utf8', mode: 0o600 },
       );
-      return `${tomlString(server.name)} = { command = ${tomlString(process.execPath)}, args = [${tomlString(launcher)}], env = { "ELECTRON_RUN_AS_NODE" = "1", "HARNESS_MCP_LAUNCH_CONFIG" = ${tomlString(configPath)} } }`;
+      const env = {
+        ...runtimeEnv,
+        HARNESS_MCP_LAUNCH_CONFIG: configPath,
+      };
+      const envEntries = Object.entries(env)
+        .map(([key, value]) => `${tomlString(key)} = ${tomlString(value)}`)
+        .join(', ');
+      return `${tomlString(server.name)} = { command = ${tomlString(runtime.executable)}, args = [${tomlString(launcher)}], env = { ${envEntries} } }`;
     });
     let cleaned = false;
     return {
@@ -1946,26 +1977,10 @@ function parseVersion(stdout: string): string | undefined {
   return match ? match[0] : undefined;
 }
 
-export function parseCodexAuthMethod(
-  stdout: string,
-): 'cli' | 'api_key' | 'none' {
-  const normalized = stdout.toLowerCase();
-  if (normalized.includes('not logged in')) return 'none';
-  if (normalized.includes('api key')) return 'api_key';
-  if (normalized.includes('logged in')) return 'cli';
-  return 'none';
-}
-
-export function resolveCodexAuthMethod(
-  stdout: string,
-  hasApiKey: boolean,
-  statusSucceeded = true,
-): 'cli' | 'api_key' | 'none' {
-  if (hasApiKey) return 'api_key';
-  if (!statusSucceeded) return 'none';
-  const parsed = parseCodexAuthMethod(stdout);
-  return parsed === 'none' ? 'cli' : parsed;
-}
+export {
+  parseCodexAuthMethod,
+  resolveCodexAuthMethod,
+} from './agentAuthMethods';
 
 export function parseCodexCliMetadata(rawAuth: string): {
   providerLabel: string;

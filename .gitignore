@@ -32,5 +32,73 @@ coverage/
 playwright-report/
 test-results/
 
+# Desktop benchmark scratch (reviewed summaries under reports/benchmarks stay tracked)
+.harness-benchmark/
+reports/benchmarks/raw/
+reports/benchmarks/*.samples.json
+
+# Disposable Tauri shell spike
+spikes/tauri-shell/dist/
+spikes/tauri-shell/src-tauri/gen/
+spikes/tauri-shell/src-tauri/target/
+spikes/tauri-shell/.smoke/
+
+# Disposable Tauri sidecar spike (runtime archives and native bindings are target-local)
+spikes/tauri-sidecar/.cache/
+spikes/tauri-sidecar/staging/
+spikes/tauri-sidecar/dist/
+spikes/tauri-sidecar/sidecar/dist/
+spikes/tauri-sidecar/sidecar/node_modules/
+spikes/tauri-sidecar/src-tauri/binaries/
+spikes/tauri-sidecar/src-tauri/gen/
+spikes/tauri-sidecar/src-tauri/resources/sidecar/
+spikes/tauri-sidecar/src-tauri/target/
+spikes/tauri-sidecar/.smoke/
+
+# Disposable Tauri copied-profile read-model spike
+spikes/tauri-read-model/.cache/
+spikes/tauri-read-model/staging/
+spikes/tauri-read-model/dist/
+spikes/tauri-read-model/sidecar/dist/
+spikes/tauri-read-model/sidecar/node_modules/
+spikes/tauri-read-model/src-tauri/binaries/
+spikes/tauri-read-model/src-tauri/gen/
+spikes/tauri-read-model/src-tauri/resources/read-model/
+spikes/tauri-read-model/src-tauri/target/
+spikes/tauri-read-model/.smoke/
+spikes/tauri-read-model/src-tauri/icons/*
+!spikes/tauri-read-model/src-tauri/icons/icon.icns
+
+# Disposable Tauri full-renderer development shell
+spikes/tauri-dev-shell/.cache/
+spikes/tauri-dev-shell/staging/
+spikes/tauri-dev-shell/dist/
+spikes/tauri-dev-shell/sidecar/dist/
+spikes/tauri-dev-shell/sidecar/node_modules/
+spikes/tauri-dev-shell/src-tauri/binaries/
+spikes/tauri-dev-shell/src-tauri/gen/
+spikes/tauri-dev-shell/src-tauri/resources/dev-shell/
+spikes/tauri-dev-shell/src-tauri/target/
+spikes/tauri-dev-shell/.smoke/
+spikes/tauri-dev-shell/src-tauri/icons/*
+!spikes/tauri-dev-shell/src-tauri/icons/icon.icns
+
+# Disposable Tauri promotion-readiness proof
+spikes/tauri-promotion/.cache/
+spikes/tauri-promotion/staging/
+spikes/tauri-promotion/dist/
+spikes/tauri-promotion/sidecar/node_modules/
+spikes/tauri-promotion/src-tauri/binaries/
+spikes/tauri-promotion/src-tauri/gen/
+spikes/tauri-promotion/src-tauri/resources/promotion/
+spikes/tauri-promotion/src-tauri/resources/benchmark-provenance.json
+spikes/tauri-promotion/src-tauri/target/
+spikes/tauri-promotion/.smoke/
+spikes/tauri-promotion/.keys/
+spikes/tauri-promotion/.feed/
+spikes/tauri-promotion/.vault/
+spikes/tauri-promotion/src-tauri/icons/*
+!spikes/tauri-promotion/src-tauri/icons/icon.icns
+
 # OS / editor
 .DS_Store

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-spike-stream-cancel"
+description = "Enables the spike_stream_cancel command without any pre-configured scope."
+commands.allow = ["spike_stream_cancel"]
+
+[[permission]]
+identifier = "deny-spike-stream-cancel"
+description = "Denies the spike_stream_cancel command without any pre-configured scope."
+commands.deny = ["spike_stream_cancel"]

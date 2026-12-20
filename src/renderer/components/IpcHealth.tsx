@@ -5,9 +5,9 @@
 // `'ok'`, the dot goes GREEN; while the round trip is in flight it is amber (pending);
 // if the promise rejects (or returns something unexpected) it is red (error).
 //
-// It is a small, self-contained component ON PURPOSE: Task 10 unit-tests it by mocking
-// `window.api.invoke` and asserting the dot flips — so all IPC access stays behind the
-// funnel and the states are individually observable.
+// It is a small, self-contained component ON PURPOSE: Task 10 unit-tests it through a
+// typed renderer-IPC facade double and asserts the dot flips, so the states remain
+// individually observable without bypassing the funnel.
 
 import { useEffect, useState } from 'react';
 import { invoke } from '@renderer/ipc';

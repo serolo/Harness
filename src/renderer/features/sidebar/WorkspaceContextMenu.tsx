@@ -38,6 +38,7 @@ export interface WorkspaceContextMenuProps {
   onCopyLink: () => void;
   onJira: () => void;
   onArchive: () => void;
+  archiveOnly?: boolean;
   autoFocus?: boolean;
   returnFocusRef?: RefObject<HTMLElement | null>;
 }
@@ -72,6 +73,7 @@ export function WorkspaceContextMenu({
   onCopyLink,
   onJira,
   onArchive,
+  archiveOnly = false,
   autoFocus = false,
   returnFocusRef,
 }: WorkspaceContextMenuProps): React.JSX.Element {
@@ -116,7 +118,7 @@ export function WorkspaceContextMenu({
         closeAndReturnFocus();
         return;
       }
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (archiveOnly || event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key.toLowerCase() === 'r') {
         event.preventDefault();
         closeAndReturnFocus();
@@ -133,7 +135,7 @@ export function WorkspaceContextMenu({
       document.removeEventListener('mousedown', closeOnPointer);
       document.removeEventListener('keydown', handleKey);
     };
-  }, [closeAndReturnFocus, onClose, onTogglePin, onToggleUnread]);
+  }, [archiveOnly, closeAndReturnFocus, onClose, onTogglePin, onToggleUnread]);
 
   function moveFocusWithinMenu(
     event: React.KeyboardEvent,
@@ -206,141 +208,150 @@ export function WorkspaceContextMenu({
       style={{ left: position.x, top: position.y }}
       onKeyDown={handleMenuNavigation}
     >
-      <button
-        ref={firstItemRef}
-        type="button"
-        role="menuitem"
-        data-menu-level="top"
-        className={MENU_ITEM}
-        data-testid="workspace-menu-jira"
-        onClick={() => run(onJira)}
-      >
-        <Ticket className="h-5 w-5 text-fg-2" aria-hidden="true" />
-        <span>
-          {workspace.jiraIssue ? 'Change Jira issue' : 'Attach Jira issue'}
-        </span>
-      </button>
-
-      <button
-        type="button"
-        role="menuitem"
-        data-menu-level="top"
-        className={MENU_ITEM}
-        data-testid="workspace-menu-unread"
-        onClick={() => run(onToggleUnread)}
-      >
-        {workspace.isUnread ? (
-          <MailOpen className="h-5 w-5 text-fg-2" aria-hidden="true" />
-        ) : (
-          <Mail className="h-5 w-5 text-fg-2" aria-hidden="true" />
-        )}
-        <span className="min-w-0 flex-1">
-          {workspace.isUnread ? 'Mark as read' : 'Mark as unread'}
-        </span>
-        <span className="text-xs text-fg-3">R</span>
-      </button>
-
-      <button
-        type="button"
-        role="menuitem"
-        data-menu-level="top"
-        className={MENU_ITEM}
-        data-testid="workspace-menu-pin"
-        onClick={() => run(onTogglePin)}
-      >
-        {workspace.isPinned ? (
-          <PinOff className="h-5 w-5 text-fg-2" aria-hidden="true" />
-        ) : (
-          <Pin className="h-5 w-5 text-fg-2" aria-hidden="true" />
-        )}
-        <span className="min-w-0 flex-1">
-          {workspace.isPinned ? 'Unpin' : 'Pin'}
-        </span>
-        <span className="text-xs text-fg-3">P</span>
-      </button>
-
-      <div
-        className="relative"
-        onMouseEnter={() => setStatusOpen(true)}
-        onMouseLeave={() => setStatusOpen(false)}
-      >
-        <button
-          type="button"
-          role="menuitem"
-          data-menu-level="top"
-          aria-haspopup="menu"
-          aria-expanded={statusOpen}
-          className={MENU_ITEM}
-          data-testid="workspace-menu-status"
-          onClick={() => setStatusOpen((open) => !open)}
-        >
-          <CircleDashed className="h-5 w-5 text-fg-2" aria-hidden="true" />
-          <span className="min-w-0 flex-1">Set status</span>
-          <ChevronRight className="h-4 w-4 text-fg-3" aria-hidden="true" />
-        </button>
-
-        {statusOpen ? (
-          <div
-            role="menu"
-            data-testid="workspace-status-submenu"
-            onKeyDown={handleStatusNavigation}
-            className={`absolute top-0 w-52 rounded-3 border border-border-2 bg-surface-overlay p-1.5 shadow-4 ${
-              submenuOnLeft ? 'right-[calc(100%-4px)]' : 'left-[calc(100%-4px)]'
-            }`}
+      {!archiveOnly && (
+        <>
+          <button
+            ref={firstItemRef}
+            type="button"
+            role="menuitem"
+            data-menu-level="top"
+            className={MENU_ITEM}
+            data-testid="workspace-menu-jira"
+            onClick={() => run(onJira)}
           >
-            {STATUS_OPTIONS.map((option) => (
-              <button
-                key={option.status}
-                type="button"
-                role="menuitemradio"
-                aria-checked={workspace.status === option.status}
-                className={MENU_ITEM}
-                data-testid={`workspace-status-${option.status}`}
-                onClick={() =>
-                  run(() => onSetStatus(option.status as WorkspaceStatus))
-                }
+            <Ticket className="h-5 w-5 text-fg-2" aria-hidden="true" />
+            <span>
+              {workspace.jiraIssue ? 'Change Jira issue' : 'Attach Jira issue'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            data-menu-level="top"
+            className={MENU_ITEM}
+            data-testid="workspace-menu-unread"
+            onClick={() => run(onToggleUnread)}
+          >
+            {workspace.isUnread ? (
+              <MailOpen className="h-5 w-5 text-fg-2" aria-hidden="true" />
+            ) : (
+              <Mail className="h-5 w-5 text-fg-2" aria-hidden="true" />
+            )}
+            <span className="min-w-0 flex-1">
+              {workspace.isUnread ? 'Mark as read' : 'Mark as unread'}
+            </span>
+            <span className="text-xs text-fg-3">R</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            data-menu-level="top"
+            className={MENU_ITEM}
+            data-testid="workspace-menu-pin"
+            onClick={() => run(onTogglePin)}
+          >
+            {workspace.isPinned ? (
+              <PinOff className="h-5 w-5 text-fg-2" aria-hidden="true" />
+            ) : (
+              <Pin className="h-5 w-5 text-fg-2" aria-hidden="true" />
+            )}
+            <span className="min-w-0 flex-1">
+              {workspace.isPinned ? 'Unpin' : 'Pin'}
+            </span>
+            <span className="text-xs text-fg-3">P</span>
+          </button>
+
+          <div
+            className="relative"
+            onMouseEnter={() => setStatusOpen(true)}
+            onMouseLeave={() => setStatusOpen(false)}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              data-menu-level="top"
+              aria-haspopup="menu"
+              aria-expanded={statusOpen}
+              className={MENU_ITEM}
+              data-testid="workspace-menu-status"
+              onClick={() => setStatusOpen((open) => !open)}
+            >
+              <CircleDashed className="h-5 w-5 text-fg-2" aria-hidden="true" />
+              <span className="min-w-0 flex-1">Set status</span>
+              <ChevronRight className="h-4 w-4 text-fg-3" aria-hidden="true" />
+            </button>
+
+            {statusOpen ? (
+              <div
+                role="menu"
+                data-testid="workspace-status-submenu"
+                onKeyDown={handleStatusNavigation}
+                className={`absolute top-0 w-52 rounded-3 border border-border-2 bg-surface-overlay p-1.5 shadow-4 ${
+                  submenuOnLeft
+                    ? 'right-[calc(100%-4px)]'
+                    : 'left-[calc(100%-4px)]'
+                }`}
               >
-                <span
-                  className={`h-2.5 w-2.5 rounded-full ${option.dotClass}`}
-                  aria-hidden="true"
-                />
-                <span className="min-w-0 flex-1">{option.label}</span>
-                {workspace.status === option.status ? (
-                  <Check className="h-4 w-4 text-accent" aria-hidden="true" />
-                ) : null}
-              </button>
-            ))}
+                {STATUS_OPTIONS.map((option) => (
+                  <button
+                    key={option.status}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={workspace.status === option.status}
+                    className={MENU_ITEM}
+                    data-testid={`workspace-status-${option.status}`}
+                    onClick={() =>
+                      run(() => onSetStatus(option.status as WorkspaceStatus))
+                    }
+                  >
+                    <span
+                      className={`h-2.5 w-2.5 rounded-full ${option.dotClass}`}
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0 flex-1">{option.label}</span>
+                    {workspace.status === option.status ? (
+                      <Check
+                        className="h-4 w-4 text-accent"
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                  </button>
+                ))}
+              </div>
+            ) : null}
           </div>
-        ) : null}
-      </div>
 
+          <button
+            type="button"
+            role="menuitem"
+            data-menu-level="top"
+            className={MENU_ITEM}
+            data-testid="workspace-menu-rename"
+            onClick={() => run(onRename)}
+          >
+            <Pencil className="h-5 w-5 text-fg-2" aria-hidden="true" />
+            <span>Rename</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            data-menu-level="top"
+            className={MENU_ITEM}
+            data-testid="workspace-menu-copy-link"
+            onClick={() => run(onCopyLink)}
+          >
+            <Link className="h-5 w-5 text-fg-2" aria-hidden="true" />
+            <span>Copy link</span>
+          </button>
+
+          <div className="my-1 border-t border-border-1" role="separator" />
+        </>
+      )}
       <button
-        type="button"
-        role="menuitem"
-        data-menu-level="top"
-        className={MENU_ITEM}
-        data-testid="workspace-menu-rename"
-        onClick={() => run(onRename)}
-      >
-        <Pencil className="h-5 w-5 text-fg-2" aria-hidden="true" />
-        <span>Rename</span>
-      </button>
-
-      <button
-        type="button"
-        role="menuitem"
-        data-menu-level="top"
-        className={MENU_ITEM}
-        data-testid="workspace-menu-copy-link"
-        onClick={() => run(onCopyLink)}
-      >
-        <Link className="h-5 w-5 text-fg-2" aria-hidden="true" />
-        <span>Copy link</span>
-      </button>
-
-      <div className="my-1 border-t border-border-1" role="separator" />
-
-      <button
+        ref={archiveOnly ? firstItemRef : undefined}
         type="button"
         role="menuitem"
         data-menu-level="top"

@@ -1,0 +1,317 @@
+[
+  {
+    "name": "first-started-finishes-first",
+    "frames": [
+      {
+        "target": "A",
+        "owner": "A",
+        "kind": "started"
+      },
+      {
+        "target": "B",
+        "owner": "B",
+        "kind": "started"
+      },
+      {
+        "target": "A",
+        "owner": "A",
+        "kind": "text",
+        "delta": "A1"
+      },
+      {
+        "target": "B",
+        "owner": "B",
+        "kind": "text",
+        "delta": "B1"
+      },
+      {
+        "target": "A",
+        "owner": "A",
+        "kind": "text",
+        "delta": "A2"
+      },
+      {
+        "target": "B",
+        "owner": "B",
+        "kind": "text",
+        "delta": "B2"
+      },
+      {
+        "target": "A",
+        "owner": "A",
+        "kind": "turn_end"
+      },
+      {
+        "target": "B",
+        "owner": "B",
+        "kind": "text",
+        "delta": "B3"
+      },
+      {
+        "target": "B",
+        "owner": "B",
+        "kind": "turn_end"
+      }
+    ],
+    "finish": ["A", "B"],
+    "expected": {
+      "statuses": ["working", "needs_attention"],
+      "supervisorWrites": ["working", "working", "working", "needs_attention"],
+      "activeAfterFirst": true,
+      "transcripts": {
+        "A": "A1A2",
+        "B": "B1B2B3"
+      }
+    }
+  },
+  {
+    "name": "second-started-finishes-first",
+    "frames": [
+      {
+        "target": "A",
+        "owner": "A",
+        "kind": "started"
+      },
+      {
+        "target": "B",
+        "owner": "B",
+        "kind": "started"
+      },
+      {
+        "target": "A",
+        "owner": "A",
+        "kind": "text",
+        "delta": "A1"
+      },
+      {
+        "target": "B",
+        "owner": "B",
+        "kind": "text",
+        "delta": "B1"
+      },
+      {
+        "target": "A",
+        "owner": "A",
+        "kind": "text",
+        "delta": "A2"
+      },
+      {
+        "target": "B",
+        "owner": "B",
+        "kind": "text",
+        "delta": "B2"
+      },
+      {
+        "target": "B",
+        "owner": "B",
+        "kind": "turn_end"
+      },
+      {
+        "target": "A",
+        "owner": "A",
+        "kind": "text",
+        "delta": "A3"
+      },
+      {
+        "target": "A",
+        "owner": "A",
+        "kind": "turn_end"
+      }
+    ],
+    "finish": ["B", "A"],
+    "expected": {
+      "statuses": ["working", "needs_attention"],
+      "supervisorWrites": ["working", "working", "working", "needs_attention"],
+      "activeAfterFirst": true,
+      "transcripts": {
+        "A": "A1A2A3",
+        "B": "B1B2"
+      }
+    }
+  },
+  {
+    "name": "crossed-control",
+    "frames": [
+      {
+        "target": "B",
+        "owner": "B",
+        "kind": "started"
+      },
+      {
+        "target": "A",
+        "owner": "A",
+        "kind": "started"
+      },
+      {
+        "target": "B",
+        "owner": "B",
+        "kind": "text",
+        "delta": "B1"
+      },
+      {
+        "target": "B",
+        "owner": "A",
+        "kind": "text",
+        "delta": "wrong"
+      },
+      {
+        "target": "A",
+        "owner": "B",
+        "kind": "turn_end"
+      },
+      {
+        "target": "A",
+        "owner": "A",
+        "kind": "text",
+        "delta": "A1"
+      },
+      {
+        "target": "A",
+        "owner": "B",
+        "kind": "text",
+        "delta": "wrong"
+      },
+      {
+        "target": "B",
+        "owner": "A",
+        "kind": "turn_end"
+      },
+      {
+        "target": "B",
+        "owner": "B",
+        "kind": "text",
+        "delta": "B2"
+      },
+      {
+        "target": "A",
+        "owner": "A",
+        "kind": "text",
+        "delta": "A2"
+      },
+      {
+        "target": "A",
+        "owner": "A",
+        "kind": "turn_end"
+      },
+      {
+        "target": "A",
+        "owner": "B",
+        "kind": "text",
+        "delta": "late"
+      },
+      {
+        "target": "B",
+        "owner": "B",
+        "kind": "text",
+        "delta": "B3"
+      },
+      {
+        "target": "B",
+        "owner": "B",
+        "kind": "turn_end"
+      }
+    ],
+    "finish": ["A", "B"],
+    "expected": {
+      "statuses": ["working", "needs_attention"],
+      "supervisorWrites": ["working", "working", "working", "needs_attention"],
+      "activeAfterFirst": true,
+      "transcripts": {
+        "A": "A1A2",
+        "B": "B1B2B3"
+      }
+    }
+  },
+  {
+    "name": "retired-owner",
+    "frames": [
+      {
+        "target": "B",
+        "owner": "B",
+        "kind": "started"
+      },
+      {
+        "target": "A",
+        "owner": "A",
+        "kind": "started"
+      },
+      {
+        "target": "B",
+        "owner": "B",
+        "kind": "text",
+        "delta": "B1"
+      },
+      {
+        "target": "B",
+        "owner": "retired",
+        "kind": "text",
+        "delta": "stale"
+      },
+      {
+        "target": "B",
+        "owner": "retired",
+        "kind": "turn_end"
+      },
+      {
+        "target": "A",
+        "owner": "A",
+        "kind": "text",
+        "delta": "A1"
+      },
+      {
+        "target": "A",
+        "owner": "retired",
+        "kind": "text",
+        "delta": "stale"
+      },
+      {
+        "target": "A",
+        "owner": "retired",
+        "kind": "turn_end"
+      },
+      {
+        "target": "B",
+        "owner": "B",
+        "kind": "text",
+        "delta": "B2"
+      },
+      {
+        "target": "A",
+        "owner": "A",
+        "kind": "text",
+        "delta": "A2"
+      },
+      {
+        "target": "B",
+        "owner": "B",
+        "kind": "turn_end"
+      },
+      {
+        "target": "B",
+        "owner": "retired",
+        "kind": "turn_end"
+      },
+      {
+        "target": "A",
+        "owner": "A",
+        "kind": "text",
+        "delta": "A3"
+      },
+      {
+        "target": "A",
+        "owner": "A",
+        "kind": "turn_end"
+      }
+    ],
+    "finish": ["B", "A"],
+    "expected": {
+      "statuses": ["working", "needs_attention"],
+      "supervisorWrites": ["working", "working", "working", "needs_attention"],
+      "activeAfterFirst": true,
+      "transcripts": {
+        "A": "A1A2A3",
+        "B": "B1B2"
+      }
+    }
+  }
+]

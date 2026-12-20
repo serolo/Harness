@@ -409,3 +409,8 @@ export interface KnowledgeExtractionEvent {
   proposalCount: number;
   rejectedCount: number;
 }
+
+/** Private main-process cleanup only. Never serialize or expose to renderers. */
+export interface StartTurnOpts {
+  revokeBrowser?: () => void;
+}

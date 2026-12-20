@@ -11,6 +11,7 @@
 // module's runtime graph — only their types. `AppDatabase` + `SettingsService`
 // are imported type-only per the plan's Execution Strategy note.
 
+import type { BrowserService } from './browser/service';
 import type { AppDatabase } from './db';
 import type { SettingsService } from './settings';
 import type { GitService } from './git';
@@ -114,4 +115,5 @@ export interface AppContext {
   observability: ObservabilityService;
   /** Deterministic local usage recommendations and fail-closed explanations. APPEND-ONLY. */
   usageCoach: UsageCoachService;
+  browser: BrowserService;
 }

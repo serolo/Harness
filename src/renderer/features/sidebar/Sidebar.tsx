@@ -1,9 +1,11 @@
 // Persistent project tree: project membership stays visible while each workspace list collapses independently.
 
 import { useEffect, useMemo, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ChevronDown, FolderPlus, X } from 'lucide-react';
 import { useWorkspacesStore } from '@renderer/stores/workspaces';
 import { useUiStore } from '@renderer/stores/ui';
+import { getRendererTransport } from '@renderer/ipc/transport';
 import { useProjects, useWorkspaceEvents } from './hooks';
 import { AddProjectMenu } from './AddProjectMenu';
 import { NewWorkspaceDialog } from './NewWorkspaceDialog';
@@ -11,8 +13,16 @@ import { ProjectGroup } from './ProjectGroup';
 import { RecentWorkspaceItem } from './RecentWorkspaceItem';
 import { useWorkspaceCreationStore } from '@renderer/stores/workspaceCreation';
 
-export function Sidebar(): React.JSX.Element {
-  useWorkspaceEvents();
+export function Sidebar({
+  readOnly = false,
+}: {
+  readOnly?: boolean;
+}): React.JSX.Element {
+  // Viewing a saved conversation can clear needs_attention. Imported
+  // profiles still have no event feed and never acknowledge viewed chats.
+  useWorkspaceEvents(
+    !readOnly || getRendererTransport().disposableFixtureChat === true,
+  );
 
   const selectedProjectId = useWorkspacesStore((s) => s.selectedProjectId);
   const selectProject = useWorkspacesStore((s) => s.selectProject);
@@ -21,7 +31,12 @@ export function Sidebar(): React.JSX.Element {
   const selectedWorkspaceId = useWorkspacesStore((s) => s.selectedWorkspaceId);
   const recentWorkspaceIds = useWorkspacesStore((s) => s.recentWorkspaceIds);
   const selectWorkspace = useWorkspacesStore((s) => s.selectWorkspace);
-  const { data: projects = [] } = useProjects();
+  const queryClient = useQueryClient();
+  const { data: projects = [], isError, isPending, isSuccess } = useProjects();
+  const transport = getRendererTransport();
+  const ordinary =
+    'disposableWorkspaceReview' in transport &&
+    transport.disposableWorkspaceReview === true;
 
   const dialogOpen = useUiStore((s) => s.newWorkspaceOpen);
   const setDialogOpen = useUiStore((s) => s.setNewWorkspaceOpen);
@@ -40,11 +55,38 @@ export function Sidebar(): React.JSX.Element {
   }, [recentWorkspaceIds, workspaces]);
 
   useEffect(() => {
+    if (ordinary) {
+      // An add can refresh the cache and select its new ID before this effect runs.
+      if (!isSuccess || queryClient.getQueryData(['projects']) !== projects)
+        return;
+      const previous = useWorkspacesStore.getState();
+      if (previous.selectedProjectId !== selectedProjectId) return;
+      // A committed removal can unmount ProjectGroup before its reply arrives.
+      if (
+        previous.projects.some(
+          (row) =>
+            row.id === selectedProjectId &&
+            row.repoPath === 'synthetic://dev-shell/project-registration',
+        ) &&
+        !projects.some((row) => row.id === selectedProjectId) &&
+        projects.some((row) => row.id === 'dev-project')
+      ) {
+        selectProject('dev-project');
+      }
+    }
     setProjects(projects);
     if (selectedProjectId === null && projects.length > 0) {
       selectProject(projects[0].id);
     }
-  }, [projects, selectProject, selectedProjectId, setProjects]);
+  }, [
+    isSuccess,
+    ordinary,
+    projects,
+    queryClient,
+    selectProject,
+    selectedProjectId,
+    setProjects,
+  ]);
 
   function openNewWorkspace(projectId: string): void {
     selectProject(projectId);
@@ -65,19 +107,21 @@ export function Sidebar(): React.JSX.Element {
           <h2 className="px-1 font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-fg-3">
             Projects
           </h2>
-          <button
-            type="button"
-            onClick={() => setAddProjectOpen((value) => !value)}
-            className="rounded-1 p-1.5 text-fg-3 transition-colors duration-fast ease-out hover:bg-bg-3 hover:text-fg-1"
-            data-testid="add-project-button"
-            title="Add project"
-            aria-label="Add project"
-          >
-            <FolderPlus className="h-4 w-4" aria-hidden="true" />
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={() => setAddProjectOpen((value) => !value)}
+              className="rounded-1 p-1.5 text-fg-3 transition-colors duration-fast ease-out hover:bg-bg-3 hover:text-fg-1"
+              data-testid="add-project-button"
+              title="Add project"
+              aria-label="Add project"
+            >
+              <FolderPlus className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
         </div>
 
-        {addProjectOpen ? (
+        {!readOnly && addProjectOpen ? (
           <div className="rounded-2 border border-border-1 bg-surface-card p-2">
             <AddProjectMenu onDone={() => setAddProjectOpen(false)} />
           </div>
@@ -88,14 +132,19 @@ export function Sidebar(): React.JSX.Element {
             className="px-1 py-2 text-sm text-fg-3"
             data-testid="sidebar-empty"
           >
-            No projects yet.
+            {readOnly && isError
+              ? 'Could not load imported projects.'
+              : readOnly && isPending
+                ? 'Loading projects…'
+                : 'No projects yet.'}
           </p>
         ) : (
           projects.map((project) => (
             <ProjectGroup
               key={project.id}
               project={project}
-              onNewWorkspace={openNewWorkspace}
+              onNewWorkspace={readOnly ? undefined : openNewWorkspace}
+              readOnly={readOnly}
             />
           ))
         )}
@@ -140,7 +189,7 @@ export function Sidebar(): React.JSX.Element {
         </section>
       </div>
 
-      {creation?.status === 'error' ? (
+      {!readOnly && creation?.status === 'error' ? (
         <div
           role="alert"
           className="shrink-0 rounded-2 border border-danger/30 bg-danger-muted p-3"
@@ -192,7 +241,7 @@ export function Sidebar(): React.JSX.Element {
         </div>
       ) : null}
 
-      {dialogOpen && (
+      {!readOnly && dialogOpen && (
         <NewWorkspaceDialog
           key={selectedProjectId}
           projectId={selectedProjectId}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-spike-broker-invoke"
+description = "Enables the spike_broker_invoke command without any pre-configured scope."
+commands.allow = ["spike_broker_invoke"]
+
+[[permission]]
+identifier = "deny-spike-broker-invoke"
+description = "Denies the spike_broker_invoke command without any pre-configured scope."
+commands.deny = ["spike_broker_invoke"]

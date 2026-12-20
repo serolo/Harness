@@ -1,0 +1,179 @@
+name: Tauri Promotion Readiness
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tauri-promotion-readiness-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  native-macos-proof:
+    name: Native proof (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+            host_arch: arm64
+            target: aarch64-apple-darwin
+            binary_arch: arm64
+          - arch: x64
+            runner: macos-15-intel
+            host_arch: x86_64
+            target: x86_64-apple-darwin
+            binary_arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.12.0
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Verify native host
+        run: test "$(uname -m)" = "${{ matrix.host_arch }}"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run local readiness gates
+        run: bash ci/tauri-promotion-gates.sh --local
+
+      - name: Materialize isolated signing credentials
+        env:
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY }}
+        run: |
+          test -n "$MAC_CSC_LINK"
+          test -n "$MAC_CSC_KEY_PASSWORD"
+          test -n "$APPLE_API_KEY_BASE64"
+          security create-keychain -p "$RUNNER_TEMP" "$RUNNER_TEMP/tauri-proof.keychain-db"
+          security set-keychain-settings -lut 21600 "$RUNNER_TEMP/tauri-proof.keychain-db"
+          security unlock-keychain -p "$RUNNER_TEMP" "$RUNNER_TEMP/tauri-proof.keychain-db"
+          printf '%s' "$MAC_CSC_LINK" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+          printf '%s' "$APPLE_API_KEY_BASE64" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
+          chmod 600 "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/AuthKey.p8"
+          security import "$RUNNER_TEMP/developer-id.p12" \
+            -k "$RUNNER_TEMP/tauri-proof.keychain-db" \
+            -P "$MAC_CSC_KEY_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$RUNNER_TEMP" "$RUNNER_TEMP/tauri-proof.keychain-db"
+          security list-keychains -d user -s "$RUNNER_TEMP/tauri-proof.keychain-db"
+
+      - name: Stage and build native candidate
+        run: |
+          HARNESS_TAURI_PROMOTION_SOURCE_COMMIT="$GITHUB_SHA" \
+            npm run tauri:promotion:stage -- --target "${{ matrix.target }}"
+          npm run tauri:promotion:build -- --target "${{ matrix.target }}"
+
+      - name: Sign nested code and application
+        env:
+          EXPECTED_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          test -n "$EXPECTED_TEAM_ID"
+          app="$(find spikes/tauri-promotion/src-tauri/target/${{ matrix.target }}/release/bundle/macos -maxdepth 1 -name '*.app' -print -quit)"
+          test -n "$app"
+          identity="$(security find-identity -v -p codesigning "$RUNNER_TEMP/tauri-proof.keychain-db" | sed -n '/"Developer ID Application:/s/.*"\(.*\)"/\1/p' | head -1)"
+          test -n "$identity"
+          main_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+          main_binary="$app/Contents/MacOS/$main_name"
+          while IFS= read -r nested; do
+            test "$nested" = "$main_binary" && continue
+            if file "$nested" | grep -q 'Mach-O'; then
+              codesign --force --options runtime --timestamp --sign "$identity" "$nested"
+            fi
+          done < <(find "$app/Contents" -type f | sort)
+          codesign --force --options runtime --timestamp --sign "$identity" "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          while IFS= read -r binary; do
+            if file "$binary" | grep -q 'Mach-O'; then
+              lipo "$binary" -verify_arch '${{ matrix.binary_arch }}'
+              codesign --verify --strict --verbose=2 "$binary"
+            fi
+          done < <(find "$app/Contents" -type f | sort)
+          codesign -dv --verbose=4 "$app" 2>&1 | grep -F "TeamIdentifier=$EXPECTED_TEAM_ID"
+          codesign -d -r- "$app" 2>&1 | grep -F 'identifier "com.serolo.harness.tauri-promotion-proof"'
+          printf '%s\n' "$app" > "$RUNNER_TEMP/tauri-proof-app-path"
+
+      - name: Notarize, staple, and assess application and DMG
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          test -n "$APPLE_API_KEY_ID"
+          test -n "$APPLE_API_ISSUER"
+          app="$(cat "$RUNNER_TEMP/tauri-proof-app-path")"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/tauri-proof-${{ matrix.arch }}.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/tauri-proof-${{ matrix.arch }}.zip" \
+            --key "$RUNNER_TEMP/AuthKey.p8" --key-id "$APPLE_API_KEY_ID" \
+            --issuer "$APPLE_API_ISSUER" --wait
+          xcrun stapler staple "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=4 "$app"
+
+          identity="$(security find-identity -v -p codesigning "$RUNNER_TEMP/tauri-proof.keychain-db" | sed -n '/"Developer ID Application:/s/.*"\(.*\)"/\1/p' | head -1)"
+          dmg="$RUNNER_TEMP/Harness-Tauri-Promotion-Proof-${{ matrix.arch }}.dmg"
+          hdiutil create -volname 'Harness Tauri Promotion Proof' -srcfolder "$app" -format UDZO "$dmg"
+          codesign --force --timestamp --sign "$identity" "$dmg"
+          xcrun notarytool submit "$dmg" \
+            --key "$RUNNER_TEMP/AuthKey.p8" --key-id "$APPLE_API_KEY_ID" \
+            --issuer "$APPLE_API_ISSUER" --wait
+          xcrun stapler staple "$dmg"
+          codesign --verify --strict --verbose=2 "$dmg"
+          xcrun stapler validate "$dmg"
+          printf '%s\n' "$dmg" > "$RUNNER_TEMP/tauri-proof-dmg-path"
+
+      - name: Run mounted signed packaged smoke
+        run: |
+          dmg="$(cat "$RUNNER_TEMP/tauri-proof-dmg-path")"
+          mount_point="$(mktemp -d)"
+          cleanup_mount() {
+            hdiutil detach "$mount_point" -quiet 2>/dev/null || true
+            rmdir "$mount_point" 2>/dev/null || true
+          }
+          trap cleanup_mount EXIT
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount_point" "$dmg"
+          mounted_app="$(find "$mount_point" -maxdepth 1 -name '*.app' -print -quit)"
+          test -n "$mounted_app"
+          codesign --verify --deep --strict --verbose=2 "$mounted_app"
+          spctl --assess --type execute --verbose=4 "$mounted_app"
+          npm run tauri:promotion:smoke -- --scenario all --app "$mounted_app"
+          cleanup_mount
+          trap - EXIT
+
+      - name: Write privacy-safe evidence
+        run: |
+          mkdir -p "$RUNNER_TEMP/tauri-proof-evidence"
+          cp "$(cat "$RUNNER_TEMP/tauri-proof-dmg-path")" "$RUNNER_TEMP/tauri-proof-evidence/"
+          ditto -c -k --keepParent "$(cat "$RUNNER_TEMP/tauri-proof-app-path")" \
+            "$RUNNER_TEMP/tauri-proof-evidence/Harness-Tauri-Promotion-Proof-${{ matrix.arch }}-app.zip"
+          node -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify({status:"passed",architecture:process.argv[2],signed:true,notarized:true,stapled:true},null,2)+"\n",{mode:0o600})' \
+            "$RUNNER_TEMP/tauri-proof-evidence/result.json" "${{ matrix.arch }}"
+
+      - name: Remove signing material
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/tauri-proof.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/AuthKey.p8" \
+            "$RUNNER_TEMP/tauri-proof-app-path" "$RUNNER_TEMP/tauri-proof-dmg-path"
+
+      - name: Upload evidence only
+        uses: actions/upload-artifact@v4
+        with:
+          name: tauri-promotion-readiness-${{ matrix.arch }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/tauri-proof-evidence/
+          if-no-files-found: error
+          retention-days: 1

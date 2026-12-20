@@ -153,4 +153,22 @@ describe('RunPanel', () => {
     // Clean up the pending stream promise.
     resolveStream?.();
   });
+
+  it('makes rejected starts visible and allows a retry', async () => {
+    installApi({
+      scripts: [{ name: 'dev', running: false, command: '' }],
+      stream: vi
+        .fn()
+        .mockRejectedValue(new Error('Disposable project action unavailable.')),
+    });
+    render(<RunPanel workspaceId="ws1" />);
+    const start = await screen.findByTestId('run-start-dev');
+    fireEvent.click(start);
+    await waitFor(() =>
+      expect(screen.getByTestId('run-log').textContent).toContain(
+        'Disposable project action unavailable',
+      ),
+    );
+    expect((start as HTMLButtonElement).disabled).toBe(false);
+  });
 });

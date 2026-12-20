@@ -32,7 +32,6 @@ import { execa } from 'execa';
 
 import type {
   AgentEvent,
-  AgentAuthMethod,
   Attachment,
   DetectResult,
   Harness,
@@ -46,6 +45,10 @@ import { AppError } from '@shared/errors';
 import { logger } from '../logging';
 import { childProcessEnv } from '../process/childEnv';
 import { preparePtyCommand } from '../process/pty-command';
+import {
+  parseClaudeAuthDetails,
+  resolveClaudeAuthDetails,
+} from './agentAuthMethods';
 import { resolveHarnessExecutable } from './executable';
 import {
   createClaudeStreamNormalizer,
@@ -233,7 +236,9 @@ export class ClaudeCodeHarness implements Harness {
     const splitter = createJsonLineSplitter((msg) =>
       logger.warn(`[harness:claude_code] ${msg}`),
     );
-    const streamNormalizer = createClaudeStreamNormalizer();
+    const streamNormalizer = createClaudeStreamNormalizer({
+      chromeEnabled: opts.chromeEnabled,
+    });
 
     const forkSourceSessionId =
       opts.forkSession === true ? opts.sessionId : undefined;
@@ -432,7 +437,9 @@ export class ClaudeCodeHarness implements Harness {
     const splitter = createJsonLineSplitter((msg) =>
       logger.warn(`[harness:claude_code] ${msg}`),
     );
-    const streamNormalizer = createClaudeStreamNormalizer();
+    const streamNormalizer = createClaudeStreamNormalizer({
+      chromeEnabled: opts.chromeEnabled,
+    });
 
     const forkSourceSessionId =
       opts.forkSession === true ? opts.sessionId : undefined;
@@ -599,53 +606,10 @@ export function parseClaudeAuthStatus(stdout: string): boolean {
   return parseClaudeAuthDetails(stdout).authenticated;
 }
 
-export function resolveClaudeAuthDetails(
-  stdout: string,
-  hasApiCredential: boolean,
-): {
-  authenticated: boolean;
-  authMethod: AgentAuthMethod;
-} {
-  if (hasApiCredential) {
-    return { authenticated: true, authMethod: 'api_key' };
-  }
-  return parseClaudeAuthDetails(stdout);
-}
-
-export function parseClaudeAuthDetails(stdout: string): {
-  authenticated: boolean;
-  authMethod: AgentAuthMethod;
-} {
-  try {
-    const status = JSON.parse(stdout) as {
-      loggedIn?: unknown;
-      authMethod?: unknown;
-      apiProvider?: unknown;
-    };
-    if (status.loggedIn !== true) {
-      return { authenticated: false, authMethod: 'none' };
-    }
-    const method =
-      typeof status.authMethod === 'string'
-        ? status.authMethod.toLowerCase()
-        : '';
-    const apiProvider =
-      typeof status.apiProvider === 'string'
-        ? status.apiProvider.toLowerCase()
-        : '';
-    return {
-      authenticated: true,
-      authMethod:
-        method.includes('console') ||
-        method.includes('api') ||
-        (apiProvider !== '' && apiProvider !== 'firstparty')
-          ? 'api_key'
-          : 'cli',
-    };
-  } catch {
-    return { authenticated: false, authMethod: 'none' };
-  }
-}
+export {
+  parseClaudeAuthDetails,
+  resolveClaudeAuthDetails,
+} from './agentAuthMethods';
 
 function hasClaudeApiCredential(env: Record<string, string>): boolean {
   return claudeApiCredential(env) !== undefined;

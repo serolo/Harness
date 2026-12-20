@@ -15,17 +15,25 @@ import { Button } from '@renderer/components/ui';
 import { useTheme } from '@renderer/app/providers';
 import type { FileDiff } from '@shared/review';
 
-export interface DiffViewProps {
+interface DiffViewData {
   path: string | null;
   fileDiff: FileDiff | null;
   loading: boolean;
-  onAddComment: (input: {
-    lineStart: number;
-    lineEnd: number;
-    side: 'old' | 'new';
-    body: string;
-  }) => void;
+  preferSplit?: boolean;
 }
+export type DiffViewProps = DiffViewData &
+  (
+    | { restricted: true; onAddComment?: never }
+    | {
+        restricted?: false;
+        onAddComment: (input: {
+          lineStart: number;
+          lineEnd: number;
+          side: 'old' | 'new';
+          body: string;
+        }) => void;
+      }
+  );
 
 /** Above this combined old+new line count, guard the auto-render (spec §9). */
 const LARGE_FILE_LINE_THRESHOLD = 5000;
@@ -65,10 +73,26 @@ function lineCount(text: string): number {
   return text.length === 0 ? 0 : text.split('\n').length;
 }
 
+// The React wrapper normally disposes both models before the widget. Monaco
+// rejects disposing an attached model. Only the isolated viewer owns these
+// unnamed models and can release them after the widget detaches.
+const mountRestricted: DiffOnMount = (editor) => {
+  const pair = editor.getModel();
+  if (!pair) return;
+  editor.onDidDispose(() => {
+    queueMicrotask(() => {
+      pair.original.dispose();
+      pair.modified.dispose();
+    });
+  });
+};
+
 export function DiffView({
   path,
   fileDiff,
   loading,
+  preferSplit,
+  restricted,
   onAddComment,
 }: DiffViewProps): React.JSX.Element {
   const theme = useTheme();
@@ -142,6 +166,7 @@ export function DiffView({
   function submitComment(): void {
     const line = Number.parseInt(lineDraft, 10);
     if (!Number.isFinite(line) || line < 1 || bodyDraft.trim() === '') return;
+    if (restricted) return;
     onAddComment({
       lineStart: line,
       lineEnd: line,
@@ -170,19 +195,21 @@ export function DiffView({
           >
             {sideBySide ? 'Unified' : 'Side-by-side'}
           </Button>
-          <Button
-            size="sm"
-            className="h-7 px-2"
-            data-testid="diff-view-add-comment"
-            aria-expanded={commentOpen}
-            onClick={() => setCommentOpen((v) => !v)}
-          >
-            + Comment
-          </Button>
+          {!restricted && (
+            <Button
+              size="sm"
+              className="h-7 px-2"
+              data-testid="diff-view-add-comment"
+              aria-expanded={commentOpen}
+              onClick={() => setCommentOpen((v) => !v)}
+            >
+              + Comment
+            </Button>
+          )}
         </div>
       </div>
 
-      {commentOpen && (
+      {!restricted && commentOpen && (
         <div
           className="flex flex-wrap items-center gap-2 border-b border-border-1 bg-surface-panel px-3 py-2"
           data-testid="comment-popover"
@@ -242,13 +269,15 @@ export function DiffView({
               This file has {totalLines.toLocaleString()} lines — rendering the
               full diff may be slow.
             </p>
-            <Button
-              size="sm"
-              data-testid="diff-view-show-anyway"
-              onClick={() => setForceShow(true)}
-            >
-              Show anyway
-            </Button>
+            {!restricted && (
+              <Button
+                size="sm"
+                data-testid="diff-view-show-anyway"
+                onClick={() => setForceShow(true)}
+              >
+                Show anyway
+              </Button>
+            )}
           </div>
         ) : (
           <DiffEditor
@@ -256,15 +285,24 @@ export function DiffView({
             modified={fileDiff.newContent}
             language={language}
             theme={theme.appearance === 'light' ? 'vs' : 'vs-dark'}
-            onMount={handleMount}
+            keepCurrentOriginalModel={restricted}
+            keepCurrentModifiedModel={restricted}
+            onMount={restricted ? mountRestricted : handleMount}
             options={{
               renderSideBySide: sideBySide,
-              // Monaco automatically switches narrow side-by-side editors to its
-              // inline layout. Compact mode hides the redundant original-file line
-              // number column in that layout while preserving both gutters when the
-              // editor has enough room for a real side-by-side comparison.
-              compactMode: true,
+              // Compact mode also forces pure insertions inline. Keep the
+              // ordinary review split when wide enough for both sides.
+              compactMode: !(restricted && preferSplit),
               readOnly: true,
+              ...(restricted
+                ? {
+                    links: false,
+                    renderSideBySideInlineBreakpoint: 420,
+                    contextmenu: false,
+                    originalEditable: false,
+                    domReadOnly: true,
+                  }
+                : {}),
               minimap: { enabled: false },
               // Match a pull-request review: keep three context lines around each
               // changed hunk and collapse the rest of the unchanged file. Monaco's

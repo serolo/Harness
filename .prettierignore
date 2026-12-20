@@ -6,3 +6,16 @@ package-lock.json
 .claude/
 docs/
 plans/
+spikes/tauri-promotion/src-tauri/resources/benchmark-provenance.json
+spikes/tauri-dev-shell/src-tauri/resources/
+spikes/tauri-dev-shell/src-tauri/binaries/
+spikes/tauri-dev-shell/staging/
+spikes/tauri-dev-shell/git-staging-rs/target/
+spikes/tauri-dev-shell/git-workbench-rs/target/
+spikes/tauri-dev-shell/diff-rs/target/
+spikes/tauri-dev-shell/chat-history-rs/target/
+spikes/tauri-dev-shell/chat-tabs-rs/target/
+spikes/tauri-dev-shell/chat-fork-stream-rs/target/
+spikes/tauri-dev-shell/chat-resume-rs/target/
+spikes/tauri-dev-shell/chat-stream-rs/target/
+spikes/tauri-dev-shell/chat-actions-rs/target/

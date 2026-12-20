@@ -37,6 +37,7 @@ export const useWorkspaceCreationStore = create<WorkspaceCreationState>(
 export function createWorkspaceInBackground(
   request: CreateWorkspaceReq,
   onCreated: (workspaceId: string) => void,
+  projectFolderSignal?: AbortSignal,
 ): string {
   const runId = globalThis.crypto.randomUUID();
   const prStartup =
@@ -54,42 +55,63 @@ export function createWorkspaceInBackground(
     },
   });
 
-  void subscribeStream('workspace:create', request, (chunk) => {
-    if (chunk.kind === 'created') createdId = chunk.workspace.id;
-    const current = useWorkspaceCreationStore.getState().current;
-    if (current === null || current.runId !== runId) return;
+  void subscribeStream(
+    'workspace:create',
+    request,
+    (chunk) => {
+      if (projectFolderSignal?.aborted) return;
+      if (chunk.kind === 'created') createdId = chunk.workspace.id;
+      const current = useWorkspaceCreationStore.getState().current;
+      if (current === null || current.runId !== runId) return;
 
-    if (chunk.kind === 'created') {
+      if (chunk.kind === 'created') {
+        if (
+          projectFolderSignal &&
+          (current.workspaceId !== null ||
+            chunk.workspace.projectId !== request.projectId ||
+            chunk.workspace.location !== request.location)
+        )
+          return;
+        useWorkspaceCreationStore.setState({
+          current: {
+            ...current,
+            workspaceId: chunk.workspace.id,
+            phase: projectFolderSignal
+              ? 'Workspace ready'
+              : prStartup === undefined
+                ? 'Running setup…'
+                : 'Finishing checkout…',
+          },
+        });
+        onCreated(chunk.workspace.id);
+        return;
+      }
+      if (chunk.kind === 'setupLog') {
+        useWorkspaceCreationStore.setState({
+          current: {
+            ...current,
+            lines: [...current.lines.slice(-199), chunk.chunk.slice(-4096)],
+          },
+        });
+        return;
+      }
       useWorkspaceCreationStore.setState({
         current: {
           ...current,
-          workspaceId: chunk.workspace.id,
-          phase:
-            prStartup === undefined ? 'Running setup…' : 'Finishing checkout…',
+          phase: chunk.message ?? chunk.phase,
         },
       });
-      onCreated(chunk.workspace.id);
-      return;
-    }
-    if (chunk.kind === 'setupLog') {
-      useWorkspaceCreationStore.setState({
-        current: {
-          ...current,
-          lines: [...current.lines.slice(-199), chunk.chunk.slice(-4096)],
-        },
-      });
-      return;
-    }
-    useWorkspaceCreationStore.setState({
-      current: {
-        ...current,
-        phase: chunk.message ?? chunk.phase,
-      },
-    });
-  })
+    },
+    projectFolderSignal ? { signal: projectFolderSignal } : undefined,
+  )
     .then(async () => {
       const current = useWorkspaceCreationStore.getState().current;
       if (current?.runId === runId) {
+        if (projectFolderSignal && current.workspaceId === null) {
+          throw new Error(
+            'Project folder creation was not confirmed. Refresh the workspace list.',
+          );
+        }
         useWorkspaceCreationStore.setState({
           current: { ...current, phase: 'Workspace ready', status: 'complete' },
         });
@@ -111,6 +133,10 @@ export function createWorkspaceInBackground(
     .catch((error: unknown) => {
       const current = useWorkspaceCreationStore.getState().current;
       if (current === null || current.runId !== runId) return;
+      if (projectFolderSignal?.aborted) {
+        useWorkspaceCreationStore.setState({ current: null });
+        return;
+      }
       const message = error instanceof Error ? error.message : String(error);
       useWorkspaceCreationStore.setState({
         current: {

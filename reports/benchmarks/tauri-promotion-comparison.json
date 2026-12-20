@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "status": "pass",
+  "evidenceClass": "architecture-candidate",
+  "platform": "darwin",
+  "architecture": "arm64",
+  "commit": "d7c7145dcfb254f647c94f736e61f57e52638bd0",
+  "pairId": "c71712e3-94c9-42e7-8e48-6f8e6be4960a",
+  "electronArtifactSha256": "2280517357b127c14bd24a22a7d08b2787f8f418f51bbeeb080f97b232e87c71",
+  "tauriArtifactSha256": "a4e58e3a9184aa9b26ca5750603fb75f8f54485efa5a5bd55ef3abc8105a8419",
+  "workloadDigest": "b0db4120598aa3beb903ef1ea48a2b0f21d629fb160e68838a5aa35f14cf900c",
+  "machine": {
+    "cpuModel": "Apple M4 Pro",
+    "osVersion": "26.6.2"
+  },
+  "budgets": [
+    {
+      "name": "idleRssReductionPercent",
+      "required": 35,
+      "actual": 58.19560787865067,
+      "passed": true
+    },
+    {
+      "name": "activeRssReductionPercent",
+      "required": 25,
+      "actual": 58.5471285016561,
+      "passed": true
+    },
+    {
+      "name": "installedFootprintReductionPercent",
+      "required": 50,
+      "actual": 60.666459925009164,
+      "passed": true
+    },
+    {
+      "name": "maximumColdStartRegressionPercent",
+      "required": 10,
+      "actual": -60.990217488607456,
+      "passed": true
+    },
+    {
+      "name": "maximumSettledIdleCpuPercent",
+      "required": 1,
+      "actual": 0.3,
+      "passed": true
+    }
+  ]
+}

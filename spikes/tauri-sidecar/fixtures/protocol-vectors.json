@@ -1,0 +1,15 @@
+{
+  "keyBase64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "body": {
+    "version": 1,
+    "generation": 7,
+    "sequence": 1,
+    "requestId": "vector-1",
+    "kind": "probe",
+    "payload": {
+      "text": "synthetic-🙂-漢字",
+      "bytes": "AAEC/w=="
+    }
+  },
+  "encodedBase64": "AAAArabRBu07SPOCxzFGasI7hyXSr79qH5uHxNVki3f+6gP+eyJ2ZXJzaW9uIjoxLCJnZW5lcmF0aW9uIjo3LCJzZXF1ZW5jZSI6MSwicmVxdWVzdElkIjoidmVjdG9yLTEiLCJraW5kIjoicHJvYmUiLCJwYXlsb2FkIjp7InRleHQiOiJzeW50aGV0aWMt8J+Zgi3mvKLlrZciLCJieXRlcyI6IkFBRUMvdz09In19"
+}

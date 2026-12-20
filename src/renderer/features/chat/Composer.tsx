@@ -42,7 +42,8 @@ import {
   matchSlashCommands,
   parseSlash,
 } from '@shared/slash';
-import { invoke } from '@renderer/ipc';
+import { getPathForFile, invoke } from '@renderer/ipc';
+import { getRendererTransport } from '@renderer/ipc/transport';
 import { useWorkspacesStore } from '@renderer/stores/workspaces';
 import { useHarnessStore } from '@renderer/stores/harness';
 import { useComposerStore } from '@renderer/stores/composer';
@@ -760,6 +761,11 @@ export function Composer({
   onForceInterrupt,
   onClear,
 }: ComposerProps): React.JSX.Element {
+  // Offline issues are samples for the creation dialog, never draft input.
+  const transport = getRendererTransport();
+  const offlineGithub =
+    'disposableWorkspaceReview' in transport &&
+    transport.disposableWorkspaceReview === true;
   const [text, setText] = useState('');
   const [mode, setMode] = useState<AgentMode>('default');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -1589,7 +1595,7 @@ export function Composer({
     addFileAttachments(
       Array.from(event.dataTransfer.files).flatMap((file) => {
         try {
-          return [window.api.getPathForFile(file)];
+          return [getPathForFile(file)];
         } catch {
           return [];
         }
@@ -1625,7 +1631,7 @@ export function Composer({
       addFileAttachments(
         Array.from(event.dataTransfer?.files ?? []).flatMap((file) => {
           try {
-            return [window.api.getPathForFile(file)];
+            return [getPathForFile(file)];
           } catch {
             return [];
           }
@@ -1644,6 +1650,7 @@ export function Composer({
   }, [disabled]);
 
   function openPlusPanel(panel: 'issue' | 'workspaces'): void {
+    if (panel === 'issue' && offlineGithub) return;
     setPlusPanel(panel);
     if (panel !== 'issue' || selectedWorkspace?.projectId === undefined) {
       return;
@@ -2366,6 +2373,7 @@ export function Composer({
                           type="button"
                           className="rounded-2 px-3 py-2 text-left text-sm text-fg-2 hover:bg-bg-3 hover:text-fg-1"
                           data-testid="composer-plus-issue"
+                          disabled={offlineGithub}
                           onClick={() => openPlusPanel('issue')}
                         >
                           Link issue

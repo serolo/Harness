@@ -268,4 +268,23 @@ describe('Claude activity observer protocol', () => {
     observer.revoke();
     await expect.poll(() => existsSync(privateDir)).toBe(false);
   });
+
+  it('writes the hook wrapper for injected Node without Electron mode', async () => {
+    const observer = await ClaudeActivityObserver.create(
+      {
+        push: () => undefined,
+        end: () => undefined,
+        error: () => undefined,
+      },
+      { executable: '/app/node', kind: 'node' },
+    );
+    const wrapper = observer.hook.args.at(-1)!;
+    try {
+      const source = readFileSync(wrapper, 'utf8');
+      expect(source).toContain('/app/node');
+      expect(source).not.toContain('ELECTRON_RUN_AS_NODE');
+    } finally {
+      observer.revoke();
+    }
+  });
 });

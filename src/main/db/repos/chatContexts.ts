@@ -10,10 +10,11 @@
 // reconstructing from `task:list` exactly as before.
 
 import { v7 as uuidv7 } from 'uuid';
+import type { Transaction } from 'kysely';
 import { AppError } from '@shared/errors';
 import type { ChatContextRecord } from '@shared/models';
 import type { AppDatabase } from '../index';
-import type { ChatContextsTable } from '../schema';
+import type { ChatContextsTable, Database } from '../schema';
 
 /** Fields a caller supplies to open a chat tab. `id`/`position`/`createdAt` are assigned here. */
 export interface CreateChatContextInput {
@@ -123,15 +124,22 @@ export class ChatContextsRepo {
    * is already gone (double-click on close, or two windows closing the same tab).
    */
   async close(id: string): Promise<void> {
-    await this.db.transaction().execute(async (trx) => {
-      await trx
-        .updateTable('turns')
-        .set({ context_id: null })
-        .where('context_id', '=', id)
-        .execute();
+    await this.db
+      .transaction()
+      .execute((trx) => ChatContextsRepo.closeInTransaction(trx, id));
+  }
 
-      await trx.deleteFrom('chat_contexts').where('id', '=', id).execute();
-    });
+  /** Callers that must also bootstrap the last tab can own the whole transaction. */
+  static async closeInTransaction(
+    trx: Transaction<Database>,
+    id: string,
+  ): Promise<void> {
+    await trx
+      .updateTable('turns')
+      .set({ context_id: null })
+      .where('context_id', '=', id)
+      .execute();
+    await trx.deleteFrom('chat_contexts').where('id', '=', id).execute();
   }
 
   /** Fetch a tab by id, or `null` if none exists (used to validate an inbound `contextId`). */

@@ -39,4 +39,25 @@ describe('private PTY command launcher', () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  it('launches with an injected Node runtime without Electron mode', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'harness-pty-node-'));
+    try {
+      const launch = await preparePtyCommand({
+        privateDirectory: directory,
+        command: 'synthetic-provider',
+        args: ['--fixture'],
+        stdoutPath: join(directory, 'stdout'),
+        stderrPath: join(directory, 'stderr'),
+        launcherPath: '/app/pty-command-launcher.js',
+        runtime: { executable: '/app/node', kind: 'node' },
+      });
+
+      expect(launch.shell).toBe('/app/node');
+      expect(launch.args).toEqual(['/app/pty-command-launcher.js']);
+      expect(launch.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 });

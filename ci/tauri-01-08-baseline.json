@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "baseline": "tauri-01-08",
+  "commit": "b45385ecaf6788eff7802321a9846b2b515a975e",
+  "reviewedAt": "2026-11-21",
+  "reviewedBy": "Sebastian Romero",
+  "closureDigests": {
+    "reports/tauri-07-closure.md": "822892018a5b190318ba19c87cb659866b5399ee9b33d2b12cbd4accf53a982e",
+    "reports/tauri-08-workspace-lifecycle-event-parity.md": "0a64087f103a3c83c34874e8a08816d6174fd43e324816f7767a474420ee0b46",
+    "reports/tauri-08-workspace-lifecycle-event-parity-implementation-report.md": "6043db3c6bd34e813fe0f74ee03b076f79dba5ed7e7dcac4bbfc7211e8a423e5"
+  }
+}

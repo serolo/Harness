@@ -80,6 +80,7 @@ import { AppError, encodeAppErrorMessage } from '@shared/errors';
 import { logger } from '../logging';
 import { ProjectsRepo } from '../db/repos/projects';
 import { WorkspacesRepo } from '../db/repos/workspaces';
+import { createReadModelRoutes } from './readModelRoutes';
 import { allocate as allocateWorkspaceName } from '../workspace/naming';
 import { TodosRepo } from '../db/repos/todos';
 import { ChatContextsRepo } from '../db/repos/chatContexts';
@@ -1689,6 +1690,7 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
         }
         await ctx.metaHarness.assertWorkspaceAvailable(arg.id);
         await ctx.workspaces.archive(arg.id, (event) => sink.push(event));
+        ctx.browser?.close(arg.id);
         ctx.telemetry.capture('workspace archived');
         sink.end();
       } catch (error) {
@@ -1728,6 +1730,10 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
         if (arg.model !== undefined) assertTaskModel(arg.model);
         if (arg.effort !== undefined) assertTaskEffort(arg.effort);
 
+        const browserSnapshot = ctx.turnPreparation.browserAtSend?.(
+          arg.workspaceId,
+          typeof arg.contextId === 'string' ? arg.contextId : undefined,
+        );
         const workspace = await ctx.workspaces.get(arg.workspaceId);
         if (!workspace) {
           throw new AppError('not_found', 'workspace not found', {
@@ -1830,6 +1836,7 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
           },
           'manual',
           selectedHarness,
+          browserSnapshot,
         );
         preparedOpts = opts;
 
@@ -2411,8 +2418,15 @@ export function registerIpc(ctx: AppContext): void {
   // Test contexts can intentionally be partial; overwrite on every registration so a
   // prior test/window cannot retain a stale reporting service.
   ipcTelemetry = ctx.telemetry;
+  const readModelRoutes = createReadModelRoutes({
+    ping: () => 'ok',
+    projects: new ProjectsRepo(ctx.db),
+    workspaces: new WorkspacesRepo(ctx.db),
+  });
   // app:ping — the renderer health check (flips the "IPC OK" indicator).
-  handle('app:ping', async () => 'ok');
+  handle('app:ping', readModelRoutes['app:ping']);
+
+  handle('browser:control', (req, event) => ctx.browser.control(event, req));
 
   // app:info — static app/version info.
   handle('app:info', async () => ({
@@ -2581,7 +2595,7 @@ export function registerIpc(ctx: AppContext): void {
   });
 
   // project:list — all registered projects, newest first.
-  handle('project:list', async () => new ProjectsRepo(ctx.db).list());
+  handle('project:list', readModelRoutes['project:list']);
 
   // project:remove — soft-remove an inactive project. Repository files and durable
   // workspace/chat history remain untouched; live workspaces must be archived first.
@@ -2684,13 +2698,12 @@ export function registerIpc(ctx: AppContext): void {
 
   // workspace:list/get/archive/restore — delegate to the WorkspaceManager, the sole
   // owner of workspace lifecycle + status transitions (README §6.4).
-  handle('workspace:list', async (req) =>
-    ctx.workspaces.list(req.projectId, req.includeArchived),
-  );
-  handle('workspace:get', async (req) => ctx.workspaces.get(req.id));
+  handle('workspace:list', readModelRoutes['workspace:list']);
+  handle('workspace:get', readModelRoutes['workspace:get']);
   handle('workspace:archive', async (req) => {
     await ctx.metaHarness.assertWorkspaceAvailable(req.id);
     await ctx.workspaces.archive(req.id);
+    ctx.browser?.close(req.id);
     ctx.telemetry.capture('workspace archived');
   });
   handle('workspace:restore', async (req) => {
@@ -2880,6 +2893,7 @@ export function registerIpc(ctx: AppContext): void {
       await ctx.harness.forceInterruptContext(context.workspaceId, context.id);
     }
     await contexts.close(req.contextId);
+    if (context) ctx.browser?.close(context.workspaceId, context.id);
   });
 
   handle('usage:monthly', async (req) => {

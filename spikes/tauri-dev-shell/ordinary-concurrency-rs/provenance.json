@@ -1,0 +1,551 @@
+{
+  "live": {
+    "scripts/tauri-dev-shell-ordinary-fork-execution-parity.mjs": "3dff9f82453cd43376934a983b481e8903473a3fc967fd4d721316e2c92b266f",
+    "src/main/tauri/devShellChatStream.ts": "aa7e3fdc01c8fc012e551b588cf45090f8e33f8f85eb7aaeb1d7e1a9b4011ed1",
+    "src/main/tauri/devShellChatStreamStore.ts": "d4bacca249132b465cebf64d4f4e48c7777c0d5b19e59d9744da75a177eb8ce3",
+    "src/main/tauri/devShellOrdinaryChat.ts": "32a41424dcbbb2480285934db3e6b54c75c72f85cd307a18685f15e081660b80",
+    "src/main/tauri/devShellSidecar.ts": "85f4acb1d58dc5655d98a9899d0a642c2aaa7ef14806864a42f998aca53b6829",
+    "spikes/tauri-dev-shell/src-tauri/src/broker.rs": "e7151af786e6e448291b5c9dab06719efe4b136e4b9b4991ad184978cc26c514",
+    "spikes/tauri-dev-shell/src-tauri/src/supervisor.rs": "35ded45f1b668bd8ba0498804db4fdf1b4a77109bab00554b90c5d0cbac41cd7",
+    "spikes/tauri-dev-shell/src-tauri/src/ordinary_chat.rs": "a360e3143bb123356433028c02e6498548e79d2d0373a4f919c9609e93ee42b6",
+    "spikes/tauri-dev-shell/src-tauri/src/chat_stream.rs": "1ef236cbc861efac292e14bc1732d2647b11ba3de643d61ab7591587816edd32",
+    "spikes/tauri-dev-shell/src-tauri/src/ordinary_concurrency.rs": "253b525a3ff85d898adfddc1c302b2338cc67a0c535ae2e3147de5929349efeb",
+    "src/main/tauri/devShellChatForkStore.ts": "098a29969099d93526dda4db5317d8f2782ff571dd39578b0198c4df2cc37fd5",
+    "src/main/tauri/devShellChatStreamState.ts": "8b1e7c3c1f3212a26a9d628c1599bc75ce14743310894bb7d6c1126048f25f18",
+    "src/main/tauri/devShellOrdinaryConcurrency.ts": "17bd4b7710daea0a094245bc992b74dd74b19cd6e45f848fa763495cb13b9036",
+    "src/main/tauri/devShellOrdinaryClear.ts": "111f898ec5476d7a02c3d571a0ea1b348692e85fe78803503398cd26d670c000",
+    "src/main/tauri/devShellOrdinaryTabs.ts": "d084a392064028cd26630ab084a0273f93d9d7138ffbf370183d321ff3b7d88d",
+    "src/main/tauri/devShellOrdinaryFork.ts": "c53af3a0237e38634119b7dd4f9f4609ab4c75af5d0f507cf37e001afb3b01e3",
+    "src/main/tauri/devShellOrdinaryForkExecution.ts": "0e86c0f002019b93a979c151267e73336b2475b1e4dcaa0eb0c266cae5726efc",
+    "src/main/tauri/devShellOrdinaryForkExecutionStore.ts": "1858e14774ca56e2df74ebfb89eb10b80647e28785fb1447bc0fd026a9750166",
+    "src/main/tauri/devShellChatEditPolicy.ts": "4070cb68edd47352b143ae91c126e8ac207ff94b26bdcf54b321518d6901004b",
+    "src/renderer/features/chat/fixtureChatStreamReducer.ts": "da91d9cff16f4f291969c06e4ae5e28b83c2d93e07a06d57c7ce4c30399ed5be",
+    "src/renderer/features/chat/ChatPanel.tsx": "4c08d0109c177d096f7f3e1193e596a0194d8f60d15385e63b301e732753a603",
+    "src/renderer/features/chat/useFixtureChatStream.ts": "b1d4f6db13f6f412372aff0f3ac9959d31f0c7abb355142cc8652924926a4c00",
+    "src/renderer/features/chat/FixtureChatComposer.tsx": "a1b5592307ca5bf1fd81721d858651f0575e9f56b80851dae30b9ee02b4c8b7c",
+    "src/renderer/ipc/ordinaryChatConcurrency.ts": "8627db7e14c3fd9a097c6d5d72b4c08bd211d1e92afff4326bdf7858a927ed1f",
+    "spikes/tauri-dev-shell/src/transport.ts": "8ded253fb2305611ee35bd31a79d33f793912607ca51f166b35dcf15abdfbdcd",
+    "src/main/harness/supervisor.ts": "dc9adc64e0358616d1ee67205c775441dd1ccfdb0f6cfcdfe6ba51b213e50d1e",
+    "src/main/db/repos/chatContexts.ts": "d8c706112b5189f246c850263fec4fc0cd5dbc8aa2922f3f77dbc9e8ae7b64e4",
+    "src/main/db/repos/turns.ts": "28892b28a5d2f3e4fb0e87d3b29ae2aa9dc5b82ef5aef1763ce4b88dcd414b05",
+    "scripts/tauri-dev-shell-offline-integrations-parity.mjs": "9ac13af11dabe04896a693f3621377683a5cb58f514cc3bc4330ff4f762691bd",
+    "scripts/tauri-dev-shell-git-staging-gate.mjs": "c1f1ba258a36d179cf4b2c1afc0fe1de0811859b5833a7869ff9ea5bf61b77bd",
+    "scripts/tauri-dev-shell-ordinary-concurrency-parity.mjs": "c6ab17b5e85c2cb65bedb0eb1840cfc0355592bbff69ae1c7f314eaf8fa3472f",
+    "package-lock.json": "28a29c1cb54a0ca8ea7dc4e16f1768ffc7333b4e443d43d1b571dd4a450bbfc9",
+    "spikes/tauri-dev-shell/ordinary-fork-execution-rs/replay.ts": "c695e86326fca4067069982672b71199637e83918ead75447b2aaa5ba5a95faa",
+    "spikes/tauri-dev-shell/ordinary-fork-execution-rs/src/port.rs": "cda279c4279f2c03286e7a5263aef84bcda8b125fe2aa2204aa3773864893c2b",
+    "spikes/tauri-dev-shell/ordinary-fork-execution-rs/src/lib.rs": "329fd263a78b227d1a3e02895c255f83321a9bf6d791f94f65633036da8cf969",
+    "spikes/tauri-dev-shell/ordinary-fork-execution-rs/Cargo.lock": "61e53b5a322bd7d1233cb9c34ab4b6af4e1f30c8f2b4e9541284b855f3d6b822",
+    "spikes/tauri-dev-shell/ordinary-fork-execution-rs/Cargo.toml": "9bc55cce7e06103669c3e3f621d78846de629add0aea784d1e105a7c4e6299c5",
+    "spikes/tauri-dev-shell/ordinary-fork-execution-rs/fixtures.mjs": "aa37864ca4373775a4fbcdaef2f7cb44407dfebe8a230102239062746ad978b8",
+    "spikes/tauri-dev-shell/ordinary-fork-execution-rs/independent.mjs": "de02936a7657db3d0e61736a5512f27d68b9799b91674aba9703d88b92bbc339",
+    "spikes/tauri-dev-shell/ordinary-fork-execution-rs/build.rs": "fcbd1ff3f627a7553fa1704dc6f558998daff8bc256015c37aace62cc49ce584",
+    "spikes/tauri-dev-shell/ordinary-fork-execution-rs/index.cjs": "534593987bab4360d1368cc9f23005aa2fa266275ef2fc569073e541c543339b",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/replay.ts": "b3c236f57ac119b4ca437d25e8c0bb6f2dc80d031437fa890846b1bc2fb64a31",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/src/port.rs": "791692ee2a5615bdc41e1283805f0c01d5c977378efb28a3c40bd29884b69ccc",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/src/lib.rs": "329fd263a78b227d1a3e02895c255f83321a9bf6d791f94f65633036da8cf969",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/Cargo.lock": "61e53b5a322bd7d1233cb9c34ab4b6af4e1f30c8f2b4e9541284b855f3d6b822",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/Cargo.toml": "225c7672868d3fa110e64ba6ca167a95269df4051d2aef6a284543fba0d3fd13",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/fixtures.mjs": "1c7d5c0739a0b2295f98c11d332c2b2a6117e5de6cbfb2520b9d900a5b5fed9b",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/independent.mjs": "e25732a38270ff1c60ec0e3643f8b3abd4fd867a191631ed4485ca719724c744",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/build.rs": "fcbd1ff3f627a7553fa1704dc6f558998daff8bc256015c37aace62cc49ce584",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/index.cjs": "534593987bab4360d1368cc9f23005aa2fa266275ef2fc569073e541c543339b",
+    "src/main/harness/supervisor.test.ts": "9d6f28eb7a34235748da46dc26b596f59586c6c39553914a0a825471f56d9a42",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/traces.ts": "67d251b00a1e8fd3ec8d6b6d88a0c9c3e7897712aa7aad2804aba160bd210aed",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/traces.rs": "c67c5d5d68513bfb81e9e6e3ba849c314f905c99fe4f86cfdc0f75e9e0a88ea8",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/traces.json": "bf586f4440de53a6c1304359c658cda6cf52bbb3601aa2ed20b0e3e1fe468340"
+  },
+  "reverse": {
+    "scripts/tauri-dev-shell-ordinary-fork-execution-parity.mjs": {
+      "original": "bb96910a115f7c058f745a58c7d5bd6be9ea9780dce62dffc00ca0e93fa8c8cb",
+      "edits": [
+        [478, 1, []],
+        [450, 1, []],
+        [448, 1, []],
+        [394, 1, []],
+        [385, 1, []],
+        [383, 1, []],
+        [152, 1, []],
+        [149, 1, ["      ].map((file) => [file, digest(join(root, file))]),"]],
+        [121, 3, ["const sourceDigest = () =>", "  hash("]],
+        [2, 1, []]
+      ]
+    },
+    "src/main/tauri/devShellChatStream.ts": {
+      "original": "dbced9cadc28a31aed4a06b9da9be6acb13c74afdd5b38db9608af15494a1417",
+      "edits": [
+        [
+          1504,
+          3,
+          [
+            "        this.options.ordinary ? () => (decided === 'error' ? 3 : 2) : undefined,"
+          ]
+        ],
+        [1501, 1, []],
+        [
+          1495,
+          2,
+          [
+            "          if (!ws.turns.some((t) => t.status === 'streaming'))",
+            "            ws.status = 'needs_attention';"
+          ]
+        ],
+        [1452, 2, []],
+        [1437, 1, []],
+        [
+          1385,
+          5,
+          [
+            "    this.emit('workspace:status', {",
+            "      workspaceId: job.workspaceId,",
+            "      status: 'needs_attention',",
+            "    });"
+          ]
+        ],
+        [
+          1374,
+          7,
+          [
+            "      await new WorkspaceStatusManager(",
+            "        new WorkspacesRepo(tx),",
+            "        () => {},",
+            "      ).setStatus(job.workspaceId, ws.status);",
+            "      requireStream((await changeCount(tx)) - before === 2);"
+          ]
+        ],
+        [1369, 1, ["      ws.status = 'needs_attention';"]],
+        [1356, 1, ["      const turn = ws.turns.at(-1);"]],
+        [1337, 6, []],
+        [1328, 1, ["          ? this.retireOrdinaryTurn(job, turn.id)"]],
+        [1325, 2, []],
+        [
+          1312,
+          6,
+          [
+            "      // Publishing working may throw after B has committed but before",
+            "      // transaction() returns its value. Only the just-admitted child can",
+            "      // own the streaming tail while this reservation is held.",
+            "      const tail = this.snapshot[workspaceId].turns.at(-1);",
+            "      if (child && !turn && tail?.contextId === contextId && isChildTurn(tail))",
+            "        turn = tail;"
+          ]
+        ],
+        [1309, 2, []],
+        [
+          1300,
+          2,
+          [
+            "      if (child) this.checkFeed(feedOwner);",
+            "      if (!signal.aborted)"
+          ]
+        ],
+        [1279, 1, ["        if (child) this.checkFeed(feedOwner);"]],
+        [1260, 1, []],
+        [1190, 1, []],
+        [1121, 1, []],
+        [1063, 1, []],
+        [1054, 2, ["    if (provider) job.pendingPrompt = prompt;"]],
+        [1048, 4, []],
+        [
+          1029,
+          2,
+          [
+            "    // A start consumes the latest read even if its acknowledgment is lost.",
+            "    const feedOwner = 'main:' + this.feed;"
+          ]
+        ],
+        [1003, 1, ["        this.viewed.has(workspaceId) &&"]],
+        [978, 13, []],
+        [954, 9, ["          !this.busy &&", "          !this.editing,"]],
+        [928, 21, []],
+        [911, 1, []],
+        [669, 1, []],
+        [641, 1, ["          requireStream(!this.busy);"]],
+        [
+          607,
+          11,
+          [
+            "          requireStream(!ws.turns.some((t) => t.status === 'streaming'));"
+          ]
+        ],
+        [
+          582,
+          3,
+          [
+            "          requireStream(!this.busy && ordinaryEditAllowed(operation, ws.tabs));"
+          ]
+        ],
+        [559, 14, []],
+        [
+          545,
+          13,
+          [
+            "    const operation = parseEdit(route, request, 'main');",
+            "    requireStream(",
+            "      ordinaryEditAllowed(operation, this.snapshot[DEVELOPMENT].tabs) &&",
+            "        this.viewed.delete(DEVELOPMENT),"
+          ]
+        ],
+        [
+          542,
+          1,
+          [
+            "      this.options.ordinary &&",
+            "        CHAT_EDITS.has(route) &&",
+            "        !this.busy &&",
+            "        !this.editing,"
+          ]
+        ],
+        [507, 1, []],
+        [471, 8, []],
+        [468, 2, ["          this.viewed.add(workspaceId);"]],
+        [460, 7, []],
+        [444, 1, []],
+        [432, 4, ["          if (ws.status === 'needs_attention') {"]],
+        [
+          417,
+          1,
+          [
+            "        requireStream(",
+            "          !this.busy &&",
+            "            !this.editing &&",
+            "            (list || revision === this.readRevision),",
+            "        );"
+          ]
+        ],
+        [
+          402,
+          2,
+          [
+            "        requireStream(!this.editing && !this.busy && feed >= this.feed);",
+            "        this.viewed.clear();"
+          ]
+        ],
+        [391, 9, []],
+        [373, 3, ["    this.viewed.clear();"]],
+        [
+          301,
+          62,
+          [
+            "            await beforeCommit?.();",
+            "            this.verifyOwner?.();",
+            "            return { result, next };",
+            "          });",
+            "        this.snapshot = next;",
+            "        if (pending) this.emit('workspace:status', pending);",
+            "        return result;",
+            "      },",
+            "    );"
+          ]
+        ],
+        [
+          284,
+          16,
+          [
+            "    return this.workspace.withFixtureWorkspace(",
+            "      workspaceId,",
+            "      async (_path, verify) => {",
+            "        let pending: EventPayload<'workspace:status'> | undefined;",
+            "        const { result, next } = await this.db",
+            "          .transaction()",
+            "          .execute(async (db) => {",
+            "            await verify(this.options.ordinary ? db : undefined);",
+            "            this.verifyOwner?.();",
+            "            const next = await streamSnapshot(",
+            "              db,",
+            "              false,",
+            "              this.options.resume,",
+            "              this.provider,",
+            "              this.options.ordinary,",
+            "            );",
+            "            requireStream(isDeepStrictEqual(this.snapshot, next));",
+            "            for (const current of Object.values(next)) {",
+            "              for (const turn of current.turns) {",
+            "                if (turn.status === 'streaming')",
+            "                  requireStream(",
+            "                    turn.contextId && this.jobs.has(turn.contextId),",
+            "                  );",
+            "              }",
+            "            }",
+            "            const ws = next[workspaceId];",
+            "            const baseline = expectedChanges && (await changeCount(db));",
+            "            const result = await action(db, ws);",
+            "            if (ws.status !== this.snapshot[workspaceId].status) {",
+            "              await new WorkspaceStatusManager(",
+            "                new WorkspacesRepo(db),",
+            "                (_event, payload) => {",
+            "                  pending = payload;",
+            "                },",
+            "              ).setStatus(workspaceId, ws.status);",
+            "            }",
+            "            requireStream(",
+            "              isDeepStrictEqual(",
+            "                next,",
+            "                await streamSnapshot(",
+            "                  db,",
+            "                  false,",
+            "                  this.options.resume,",
+            "                  this.provider,",
+            "                  this.options.ordinary,",
+            "                ),",
+            "              ),",
+            "            );",
+            "            await verify(this.options.ordinary ? db : undefined);",
+            "            this.verifyOwner?.();",
+            "            if (expectedChanges && baseline !== undefined)",
+            "              requireStream(",
+            "                (await changeCount(db)) - baseline === expectedChanges(),"
+          ]
+        ],
+        [223, 23, []],
+        [110, 2, []],
+        [15, 5, []]
+      ]
+    },
+    "src/main/tauri/devShellChatStreamStore.ts": {
+      "original": "b5707c11845272c972df46a730977e9bffb7b5b3bdf3e1675088129c47c56b99",
+      "edits": [
+        [537, 1, ["        active.size <= (ordinary ? 1 : 2) &&"]],
+        [
+          497,
+          8,
+          [
+            "      if (ordinary && turn.status === 'streaming')",
+            "        requireStream(idx === turns.length - 1);"
+          ]
+        ],
+        [
+          218,
+          4,
+          [
+            "  return canAdmit({ ...ws, turns: ordinaryQuotaTurns(ws.turns) }, [prompt]);"
+          ]
+        ],
+        [
+          210,
+          5,
+          [
+            "export function canAdmitOrdinary(ws: StreamWorkspace, prompt: string) {"
+          ]
+        ]
+      ]
+    },
+    "src/main/tauri/devShellOrdinaryChat.ts": {
+      "original": "16276ea4d9e0ecd8e136083f9e7152ca2d78105c6fd1fb068dc184657ca03d89",
+      "edits": [
+        [
+          115,
+          3,
+          [
+            "          (await changeCount(tx)) - before === (abandoned ? 2 : 0) &&",
+            "            (!abandoned ||",
+            "              next[PRIMARY].turns[abandoned.idx]?.status === 'interrupted') &&",
+            "            !next[PRIMARY].turns.some((t) => t.status === 'streaming'),"
+          ]
+        ],
+        [96, 18, []],
+        [
+          85,
+          2,
+          ["        requireStream(affected.length === (abandoned ? 1 : 0));"]
+        ],
+        [83, 1, []],
+        [
+          77,
+          3,
+          [
+            "        // At most one job can be abandoned. Recovery changes that exact",
+            "        // turn and its workspace status, including all writes by triggers.",
+            "        const abandoned = initial[PRIMARY].turns.find("
+          ]
+        ],
+        [4, 1, []]
+      ]
+    },
+    "src/main/tauri/devShellSidecar.ts": {
+      "original": "3ba402ba70dcb86da604855abb0fa1635eb56993f0f40a65b9bc39ebefcd5f80",
+      "edits": [
+        [2550, 4, ["              if (!controller.signal.aborted)"]],
+        [2540, 7, ["              if (!controller.signal.aborted)"]],
+        [
+          2531,
+          5,
+          [
+            "              ...(envelope.ordinaryChild === undefined",
+            "                ? []",
+            "                : [envelope.ordinaryChild]),"
+          ]
+        ],
+        [977, 8, []],
+        [964, 1, ["    (resume || fork || child) &&"]],
+        [959, 1, []],
+        [938, 7, []],
+        [930, 1, []],
+        [27, 1, []]
+      ]
+    },
+    "spikes/tauri-dev-shell/src-tauri/src/broker.rs": {
+      "original": "f40af56f01706266f685db3a6d66d0457481fbf7d7d1637455827802a9a3c3e8",
+      "edits": [
+        [
+          1280,
+          4,
+          ["                    request.ordinary_resume_token.as_deref(),"]
+        ],
+        [226, 9, []],
+        [191, 6, []]
+      ]
+    },
+    "spikes/tauri-dev-shell/src-tauri/src/supervisor.rs": {
+      "original": "e5df325f256bfddc077c70ae0ab8fc26b9d40c567a4c3c736c16528c04e5f41e",
+      "edits": [
+        [
+          5172,
+          12,
+          [
+            "                        if ledger.chat_status.as_ref().is_some_and(|o| {",
+            "                            o.scope.1 == process.sender.generation && o.request == frame.request_id",
+            "                        }) {",
+            "                            ledger.chat_status = None;"
+          ]
+        ],
+        [2725, 6, []],
+        [
+          2681,
+          1,
+          [
+            "                .any(|t| matches!(&t.kind,StreamKind::Chat(j) if ordinary || j.matches(w,c)))"
+          ]
+        ],
+        [
+          1608,
+          4,
+          [
+            "        let result = result.filter(|_| self.workspace_review.get().is_some_and(|g| g.valid()));"
+          ]
+        ],
+        [1588, 2, []],
+        [1544, 5, []],
+        [
+          1531,
+          1,
+          [
+            "            .any(|s| matches!(s.kind, StreamKind::Chat(_)))",
+            "        {",
+            "            return None;",
+            "        }"
+          ]
+        ],
+        [1529, 1, ["        if streams"]],
+        [
+          535,
+          3,
+          [
+            "            Some(\"needs_attention\") if owner.working => self.chat_status = None,"
+          ]
+        ],
+        [533, 1, ["                self.chat.working();"]],
+        [
+          526,
+          1,
+          ["            .filter(|o| o.scope == scope && o.request == request)"]
+        ],
+        [514, 1, ["            request: request.to_owned(),"]],
+        [506, 6, []],
+        [468, 1, ["    request: String,"]],
+        [
+          465,
+          1,
+          [
+            "// only the identity of the single ordinary job, never a reply channel."
+          ]
+        ]
+      ]
+    },
+    "spikes/tauri-dev-shell/src-tauri/src/ordinary_chat.rs": {
+      "original": "d988d57fe0622618a9a25cd962bba22667a83fbb93b3b524c1f56eeba28e0b2d",
+      "edits": [
+        [1511, 1, []],
+        [
+          1439,
+          9,
+          [
+            "        let Some(Transition::Start(start)) = &mut self.change else {"
+          ]
+        ],
+        [1393, 3, []],
+        [1319, 42, []],
+        [
+          1275,
+          5,
+          [
+            "        v[\"ordinaryEditToken\"] = json!(ready.edit_token);",
+            "        if ids.len() == 1 {"
+          ]
+        ],
+        [1234, 19, []],
+        [
+          1185,
+          6,
+          ["        if !keys.insert(self.continuity.as_ref()?.1.clone())"]
+        ],
+        [
+          1153,
+          19,
+          [
+            "            } else if let Some(source) = resume {",
+            "                ready",
+            "                    .resume",
+            "                    .push((context.clone(), source.to_owned(), token()?));"
+          ]
+        ],
+        [1120, 6, []],
+        [1077, 37, []],
+        [1074, 2, []],
+        [
+          1026,
+          6,
+          [
+            "        let saved = self",
+            "            .saved",
+            "            .confirm(tabs, turns, detached, self.change.as_ref(), witnesses)?;"
+          ]
+        ],
+        [
+          1023,
+          1,
+          [
+            "        if turns.len() > 32 || turns.iter().any(|t| t[\"status\"] == \"streaming\") {"
+          ]
+        ],
+        [997, 16, []],
+        [968, 7, []],
+        [
+          953,
+          5,
+          [
+            "            if !self.saved.allows_tabs(rows, self.change.as_ref()) {"
+          ]
+        ],
+        [898, 3, []],
+        [854, 4, []],
+        [765, 15, []],
+        [746, 2, ["        if scope != ready.scope"]],
+        [722, 3, []],
+        [702, 4, []],
+        [338, 1, ["#[derive(Default)]"]],
+        [325, 1, ["#[derive(Default)]"]],
+        [28, 2, []],
+        [5, 1, []],
+        [
+          0,
+          4,
+          [
+            "//! One list/history read authorizes one ordinary Development action.",
+            "//! Tab changes, history clears and starts share the workspace reservation."
+          ]
+        ]
+      ]
+    }
+  }
+}

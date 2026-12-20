@@ -1,0 +1,98 @@
+// Distinct live, foreign, settling and exclusive owners. Upper-case frames
+// start or finish a stream. A lower-case x belongs to a retired subscription.
+export function samples() {
+  const base = {
+    owners: ['B'],
+    target: 'A',
+    generation: 1,
+    feed: 1,
+    revision: 2,
+    frames: 'SddE',
+    phase: 'running',
+    action: 'stop',
+    crossed: false,
+    turns: [
+      ['A', 2, 0],
+      ['B*', 3, 0],
+      ['A-', 4, 0],
+      ['-', 1, 0],
+      ['A', 1, 0],
+    ],
+    pending: [],
+    prompt: 'synthetic',
+  };
+  const retained = (count, n) =>
+    Array.from({ length: count }, () => ['-', n, 0]);
+  return [
+    {},
+    { owners: [] },
+    { owners: ['A'] },
+    { owners: ['fork'] },
+    { owners: ['foreign'] },
+    { owners: ['settling'] },
+    { owners: ['A', 'B'] },
+    { owners: ['C', 'B'] },
+    { target: 'B' },
+    { generation: 2 },
+    { feed: 2 },
+    { revision: 3 },
+    { revision: 0 },
+    ...[
+      '',
+      'S',
+      'd',
+      'E',
+      'SS',
+      'SEd',
+      'Sdddd',
+      'Sddddd',
+      'SddX',
+      'xSxdxEx',
+      'S!',
+      'SxX',
+    ].map((frames) => ({ frames })),
+    { crossed: true },
+    { action: 'force' },
+    { action: 'force', crossed: true },
+    { phase: 'reserved' },
+    { phase: 'stopping', action: 'force' },
+    { phase: 'stopping', action: 'finish' },
+    { phase: 'running', action: 'finish' },
+    { phase: 'completed', action: 'force' },
+    { phase: 'interrupted', action: 'stop' },
+    { phase: 'timeout', action: 'finish' },
+    { phase: 'error', action: 'force' },
+    { turns: [] },
+    {
+      turns: [
+        ['A*', 1, 0],
+        ['B*', 1, 0],
+      ],
+    },
+    { turns: retained(31, 1) },
+    { turns: retained(32, 1) },
+    { turns: retained(31, 1), pending: ['B'] },
+    { turns: retained(20, 6) },
+    { turns: retained(20, 6), pending: ['B'] },
+    { turns: [...retained(20, 6), ['B*', 1, 0]] },
+    { turns: [['-', 1, 62000]], pending: ['B'] },
+    { turns: [['-', 1, 62000]], prompt: '文'.repeat(340) },
+    { turns: [['A-', 1, 61000]], prompt: '"'.repeat(1024) },
+    { turns: [['A-', 1, 61000]], prompt: 'a'.repeat(1024) },
+    {
+      turns: [
+        ['B', 2, 0],
+        ['B-', 2, 0],
+        ['A*', 1, 0],
+      ],
+      target: 'B',
+    },
+    {
+      turns: [
+        ['A-', 2, 0],
+        ['B', 2, 0],
+        ['-', 1, 0],
+      ],
+    },
+  ].map((patch) => ({ ...base, ...patch }));
+}

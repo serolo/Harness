@@ -13,6 +13,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { CloneProgress } from '@shared/ipc';
 import { invoke, subscribeStream } from '@renderer/ipc';
+import { getRendererTransport } from '@renderer/ipc/transport';
 import { useWorkspacesStore } from '@renderer/stores/workspaces';
 import { Button, Input } from '@renderer/components/ui';
 
@@ -31,8 +32,15 @@ export function AddProjectMenu({
   onDone,
 }: AddProjectMenuProps): React.JSX.Element {
   const queryClient = useQueryClient();
+  const transport = getRendererTransport();
+  const [offline] = useState(
+    () =>
+      'disposableWorkspaceReview' in transport &&
+      transport.disposableWorkspaceReview === true,
+  );
   const upsertProject = useWorkspacesStore((s) => s.upsertProject);
   const selectProject = useWorkspacesStore((s) => s.selectProject);
+  const selectWorkspace = useWorkspacesStore((s) => s.selectWorkspace);
 
   const [mode, setMode] = useState<Mode>('idle');
   const [cloneUrl, setCloneUrl] = useState('');
@@ -42,34 +50,76 @@ export function AddProjectMenu({
   // Aborts the in-flight clone stream on unmount so the main-side producer (and its
   // `git clone` child) is torn down rather than leaked (README §6.2 teardown).
   const cloneAbort = useRef<AbortController | null>(null);
+  const localAction = useRef<symbol | null>(null);
 
-  useEffect(() => () => cloneAbort.current?.abort(), []);
+  useEffect(
+    () => () => {
+      localAction.current = null;
+      cloneAbort.current?.abort();
+    },
+    [],
+  );
 
   function invalidateProjects(): void {
     void queryClient.invalidateQueries({ queryKey: ['projects'] });
   }
 
   async function handleAddLocal(): Promise<void> {
-    if (isWorking) return;
+    if (isWorking || localAction.current) return;
+    const action = Symbol();
+    localAction.current = action;
+    const current = () => !offline || localAction.current === action;
     setError(null);
     setIsWorking(true);
     try {
       const localPath = await invoke('project:pickDirectory', undefined);
-      if (!localPath) return; // user cancelled the OS picker
+      if (!localPath || !current()) return;
       const project = await invoke('project:add', { localPath });
+      if (offline) {
+        // A lost response can follow a commit. Reconcile from storage, even
+        // if this menu closed while the add was queued.
+        await queryClient.cancelQueries({ queryKey: ['projects'] });
+        const rows = await queryClient.fetchQuery({
+          queryKey: ['projects'],
+          queryFn: () => invoke('project:list', undefined),
+          staleTime: 0,
+          retry: false,
+        });
+        if (!current()) return;
+        if (!rows.some((row) => row.id === project.id)) {
+          setError('Project unavailable. Choose the test repository again.');
+          return;
+        }
+        selectWorkspace(null);
+        selectProject(project.id);
+        onDone?.();
+        return;
+      }
       upsertProject(project);
       invalidateProjects();
       onDone?.();
     } catch (err) {
+      if (offline) {
+        invalidateProjects();
+        if (current())
+          setError(
+            'Could not add the project. Choose onboarding-repository and try again.',
+          );
+        return;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       setError(msg);
     } finally {
-      setIsWorking(false);
+      if (current()) {
+        localAction.current = null;
+        setIsWorking(false);
+      }
     }
   }
 
   async function handleCloneSubmit(e: React.FormEvent): Promise<void> {
     e.preventDefault();
+    if (offline) return;
     const url = cloneUrl.trim();
     if (!url || isWorking) return;
 
@@ -128,6 +178,15 @@ export function AddProjectMenu({
 
   return (
     <div className="flex flex-col gap-1" data-testid="add-project">
+      {offline && (
+        <p
+          className="px-2 py-1 text-xs text-fg-2"
+          data-testid="project-clone-offline"
+        >
+          Choose <strong>onboarding-repository</strong> to try project settings.
+          Cloning is unavailable offline.
+        </p>
+      )}
       {mode === 'idle' && (
         <>
           {/* Add local repo */}
@@ -143,6 +202,7 @@ export function AddProjectMenu({
           {/* Clone URL */}
           <button
             type="button"
+            disabled={offline && isWorking}
             onClick={() => {
               setMode('clone-form');
               setError(null);
@@ -164,7 +224,8 @@ export function AddProjectMenu({
             value={cloneUrl}
             onChange={(e) => setCloneUrl(e.target.value)}
             placeholder="https://github.com/org/repo.git"
-            autoFocus
+            autoFocus={!offline}
+            disabled={offline}
             required
             className="w-full text-xs"
           />
@@ -173,7 +234,7 @@ export function AddProjectMenu({
               type="submit"
               variant="primary"
               size="sm"
-              disabled={!cloneUrl.trim()}
+              disabled={offline || !cloneUrl.trim()}
               className="flex-1"
             >
               Clone

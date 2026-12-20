@@ -24,7 +24,9 @@ export const useWorkspaceArchiveStore = create<WorkspaceArchiveState>(
   }),
 );
 
-export function archiveWorkspaceInBackground(workspace: Workspace): void {
+export function archiveWorkspaceInBackground(
+  workspace: Workspace,
+): Promise<void> {
   useWorkspaceArchiveStore.setState({
     current: {
       workspaceId: workspace.id,
@@ -36,7 +38,7 @@ export function archiveWorkspaceInBackground(workspace: Workspace): void {
     },
   });
 
-  void subscribeStream(
+  return subscribeStream(
     'workspace:archiveStream',
     { id: workspace.id },
     (chunk) => {

@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Minimum transport-only access for the disposable main WebView",
+  "windows": ["main"],
+  "permissions": [
+    "allow-spike-broker-invoke",
+    "allow-spike-event-subscribe",
+    "allow-spike-event-unsubscribe",
+    "allow-spike-stream-start",
+    "allow-spike-stream-cancel",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

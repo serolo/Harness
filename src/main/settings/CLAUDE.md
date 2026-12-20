@@ -38,9 +38,10 @@ the merge (not a fragile post-pass diff) and then attributes any un-set leaf to 
 
 ## Hot-reload race rule
 
-`watch(cb)` (chokidar, debounced — `watch.ts`) re-merges user/local file changes and emits `settings:changed`.
-Handlers read `ctx.settings.get()` **fresh**, so the watcher only refreshes the snapshot + notifies —
-it does **not** mutate an in-flight turn. A turn snapshots its settings at `turn:start`; leave that.
+`watch(cb)` delivers validated local writes synchronously and external file changes after
+the debounce in `watch.ts`. It ignores duplicate snapshots from the file watcher. The main
+listener applies browser revocation before emitting `settings:changed`. A turn snapshots its
+browser choice at submission. Revoking a guest never redirects a running turn to Chrome.
 The watcher's chokidar handle is torn down in `before-quit` (mirrors the diff watcher).
 
 ## The shared contract

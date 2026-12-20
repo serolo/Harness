@@ -1,5 +1,9 @@
 # Terminal actions
 
+- In the disposable Tauri shell, confirm live PTY closure in-app with Cancel as the default.
+  Check workspace, tab and PTY identity again before requesting close. Preserve the tab on
+  failure. Skip project actions in this mode and keep fixture Run separate.
+
 - Put available groups first in Run, followed by one horizontal divider, then lifecycle actions and individual scripts. In development, restart Electron after main-process changes. Renderer hot reload alone cannot update the action list returned by main.
 - Terminal → Run lists saved actions for the selected workspace. The project Actions editor saves group names on the member rows in one atomic `scripts.run` write. Only complete custom actions with unique names can join a group. Setup and Archive stay separate.
 - A group starts its idle members concurrently, in project order, in independent terminals. The managed process runner's `run_mode` does not apply to terminal actions. Busy members are omitted, and a fully busy group disappears. Keep Configure reachable when all configured scripts are running.

@@ -1,0 +1,50 @@
+{
+  "history": [
+    {
+      "commit": "a17cbea31ce1023a456789abcdef0123456789ab",
+      "subject": "Document the retry policy",
+      "author": "Sample Editor",
+      "timestamp": 1736251200000
+    },
+    {
+      "commit": "b42da7112ce1023a456789abcdef0123456789ab",
+      "subject": "Add queue and cache guides",
+      "author": "Sample Writer",
+      "timestamp": 1736164800000
+    }
+  ],
+  "proposals": [
+    {
+      "id": "sample-queue",
+      "projectId": "dev-project",
+      "baseWikiCommit": "a17cbea31ce1023a456789abcdef0123456789ab",
+      "title": "Clarify cache lifetime",
+      "summary": "Explain when queued jobs refresh a cache entry.",
+      "operations": [
+        {
+          "op": "update",
+          "path": "guides/queue.md",
+          "content": "Queue jobs refresh expired entries on the next request."
+        }
+      ],
+      "status": "pending_review",
+      "createdAt": 1736424000000
+    },
+    {
+      "id": "sample-retry",
+      "projectId": "dev-project",
+      "baseWikiCommit": "a17cbea31ce1023a456789abcdef0123456789ab",
+      "title": "Rename the retry guide",
+      "summary": "Use a plural filename for the retry examples.",
+      "operations": [
+        {
+          "op": "move",
+          "from": "guides/retry.md",
+          "to": "guides/retries.md"
+        }
+      ],
+      "status": "pending_review",
+      "createdAt": 1736337600000
+    }
+  ]
+}

@@ -47,7 +47,14 @@ import {
 import type { CreateWorkspaceReq } from '@shared/models';
 import type { IssueListItem, PrListItem } from '@shared/github';
 import type { JiraIssueSummary } from '@shared/jira';
+import {
+  exactPrNumber,
+  filterIssues,
+  filterPrs,
+  matchesFilter,
+} from './githubPicker';
 import { invoke, subscribeStream } from '@renderer/ipc';
+import { getRendererTransport } from '@renderer/ipc/transport';
 import { useWorkspacesStore } from '@renderer/stores/workspaces';
 import { useComposerStore } from '@renderer/stores/composer';
 import {
@@ -141,12 +148,6 @@ function branchChoices(branches: string[]): BranchChoice[] {
   ];
 }
 
-function matchesFilter(value: string, filter: string): boolean {
-  const needle = filter.trim().toLowerCase();
-  if (needle === '') return true;
-  return value.toLowerCase().includes(needle);
-}
-
 function isValidBranchName(branch: string): boolean {
   return (
     branch.length <= 128 &&
@@ -203,9 +204,24 @@ export interface NewWorkspaceDialogProps {
  * Dialog dependency. Streams workspace creation progress into SetupLogPanel.
  */
 export function NewWorkspaceDialog({
-  projectId,
+  projectId: selectedProjectId,
   onClose,
 }: NewWorkspaceDialogProps): React.JSX.Element {
+  const transport = getRendererTransport();
+  const disposable = transport.disposableSettings === true;
+  // A keyboard shortcut can open this dialog while a settings-only project is selected.
+  const settingsOnly = disposable && selectedProjectId !== 'dev-project';
+  const projectId = settingsOnly ? null : selectedProjectId;
+  const ordinaryWorkspace =
+    disposable &&
+    !settingsOnly &&
+    'disposableWorkspaceReview' in transport &&
+    transport.disposableWorkspaceReview === true;
+  const offlineGithub = ordinaryWorkspace;
+  const authenticatedPreview =
+    disposable && !settingsOnly && transport.disposableGithubReads === true;
+  const githubPreview = offlineGithub || authenticatedPreview;
+  const showGithubTabs = !disposable || githubPreview;
   const outsidePointerDownRef = useRef<boolean | null>(null);
   const branchListRef = useRef<HTMLDivElement>(null);
   const rememberedBranchRowRef = useRef<HTMLButtonElement>(null);
@@ -214,8 +230,8 @@ export function NewWorkspaceDialog({
   const setPendingPrompt = useComposerStore((s) => s.setPendingPrompt);
   const creation = useWorkspaceCreationStore((s) => s.current);
   const savedSetups = useMemo(
-    () => readSavedWorkspaceSetups(projectId),
-    [projectId],
+    () => (disposable ? [] : readSavedWorkspaceSetups(projectId)),
+    [disposable, projectId],
   );
   const [setupChoice, setSetupChoice] = useState('');
   const [setup, setSetup] = useState<WorkspaceSetup | null>(null);
@@ -248,12 +264,17 @@ export function NewWorkspaceDialog({
   const [branchModeOverride, setBranchMode] = useState<'new' | 'existing'>();
   const learned =
     setup?.source === 'jira' && selectedJira ? jiraPreferences : undefined;
-  const activeTab = setup
-    ? setup.source === 'pr'
-      ? 'pr'
-      : 'branch'
-    : (sourceOverride ?? 'branch');
-  const location = setup ? 'worktree' : (locationOverride ?? 'worktree');
+  const activeTab = !showGithubTabs
+    ? 'branch'
+    : setup
+      ? setup.source === 'pr'
+        ? 'pr'
+        : 'branch'
+      : (sourceOverride ?? 'branch');
+  const allowLocation = setup === null && (!disposable || ordinaryWorkspace);
+  const location = allowLocation
+    ? (locationOverride ?? 'worktree')
+    : 'worktree';
   const branchMode = setup ? 'new' : (branchModeOverride ?? 'new');
   const availableBranches = useMemo(
     () => branchChoices(baseBranches),
@@ -287,24 +308,32 @@ export function NewWorkspaceDialog({
         (listBounds.height - rowBounds.height) / 2;
     }
   }, [rememberedBranchRef, selectedJira?.key]);
-  const [currentBranch, setCurrentBranch] = useState<string | null>(null);
-  const [currentBranchError, setCurrentBranchError] = useState<string | null>(
-    null,
+  // A worktree hint must never enable a project checkout before its own
+  // observation completes, even on a rapid switch back to the same location.
+  const branchRequest = useMemo(
+    () => ({ projectId, location, disposable }),
+    [projectId, location, disposable],
   );
+  const [branchResult, setBranchResult] = useState<{
+    request: typeof branchRequest;
+    branch?: string;
+    error?: string;
+  }>();
+  const currentBranch =
+    branchResult?.request === branchRequest ? branchResult.branch : undefined;
+  const currentBranchError =
+    branchResult?.request === branchRequest ? branchResult.error : undefined;
+  const projectReady =
+    ordinaryWorkspace && location === 'project' && !!currentBranch;
 
   // PR / issue list state (loaded lazily when the matching tab opens).
-  const [prList, setPrList] = useState<{
-    projectId: string;
-    recommended: boolean;
-    rows: PrListItem[];
-  }>();
+  const [githubReload, setGithubReload] = useState(0);
   const [exactPr, setExactPr] = useState<{
     projectId: string;
     number: number;
     result: PrListItem | null;
     error?: string;
   }>();
-  const [issues, setIssues] = useState<IssueListItem[] | null>(null);
   const [jiraIssues, setJiraIssues] = useState<JiraIssueSummary[] | null>(null);
   const [jiraExpanded, setJiraExpanded] = useState(false);
   const [jiraFilter, setJiraFilter] = useState('');
@@ -312,33 +341,58 @@ export function NewWorkspaceDialog({
   const [jiraExactLoading, setJiraExactLoading] = useState(false);
   const [jiraListLoading, setJiraListLoading] = useState(false);
   const [jiraListError, setJiraListError] = useState<string | null>(null);
-  const [listLoading, setListLoading] = useState(false);
-  // Set when a list fetch rejects (typically "no account connected") → empty state.
-  const [listError, setListError] = useState<string | null>(null);
-  const numberFilter = /^#?(\d+)$/.exec(sourceFilter.trim());
-  const number = numberFilter ? Number(numberFilter[1]) : 0;
-  const prNumber =
-    activeTab === 'pr' && Number.isSafeInteger(number) && number > 0
-      ? number
-      : null;
+  const prNumber = activeTab === 'pr' ? exactPrNumber(sourceFilter) : null;
   const recommendPrs =
-    setup?.source === 'pr' && (sourceFilter.trim() === '' || prNumber !== null);
-  const prs =
-    prList?.projectId === projectId && prList?.recommended === recommendPrs
-      ? prList.rows
-      : undefined;
+    !offlineGithub &&
+    (setup?.source === 'pr' || (authenticatedPreview && activeTab === 'pr')) &&
+    (sourceFilter.trim() === '' || prNumber !== null);
+
+  // A tab or grant change must retire the previous result before effects run.
+  // In particular, switching back to the same tab starts a fresh request.
+  const listRequest = useMemo(
+    () => ({
+      projectId,
+      activeTab,
+      recommendPrs,
+      githubPreview,
+      offlineGithub,
+      githubReload,
+    }),
+    [
+      projectId,
+      activeTab,
+      recommendPrs,
+      githubPreview,
+      offlineGithub,
+      githubReload,
+    ],
+  );
+  const [listResult, setListResult] = useState<{
+    request: typeof listRequest;
+    prs?: PrListItem[];
+    issues?: IssueListItem[];
+    error?: string;
+  }>();
+  const currentList =
+    listResult?.request === listRequest ? listResult : undefined;
+  const listLoading = activeTab !== 'branch' && !currentList;
+  const listError = currentList?.error ?? null;
+  const prs = currentList?.prs;
+  const issues = currentList?.issues;
   const listedPr =
     prNumber === null ? undefined : prs?.find((pr) => pr.number === prNumber);
   const exactPrMatch =
-    exactPr?.projectId === projectId && exactPr?.number === prNumber
+    !offlineGithub &&
+    exactPr?.projectId === projectId &&
+    exactPr?.number === prNumber
       ? exactPr
       : undefined;
-  const needsPrLookup = prNumber !== null && listedPr === undefined;
+  const needsPrLookup =
+    !offlineGithub && prNumber !== null && listedPr === undefined;
 
   // GitHub inline-connect affordance (shown in the GitHub empty state — no account yet).
   // `githubReload` bumps to re-run the list-load effect after a successful connect.
   const [githubToken, setGithubToken] = useState('');
-  const [githubReload, setGithubReload] = useState(0);
 
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
@@ -353,6 +407,7 @@ export function NewWorkspaceDialog({
       creation?.runId === creationRunId &&
       creation.status === 'error'
     ) {
+      folderCreation.current = null;
       setIsStreaming(false);
     }
   }, [creation, creationRunId]);
@@ -424,75 +479,80 @@ export function NewWorkspaceDialog({
   }, [activeTab, projectId, setup?.source, selectedJira]);
 
   useEffect(() => {
-    if (projectId === null || location !== 'project') return;
+    const { projectId, location, disposable } = branchRequest;
+    if (projectId === null || (!disposable && location !== 'project')) return;
     let active = true;
-    setCurrentBranchError(null);
     void invoke('project:getCurrentBranch', { projectId })
       .then(({ branch }) => {
-        if (active) setCurrentBranch(branch);
+        if (!active) return;
+        if (
+          disposable &&
+          location === 'project' &&
+          (branch === 'HEAD' || !isValidBranchName(branch))
+        ) {
+          setBranchResult({
+            request: branchRequest,
+            error: 'The project folder needs a checked-out branch.',
+          });
+          return;
+        }
+        setBranchResult({ request: branchRequest, branch });
       })
       .catch((err: unknown) => {
-        if (active) {
-          setCurrentBranch(null);
-          setCurrentBranchError(
-            err instanceof Error ? err.message : String(err),
-          );
-        }
+        if (active)
+          setBranchResult({
+            request: branchRequest,
+            error: disposable
+              ? 'Could not read the project branch. Choose Add worktree and try again.'
+              : err instanceof Error
+                ? err.message
+                : String(err),
+          });
       });
     return () => {
       active = false;
     };
-  }, [location, projectId]);
+  }, [branchRequest]);
 
-  // Load the PR/issue list when its tab becomes active. A rejected invoke (no
-  // connected account, offline) is caught and surfaced as the inline empty state.
   useEffect(() => {
-    if (projectId === null) return;
-    if (activeTab === 'branch') return;
-
+    const { projectId, activeTab, githubPreview, recommendPrs, offlineGithub } =
+      listRequest;
+    if (projectId === null || activeTab === 'branch') return;
     let active = true;
-    setListLoading(true);
-    setListError(null);
 
-    const load = (async (): Promise<void> => {
-      const connected = await ensureGithubConnected();
-      if (!connected) {
-        if (active) setListError('no GitHub account connected');
-        return;
-      }
-
+    async function load(projectId: string) {
+      // Neither preview mode can connect accounts. Only the explicit
+      // authenticated fixture may request recommendations or remote lookups.
+      if (!githubPreview && !(await ensureGithubConnected()))
+        return { error: 'no GitHub account connected' };
       if (activeTab === 'pr') {
-        const rows = await invoke(
+        const prs = await invoke(
           recommendPrs ? 'github:listWorkspacePrs' : 'github:listPrs',
           { projectId },
         );
-        if (active) setPrList({ projectId, recommended: recommendPrs, rows });
-        return;
+        return { prs };
       }
+      return { issues: await invoke('github:listIssues', { projectId }) };
+    }
 
-      if (activeTab === 'issue') {
-        const rows = await invoke('github:listIssues', { projectId });
-        if (active) setIssues(rows);
-        return;
-      }
-
-      const rows = await invoke('github:listIssues', { projectId });
-      if (active) setIssues(rows);
-    })();
-
-    void load
-      .catch((err: unknown) => {
+    void load(projectId).then(
+      (result) => {
+        if (active) setListResult({ request: listRequest, ...result });
+      },
+      (err: unknown) => {
         if (!active) return;
-        setListError(err instanceof Error ? err.message : String(err));
-      })
-      .finally(() => {
-        if (active) setListLoading(false);
-      });
-
+        const error = offlineGithub
+          ? 'Could not load the offline GitHub preview.'
+          : err instanceof Error
+            ? err.message
+            : String(err);
+        setListResult({ request: listRequest, error });
+      },
+    );
     return () => {
       active = false;
     };
-  }, [activeTab, projectId, githubReload, recommendPrs]);
+  }, [listRequest]);
 
   useEffect(() => {
     if (
@@ -561,8 +621,31 @@ export function NewWorkspaceDialog({
     };
   }, [jiraExpanded, projectId, setup?.source]);
 
+  // Project-folder creation has no background setup. Retire its callback
+  // when this dialog or its project changes, leaving worktree setup alone.
+  const folderCreation = useRef<AbortController | null>(null);
+  useLayoutEffect(
+    () => () => {
+      folderCreation.current?.abort();
+      folderCreation.current = null;
+    },
+    [projectId, ordinaryWorkspace],
+  );
+
   function handleClose(): void {
+    folderCreation.current?.abort();
     onClose();
+  }
+
+  function chooseLocation(next: 'project' | 'worktree'): void {
+    if (ordinaryWorkspace && next !== location) {
+      setActiveTab('branch');
+      setSourceFilter('');
+      setSelectedPr(null);
+      setSelectedIssue(null);
+      setBranchMode('new');
+    }
+    setLocation(next);
   }
 
   function chooseSetup(choice: string): void {
@@ -593,33 +676,59 @@ export function NewWorkspaceDialog({
       onCreated?: (workspaceId: string) => void,
     ): void => {
       if (projectId === null || isStreaming) return;
+      if (
+        disposable &&
+        (setup !== null ||
+          req.sourceKind !== 'branch' ||
+          (req.location !== 'worktree' &&
+            !(req.location === 'project' && projectReady)))
+      )
+        return;
 
+      const controller =
+        disposable && req.location === 'project' ? new AbortController() : null;
+      if (folderCreation.current) return;
+      folderCreation.current = controller;
       setIsStreaming(true);
       const request = {
         projectId,
         ...req,
         ...(setup ? { setupSteps: [] } : {}),
       };
-      const runId = createWorkspaceInBackground(request, (workspaceId) => {
-        if (selectedJira && request.jiraIssueKeyOrUrl === selectedJira.key) {
-          const slug = normalizeWorktreeName(selectedJira.title) || 'issue';
-          rememberJiraWorkspacePreferences(
-            request,
-            selectedJira,
-            slug,
-            branchMode,
-            jiraNameDefaults(selectedJira, slug),
-          );
-        }
-        onCreated?.(workspaceId);
-        selectWorkspace(workspaceId);
-        onClose();
-      });
+      const runId = createWorkspaceInBackground(
+        request,
+        (workspaceId) => {
+          if (controller) {
+            if (
+              controller.signal.aborted ||
+              folderCreation.current !== controller
+            )
+              return;
+            folderCreation.current = null;
+          }
+          if (selectedJira && request.jiraIssueKeyOrUrl === selectedJira.key) {
+            const slug = normalizeWorktreeName(selectedJira.title) || 'issue';
+            rememberJiraWorkspacePreferences(
+              request,
+              selectedJira,
+              slug,
+              branchMode,
+              jiraNameDefaults(selectedJira, slug),
+            );
+          }
+          onCreated?.(workspaceId);
+          selectWorkspace(workspaceId);
+          onClose();
+        },
+        controller?.signal,
+      );
       setCreationRunId(runId);
     },
     [
       projectId,
+      disposable,
       isStreaming,
+      projectReady,
       selectedJira,
       branchMode,
       selectWorkspace,
@@ -787,6 +896,7 @@ export function NewWorkspaceDialog({
    * state — never logged.
    */
   async function handleConnectGithub(): Promise<void> {
+    if (disposable) return;
     const token = githubToken.trim();
     if (token === '' || connecting) return;
     setConnecting(true);
@@ -798,7 +908,6 @@ export function NewWorkspaceDialog({
         (chunk) => {
           if (chunk.kind === 'connected') {
             setGithubToken('');
-            setListError(null);
             setGithubReload((k) => k + 1);
           } else if (chunk.kind === 'error') {
             setConnectError(chunk.message);
@@ -831,22 +940,13 @@ export function NewWorkspaceDialog({
     [availableBranches, sourceFilter],
   );
   const prRows = useMemo(() => {
-    if (prNumber !== null) {
-      const match = listedPr ?? exactPrMatch?.result;
-      return match ? [match] : [];
-    }
-    return (prs ?? []).filter((pr) =>
-      matchesFilter(
-        `${pr.title} ${pr.number} ${pr.author ?? ''}`,
-        sourceFilter,
-      ),
-    );
-  }, [prs, sourceFilter, prNumber, listedPr, exactPrMatch]);
+    const rows = filterPrs(prs ?? [], sourceFilter);
+    return rows.length === 0 && exactPrMatch?.result
+      ? [exactPrMatch.result]
+      : rows;
+  }, [prs, sourceFilter, exactPrMatch]);
   const issueRows = useMemo(
-    () =>
-      (issues ?? []).filter((issue) =>
-        matchesFilter(`${issue.title} ${issue.number}`, sourceFilter),
-      ),
+    () => filterIssues(issues ?? [], sourceFilter),
     [issues, sourceFilter],
   );
   const jiraRows = useMemo(
@@ -861,6 +961,9 @@ export function NewWorkspaceDialog({
   );
   const canCreate =
     !isStreaming &&
+    (!disposable ||
+      (activeTab === 'branch' &&
+        (selectedLocation === 'worktree' || projectReady))) &&
     !customWorkspaceNameInvalid &&
     !customWorktreeNameInvalid &&
     !customBranchInvalid &&
@@ -872,8 +975,9 @@ export function NewWorkspaceDialog({
       (activeTab === 'issue' && selectedIssue !== null));
 
   const showWorkspaceFields =
-    setup === null ||
-    (setup.source === 'pr' ? selectedPr !== null : selectedJira !== null);
+    !settingsOnly &&
+    (setup === null ||
+      (setup.source === 'pr' ? selectedPr !== null : selectedJira !== null));
   const sourcePicker =
     selectedLocation === 'worktree' ? (
       <>
@@ -882,16 +986,33 @@ export function NewWorkspaceDialog({
           data-testid={setup?.source === 'pr' ? undefined : 'source-section'}
         >
           <h3 className="mb-2 text-xs font-medium uppercase tracking-caps text-fg-3">
-            {setup?.source === 'pr' ? 'Pull request' : 'Create From'}
+            {disposable
+              ? githubPreview
+                ? 'Branches and GitHub previews'
+                : 'Base branch'
+              : setup?.source === 'pr'
+                ? 'Pull request'
+                : 'Create From'}
           </h3>
-          {setup?.source !== 'pr' ? (
+          {disposable && currentBranch && (
+            <p
+              className="mb-2 text-xs text-fg-3"
+              data-testid="current-workspace-branch"
+            >
+              Current project branch: {currentBranch}
+            </p>
+          )}
+          {showGithubTabs && setup?.source !== 'pr' ? (
             <div className="mb-3 flex gap-1 border-y border-border-1 py-2">
               {TABS.map(({ id, label }) => (
                 <button
                   key={id}
                   type="button"
                   disabled={isStreaming || (setup !== null && activeTab !== id)}
-                  onClick={() => setActiveTab(id)}
+                  onClick={() => {
+                    if (githubPreview && id !== activeTab) setSourceFilter('');
+                    setActiveTab(id);
+                  }}
                   data-testid={`source-tab-${id}`}
                   className={`rounded-2 px-3 py-2 text-sm font-medium transition-colors duration-fast ease-out disabled:cursor-not-allowed disabled:opacity-50 ${
                     activeTab === id
@@ -904,6 +1025,19 @@ export function NewWorkspaceDialog({
                 </button>
               ))}
             </div>
+          ) : null}
+          {offlineGithub && activeTab !== 'branch' ? (
+            <p
+              className="mb-2 text-xs text-fg-2"
+              data-testid="offline-github-preview"
+            >
+              Offline GitHub preview. Sample data only. Choose a branch to
+              create a worktree.
+            </p>
+          ) : githubPreview && activeTab !== 'branch' ? (
+            <p className="mb-2 text-xs text-fg-2">
+              Read-only GitHub preview. Choose a branch to create a worktree.
+            </p>
           ) : null}
           <Input
             value={sourceFilter}
@@ -1014,7 +1148,7 @@ export function NewWorkspaceDialog({
             {/* No-account (or error) empty state — the invoke rejected. */}
             {!listLoading &&
               listError !== null &&
-              (listError === 'no GitHub account connected' ? (
+              (!disposable && listError === 'no GitHub account connected' ? (
                 <div
                   data-testid="github-empty"
                   className="rounded-2 border border-border-1 bg-surface-well px-3 py-4"
@@ -1061,6 +1195,15 @@ export function NewWorkspaceDialog({
                   className="rounded-2 border border-danger/30 bg-danger-muted px-3 py-4"
                 >
                   <p className="text-xs text-danger">{listError}</p>
+                  {offlineGithub && (
+                    <button
+                      type="button"
+                      className="mt-2 text-xs text-fg-1 underline"
+                      onClick={() => setGithubReload((k) => k + 1)}
+                    >
+                      Retry preview
+                    </button>
+                  )}
                 </div>
               ))}
 
@@ -1075,6 +1218,7 @@ export function NewWorkspaceDialog({
                       <button
                         type="button"
                         disabled={
+                          disposable ||
                           isStreaming ||
                           (setup?.source !== 'pr' &&
                             (customWorkspaceNameInvalid ||
@@ -1138,6 +1282,7 @@ export function NewWorkspaceDialog({
                       <button
                         type="button"
                         disabled={
+                          disposable ||
                           isStreaming ||
                           customWorkspaceNameInvalid ||
                           customWorktreeNameInvalid ||
@@ -1387,24 +1532,32 @@ export function NewWorkspaceDialog({
 
           {/* Body */}
           <div className="p-4 [&_input]:bg-transparent [&_select]:bg-transparent">
-            <label className="mb-4 block space-y-1 text-xs text-fg-2">
-              <span>Creation mode</span>
-              <select
-                className="w-full rounded-2 border border-border-1 px-2 py-2 text-sm text-fg-1"
-                value={setupChoice}
-                disabled={isStreaming}
-                onChange={({ target }) => chooseSetup(target.value)}
-              >
-                <option value="">Manual setup</option>
-                <option value="pr">Run a PR locally</option>
-                <option value="jira">Start a Jira ticket</option>
-                {savedSetups.map(({ name }) => (
-                  <option key={name} value={`saved:${name}`}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {settingsOnly && (
+              <p className="text-sm text-fg-2">
+                Select the development project to create a worktree. Registered
+                test projects support Settings only.
+              </p>
+            )}
+            {!disposable && (
+              <label className="mb-4 block space-y-1 text-xs text-fg-2">
+                <span>Creation mode</span>
+                <select
+                  className="w-full rounded-2 border border-border-1 px-2 py-2 text-sm text-fg-1"
+                  value={setupChoice}
+                  disabled={isStreaming}
+                  onChange={({ target }) => chooseSetup(target.value)}
+                >
+                  <option value="">Manual setup</option>
+                  <option value="pr">Run a PR locally</option>
+                  <option value="jira">Start a Jira ticket</option>
+                  {savedSetups.map(({ name }) => (
+                    <option key={name} value={`saved:${name}`}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             {setup?.source === 'pr' ? sourcePicker : null}
             {jiraPicker}
             {setup?.source === 'pr' && selectedPr ? (
@@ -1412,7 +1565,7 @@ export function NewWorkspaceDialog({
                 Workspace setup
               </h3>
             ) : null}
-            {setup === null ? (
+            {allowLocation ? (
               <fieldset className="mb-4">
                 <legend className="mb-1.5 text-xs font-medium uppercase tracking-caps text-fg-3">
                   Location
@@ -1423,7 +1576,7 @@ export function NewWorkspaceDialog({
                     data-testid="location-project"
                     aria-pressed={selectedLocation === 'project'}
                     disabled={isStreaming}
-                    onClick={() => setLocation('project')}
+                    onClick={() => chooseLocation('project')}
                     className={`rounded-2 border px-3 py-2 text-left text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                       selectedLocation === 'project'
                         ? 'border-accent bg-accent-muted text-fg-1'
@@ -1442,7 +1595,7 @@ export function NewWorkspaceDialog({
                     data-testid="location-worktree"
                     aria-pressed={selectedLocation === 'worktree'}
                     disabled={isStreaming}
-                    onClick={() => setLocation('worktree')}
+                    onClick={() => chooseLocation('worktree')}
                     className={`rounded-2 border px-3 py-2 text-left text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                       selectedLocation === 'worktree'
                         ? 'border-accent bg-accent-muted text-fg-1'

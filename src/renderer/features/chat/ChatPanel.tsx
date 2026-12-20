@@ -24,20 +24,51 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { Button, Tooltip } from '@renderer/components/ui';
+import { Button, Dialog, Tooltip } from '@renderer/components/ui';
 import { invoke, onEvent } from '@renderer/ipc';
+import type { ChatHistory } from '@shared/ipc';
+import {
+  ordinaryClearFor,
+  type OrdinaryClear,
+} from '@renderer/ipc/ordinaryChatClear';
+import {
+  ordinaryExampleFor,
+  ordinaryForkFor,
+  validOrdinaryAppend,
+  type OrdinaryAppend,
+} from '@renderer/ipc/ordinaryChatFork';
+import {
+  ordinaryEditFor,
+  type OrdinaryTabEdit,
+} from '@renderer/ipc/ordinaryChatTabs';
+import { getRendererTransport } from '@renderer/ipc/transport';
+import { AppError } from '@shared/errors';
 import type { PrSummary } from '@shared/github';
 import type { ChatContextRecord } from '@shared/models';
+import { selectFixtureResume } from '@shared/sessionRecovery';
 import type { DiffQuery, FileDiff } from '@shared/review';
 import type { ScheduledTask } from '@shared/tasks';
 import { Transcript, transcriptScrollKey } from './Transcript';
 import { Composer } from './Composer';
+import { FixtureChatComposer } from './FixtureChatComposer';
+import { forkSource, pendingForkTab } from './fixtureChatForkStream';
+import {
+  useFixtureChatStream,
+  validOrdinaryHistory,
+} from './useFixtureChatStream';
 import { useChat } from './useChat';
+import { historyToTurns, manualContextTurns } from './chatHistoryProjection';
+import {
+  chatTabLabel,
+  closedChatTab,
+  createdChatTab,
+  restoreChatTab,
+} from './chatTabSelection';
 import { FilePathMenu } from './FilePathMenu';
 import { Markdown } from './markdown';
 import { WorkspaceCreationTerminal } from './WorkspaceCreationTerminal';
 import { WorkspaceArchiveTerminal } from './WorkspaceArchiveTerminal';
-import { prepareSessionRecoveryPrompt } from './sessionRecovery';
+import { RESUME_PROMPT, prepareSessionRecoveryPrompt } from './sessionRecovery';
 import { useChatStore, type RenderedTurn } from '@renderer/stores/chat';
 import { useComposerStore } from '@renderer/stores/composer';
 import { useWorkspacesStore } from '@renderer/stores/workspaces';
@@ -52,6 +83,8 @@ import { useProjectJiraSettings } from '@renderer/features/jira/useProjectJiraSe
 export interface ChatPanelProps {
   workspaceId: string | null;
   workspacePr?: PrSummary | null;
+  ordinaryChat?: boolean;
+  offlineGithub?: boolean;
   workspacePrError?: Error | null;
   workspacePrRefreshing?: boolean;
   onRetryWorkspacePr?: () => void;
@@ -101,8 +134,72 @@ interface ChatContext {
 /** A tab id: a persisted chat-context id, a `task:<id>` tab, or a `file:<path>` tab. */
 type ActiveTab = string;
 
-const RESUME_PROMPT =
-  'Continue the interrupted task. Check the current workspace and saved progress first. Avoid repeating completed actions.';
+const MAX_FIXTURE_TABS = 8;
+const MAX_FIXTURE_LABEL_BYTES = 256;
+
+type ClearScope = 'context' | 'workspace';
+interface ClearReadback {
+  original: ChatHistory;
+  membership: string;
+  survivors: string;
+}
+interface AppendReadback {
+  original: ChatHistory;
+  membership: string;
+  prefix: string;
+  createdId: string;
+  example: boolean;
+}
+
+// Neither a successful acknowledgement nor an empty tab proves the write.
+// Require the precise append in both reads before changing the selection.
+function confirmOrdinaryAppend(
+  expected: AppendReadback,
+  records: ChatContextRecord[],
+  history: ChatHistory,
+) {
+  const last = history.turns.at(-1);
+  if (
+    !ordinaryEditFor(history, expected.original) ||
+    JSON.stringify(records) !== expected.membership ||
+    JSON.stringify(
+      expected.example ? history.turns.slice(0, -1) : history.turns,
+    ) !== expected.prefix ||
+    (expected.example &&
+      (!last?.sessionId || last.contextId !== expected.createdId))
+  )
+    throw new Error('Could not confirm the saved conversation');
+}
+interface FixtureAction {
+  scope: ClearScope | 'fork';
+  workspaceId: string;
+  contextId: string;
+  readback?: ClearReadback;
+}
+
+// A clear leaves every tab in place. Wait for the matching history as well
+// as the tab list before announcing completion or showing the new selection.
+function actionNotice(
+  action: FixtureAction,
+  tabs: ChatContext[],
+  turns: RenderedTurn[],
+): string {
+  const tab = tabs.find(({ id }) => id === action.contextId);
+  if (
+    !tab ||
+    turns.some(
+      (turn) => action.scope === 'workspace' || turn.contextId === tab.id,
+    )
+  )
+    throw new Error('Unexpected conversation history');
+  if (action.scope === 'fork') {
+    if (!tab.forkSession) throw new Error('Missing fork');
+    return 'Forked chat opened.';
+  }
+  return action.scope === 'workspace'
+    ? 'Workspace history cleared.'
+    : 'Conversation history cleared.';
+}
 
 /** Map a persisted `ChatContextRecord` onto the panel's tab shape. */
 function toChatContext(record: ChatContextRecord): ChatContext {
@@ -127,11 +224,13 @@ function labelForTask(prompt: string): string {
   return `Task: ${singleLine.slice(0, 33)}…`;
 }
 
-function labelForFirstMessage(prompt: string): string | null {
+function labelForFirstMessage(prompt: string, offline = false): string | null {
   const singleLine = prompt.replace(/\s+/g, ' ').trim();
   if (singleLine === '') return null;
   if (singleLine.length <= 40) return singleLine;
-  const prefix = singleLine.slice(0, 39).trimEnd();
+  const slice = singleLine.slice(0, 39);
+  // The offline title owner also avoids splitting a UTF-16 surrogate pair.
+  const prefix = (offline ? slice.replace(/\p{Cs}$/u, '') : slice).trimEnd();
   const wordBoundary = prefix.lastIndexOf(' ');
   const readablePrefix =
     wordBoundary >= 24 ? prefix.slice(0, wordBoundary) : prefix;
@@ -516,6 +615,8 @@ function FileViewer({
 export function ChatPanel({
   workspaceId,
   workspacePr = null,
+  ordinaryChat = false,
+  offlineGithub = false,
   workspacePrError = null,
   workspacePrRefreshing = false,
   onRetryWorkspacePr,
@@ -523,8 +624,116 @@ export function ChatPanel({
   onOpenWorkspaceJira = () => {},
   inspectFileRequest,
 }: ChatPanelProps): React.JSX.Element {
-  const { turns, sendTurn, interrupt, forceInterrupt, clear } =
-    useChat(workspaceId);
+  const transport = getRendererTransport();
+  const disconnected =
+    offlineGithub &&
+    workspacePrError instanceof AppError &&
+    workspacePrError.code === 'integration' &&
+    workspacePrError.message === 'no GitHub account connected';
+  // Ordinary tab management uses the read-bound Development transport.
+  // Keep the seeded editing, saved-session and fork fixtures separate.
+  const standalone = transport.disposableFixtureChat === true;
+  const [review] = useState(
+    () =>
+      'disposableWorkspaceReview' in transport &&
+      transport.disposableWorkspaceReview === true,
+  );
+  const ordinary =
+    review && ordinaryChat && workspaceId === 'dev-workspace' && !standalone;
+  const offlineChat = review || standalone;
+  const fixtureChatEdit =
+    !review && standalone && transport.disposableFixtureChatEdit === true;
+  const fixtureChatActions =
+    fixtureChatEdit && transport.disposableFixtureChatActions === true;
+  const fixtureChatStream =
+    !review &&
+    standalone &&
+    !fixtureChatEdit &&
+    transport.disposableFixtureChatActions !== true &&
+    transport.disposableFixtureChatStream === true;
+  const fixtureForkStream =
+    fixtureChatStream &&
+    transport.disposableFixtureChatForkStream === true &&
+    transport.disposableFixtureChatResume !== true;
+  const offlineStream = ordinary || fixtureChatStream;
+  // The viewer loads its tab list and transcript as one snapshot. Keep the
+  // live chat hook dormant so it cannot hydrate from a previous generation.
+  const {
+    turns: liveTurns,
+    sendTurn,
+    interrupt,
+    forceInterrupt,
+    clear,
+  } = useChat(offlineChat ? null : workspaceId);
+  // Remember only an in-flight choice, never a seed, token or prompt.
+  // After uncertain delivery a fresh list can show a spent, empty tab.
+  const firstAttempt = useRef<string | null>(null);
+  const [snapshot, setSnapshot] = useState<{
+    workspaceId: string;
+    turns: RenderedTurn[] | null;
+    ordinaryHistory?: ChatHistory;
+    ordinaryRecords?: ChatContextRecord[];
+    edit?: OrdinaryTabEdit;
+    editFailed?: true;
+    clearFailed?: true;
+    notice?: string;
+    spentChild?: string;
+  }>();
+  const [retry, setRetry] = useState(0);
+  const saved = snapshot?.workspaceId === workspaceId ? snapshot : undefined;
+  const stream = useFixtureChatStream(
+    offlineStream ? workspaceId : null,
+    retry,
+    (confirmed, tab, history, verifiedTabs) => {
+      // Ordinary confirmations verify every tab against the native ledger.
+      // Keep a sibling's first title paired with its history for the next
+      // Send or Resume. Standalone fixtures may still carry a stale seed.
+      if (fixtureForkStream || ordinary)
+        setChatContexts((current) =>
+          current.map((t) => {
+            const record =
+              t.id === tab.id
+                ? tab
+                : verifiedTabs?.find((row) => row.id === t.id);
+            return record ? toChatContext(record) : t;
+          }),
+        );
+      if (firstAttempt.current === tab.id) firstAttempt.current = null;
+      const edit = ordinary ? ordinaryEditFor(history) : undefined;
+      setSnapshot((current) => {
+        if (
+          !current?.turns ||
+          current.workspaceId !== workspaceId ||
+          current.turns.some((row) => row.turnId === confirmed.turnId)
+        )
+          return current;
+        return {
+          ...current,
+          // Commit order is independent of terminal order. Preserve sparse
+          // indices by projecting confirmed IDs through the ordered snapshot.
+          turns: ordinary
+            ? history.turns.flatMap((row) => {
+                const saved =
+                  row.id === confirmed.turnId
+                    ? confirmed
+                    : current.turns?.find((t) => t.turnId === row.id);
+                return saved ? [saved] : [];
+              })
+            : [...current.turns, confirmed],
+          notice: undefined,
+          ordinaryRecords: verifiedTabs,
+          ordinaryHistory: ordinary ? history : undefined,
+          edit,
+        };
+      });
+    },
+    ordinary,
+  );
+  const turns = offlineStream
+    ? [...(saved?.turns ?? []), ...stream.turns]
+    : offlineChat
+      ? (saved?.turns ?? [])
+      : liveTurns;
   const workspace = useWorkspacesStore((state) =>
     state.workspaces.find((candidate) => candidate.id === workspaceId),
   );
@@ -549,6 +758,74 @@ export function ChatPanel({
   const [defaultModeRevision, setDefaultModeRevision] = useState(0);
   const [editingContextId, setEditingContextId] = useState<string | null>(null);
   const [contextNameDraft, setContextNameDraft] = useState('');
+  const [invalidLabel, setInvalidLabel] = useState(false);
+  const [pendingClose, setPendingClose] = useState<{
+    id: string;
+    selected: ActiveTab | null;
+    job: ReturnType<typeof stream.captureClose>;
+    edit?: OrdinaryTabEdit;
+    original?: ChatHistory;
+  } | null>(null);
+
+  const focusAfterEdit = useRef(false);
+  const ordinaryEditor = ordinary && (!!saved?.edit || stream.turns.length > 0);
+  const allowTabActions = !offlineChat || fixtureChatEdit || ordinaryEditor;
+  const tabBusy =
+    ordinary && (stream.hasUnconfirmed || stream.turns.length > 0);
+  const [clearRequest, setClearRequest] = useState<
+    (FixtureAction & { scope: ClearScope; commit?: OrdinaryClear }) | null
+  >(null);
+  const expectedAppend = useRef<AppendReadback | null>(null);
+  // An earlier render of the same selected ID must not dispatch after a
+  // round trip through a different tab or a confirmation dialog.
+  const view = Symbol();
+  const currentView = useRef<symbol | null>(null);
+  useLayoutEffect(() => {
+    currentView.current = view;
+    return () => {
+      currentView.current = null;
+    };
+  });
+  const expectedAction = useRef<FixtureAction | null>(null);
+  const selectedTabButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    setClearRequest(null);
+  }, [
+    activeTab,
+    workspaceId,
+    retry,
+    ordinary,
+    saved?.ordinaryHistory,
+    tabBusy,
+  ]);
+  useLayoutEffect(() => {
+    // A successful write remounts the tab strip, including the dialog opener.
+    if (saved?.notice || (focusAfterEdit.current && saved?.turns)) {
+      focusAfterEdit.current = false;
+      selectedTabButton.current?.focus();
+    }
+  }, [saved]);
+  useLayoutEffect(
+    () => () => {
+      firstAttempt.current = null;
+      expectedAction.current = null;
+      expectedAppend.current = null;
+      focusAfterEdit.current = false;
+    },
+    [workspaceId, ordinary],
+  );
+  const [editingTabs, setEditingTabs] = useState(false);
+  const editRequest = useRef<symbol | null>(null);
+  // A → B → A must not let the first workspace mount apply an old reply.
+  useLayoutEffect(() => {
+    if (!fixtureChatEdit && !fixtureForkStream && !ordinary) return;
+    setEditingTabs(false);
+    setInvalidLabel(false);
+    setPendingClose(null);
+    return () => {
+      editRequest.current = null;
+    };
+  }, [fixtureChatEdit, fixtureForkStream, workspaceId, retry, ordinary]);
   const setActivityContext = useChatStore((state) => state.setActivityContext);
   const streamingTurnIds = new Set<string>();
   const busyManualContextIds = new Set<string>();
@@ -580,11 +857,15 @@ export function ChatPanel({
   const lastActiveChatTabByWorkspace = useRef(new Map<string, string>());
   const selectChatTab = useCallback(
     (id: string): void => {
+      if (fixtureChatActions || ordinary)
+        setSnapshot((current) =>
+          current?.notice ? { ...current, notice: undefined } : current,
+        );
       if (workspaceId)
         lastActiveChatTabByWorkspace.current.set(workspaceId, id);
       setActiveTab(id);
     },
-    [workspaceId],
+    [workspaceId, fixtureChatActions, ordinary],
   );
   // Mirrors `chatContexts` for reads across an `await` (e.g. in `closeChatContext`):
   // a plain closure captured before an `await` can miss a task tab that lands (via
@@ -610,17 +891,97 @@ export function ChatPanel({
     setChatContexts([]);
     setActiveTab(null);
     setEditingContextId(null);
-    if (!workspaceId) return;
+    if (offlineChat) setSnapshot(undefined);
+    if (!workspaceId || (review && !ordinary)) return;
     let active = true;
-    void invoke('chat:contexts:list', { workspaceId })
-      .then((records) => {
+    const load = async (): Promise<void> => {
+      try {
+        const listing = invoke('chat:contexts:list', { workspaceId });
+        // Mutation grants pin the live tab IDs before validating history.
+        if (fixtureChatEdit || offlineStream) {
+          await listing;
+          if (!active) return;
+        }
+        const [records, history] = await Promise.all([
+          listing,
+          offlineChat ? invoke('chat:history', { workspaceId }) : undefined,
+        ]);
         if (!active) return;
         const manual = records.map(toChatContext);
+        if (offlineChat) {
+          if (
+            !history ||
+            manual.length === 0 ||
+            (ordinary && !validOrdinaryHistory(records, history)) ||
+            records.some((tab) => tab.workspaceId !== workspaceId) ||
+            history.turns.some((turn) => turn.workspaceId !== workspaceId)
+          ) {
+            throw new Error('Invalid conversation snapshot');
+          }
+          const append = expectedAppend.current;
+          expectedAppend.current = null;
+          if (append) {
+            if (!ordinary) throw new Error('Conversation changed');
+            confirmOrdinaryAppend(append, records, history);
+            lastActiveChatTabByWorkspace.current.set(
+              workspaceId,
+              append.createdId,
+            );
+          }
+          const restoredTurns = historyToTurns(history);
+          const expected = expectedAction.current;
+          expectedAction.current = null;
+          if (expected?.readback) {
+            // An empty selection alone cannot prove the right scope. Reject
+            // changes to siblings, tab metadata or the owning generation.
+            const { original, membership, survivors } = expected.readback;
+            if (
+              !ordinary ||
+              !ordinaryEditFor(history, original) ||
+              JSON.stringify(records) !== membership ||
+              JSON.stringify(history.turns) !== survivors ||
+              (expected.scope === 'workspace' &&
+                ordinaryClearFor(history, { scope: 'workspace' }))
+            )
+              throw new Error('Could not confirm cleared history');
+          }
+          if (
+            fixtureForkStream &&
+            expected?.scope === 'fork' &&
+            (manual.length !== 3 ||
+              manual[2].id !== expected.contextId ||
+              !pendingForkTab(manual[2]))
+          )
+            throw new Error('Could not confirm the fork');
+          const notice =
+            expected?.workspaceId === workspaceId
+              ? actionNotice(expected, manual, restoredTurns)
+              : undefined;
+          const attempted = firstAttempt.current;
+          const spentChild =
+            ordinary &&
+            attempted &&
+            records.some((tab) => tab.id === attempted && !tab.forkSession) &&
+            !history.turns.some((turn) => turn.contextId === attempted)
+              ? attempted
+              : undefined;
+          firstAttempt.current = null;
+          setSnapshot({
+            workspaceId,
+            spentChild,
+            turns: restoredTurns,
+            notice,
+            ordinaryHistory: ordinary ? history : undefined,
+            ordinaryRecords: ordinary ? records : undefined,
+            edit: ordinary ? ordinaryEditFor(history) : undefined,
+          });
+        }
         const remembered =
           lastActiveChatTabByWorkspace.current.get(workspaceId);
-        const restored = manual.some((context) => context.id === remembered)
-          ? remembered!
-          : (manual[0]?.id ?? null);
+        const restored = restoreChatTab(
+          manual.map((context) => context.id),
+          remembered ?? null,
+        );
         // The task-list hydration effect races this one; keep whatever it already added.
         setChatContexts((current) => [
           ...manual,
@@ -634,14 +995,29 @@ export function ChatPanel({
           }
           return restored;
         });
-      })
-      .catch(() => {
-        /* Leaves an empty tab bar; the next workspace switch retries. */
-      });
+      } catch {
+        if (active && offlineChat) {
+          expectedAction.current = null;
+          expectedAppend.current = null;
+          focusAfterEdit.current = false;
+          setSnapshot({ workspaceId, turns: null });
+        }
+      }
+    };
+    void load();
     return () => {
       active = false;
     };
-  }, [workspaceId]);
+  }, [
+    offlineChat,
+    fixtureChatEdit,
+    offlineStream,
+    ordinary,
+    review,
+    fixtureForkStream,
+    workspaceId,
+    retry,
+  ]);
 
   const upsertTaskContext = useCallback(
     (task: Pick<ScheduledTask, 'id' | 'prompt' | 'turnId'>): void => {
@@ -683,7 +1059,7 @@ export function ChatPanel({
   );
 
   useEffect(() => {
-    if (!workspaceId) return;
+    if (!workspaceId || offlineChat) return;
     let active = true;
     void invoke('task:list', { workspaceId })
       .then((tasks) => {
@@ -711,7 +1087,13 @@ export function ChatPanel({
       active = false;
       unsubscribe();
     };
-  }, [registerTaskTurn, selectChatTab, upsertTaskContext, workspaceId]);
+  }, [
+    offlineChat,
+    registerTaskTurn,
+    selectChatTab,
+    upsertTaskContext,
+    workspaceId,
+  ]);
 
   // NOTE: there is deliberately no effect assigning "unowned" turns to the active tab.
   // That was the bug: on remount every turn got dumped into whichever tab was active,
@@ -872,6 +1254,7 @@ export function ChatPanel({
 
   useEffect(() => {
     if (
+      offlineChat ||
       !inspectFileRequest ||
       inspectFileRequest.workspaceId !== workspaceId ||
       handledInspectRequests.current.has(inspectFileRequest.id)
@@ -884,7 +1267,7 @@ export function ChatPanel({
       inspectFileRequest.mode ?? 'edit',
       inspectFileRequest.diffQuery,
     );
-  }, [inspectFileRequest, openFile, workspaceId]);
+  }, [offlineChat, inspectFileRequest, openFile, workspaceId]);
 
   const closeFileTab = (id: string): void => {
     setFileTabs((tabs) => tabs.filter((tab) => tab.id !== id));
@@ -954,8 +1337,86 @@ export function ChatPanel({
     return created;
   };
 
+  // Mutations return only a selection preference. Re-read the authoritative
+  // rows and transcript together, including the sidecar's final-tab replacement.
+  const editFixtureTabs = async (
+    write: (current: () => boolean) => Promise<string | null>,
+    scope?: FixtureAction['scope'],
+    readback?: ClearReadback,
+  ): Promise<void> => {
+    if (
+      !workspaceId ||
+      editRequest.current ||
+      (!fixtureChatEdit &&
+        !ordinaryEditor &&
+        !(
+          fixtureForkStream &&
+          scope === 'fork' &&
+          !streamingTurnIds.size &&
+          !stream.hasUnconfirmed
+        ))
+    )
+      return;
+    const ticket = Symbol();
+    editRequest.current = ticket;
+    setEditingTabs(true);
+    try {
+      const selected = await write(() => editRequest.current === ticket);
+      if (editRequest.current !== ticket) return;
+      focusAfterEdit.current = ordinary;
+      if (scope && selected)
+        expectedAction.current = {
+          scope,
+          workspaceId,
+          contextId: selected,
+          readback,
+        };
+      if (selected)
+        lastActiveChatTabByWorkspace.current.set(workspaceId, selected);
+      else if (!expectedAppend.current)
+        lastActiveChatTabByWorkspace.current.delete(workspaceId);
+      setSnapshot(undefined);
+      setRetry((n) => n + 1);
+    } catch {
+      if (editRequest.current !== ticket) return;
+      // A lost acknowledgement can follow a commit. Retry only reads.
+      if (ordinary && pendingClose?.job && stream.turns.length > 1) {
+        stream.markUncertain(pendingClose.id);
+        editRequest.current = null;
+        setEditingTabs(false);
+        return;
+      }
+
+      setSnapshot({
+        workspaceId,
+        turns: null,
+        editFailed: true,
+        clearFailed: readback ? true : undefined,
+      });
+    }
+  };
+
   const startNewChat = async (): Promise<void> => {
     if (!workspaceId) return;
+    if (offlineChat) {
+      if (chatContexts.length >= MAX_FIXTURE_TABS || tabBusy || clearRequest)
+        return;
+      await editFixtureTabs(async () => {
+        const edit = ordinary ? saved?.edit : invoke;
+        if (!edit) throw new Error('Missing tab binding');
+        const created = await edit('chat:contexts:create', {
+          workspaceId,
+          label: 'Untitled',
+          initialSessionId: null,
+        });
+        if (created.workspaceId !== workspaceId) throw new Error('Invalid tab');
+        return createdChatTab(
+          chatContexts.map(({ id }) => id),
+          created.id,
+        ).activeId;
+      });
+      return;
+    }
     await createChatContext(workspaceId, 'Untitled');
   };
 
@@ -981,6 +1442,23 @@ export function ChatPanel({
   const closeChatContext = async (id: string): Promise<void> => {
     const closingContext = chatContexts.find((context) => context.id === id);
     if (!closingContext) return;
+    if (offlineChat) {
+      if (
+        (fixtureChatEdit || ordinaryEditor) &&
+        !clearRequest &&
+        !editRequest.current &&
+        !stream.hasUnconfirmed &&
+        (!tabBusy || isContextBusy(closingContext))
+      )
+        setPendingClose({
+          id,
+          selected: activeTab,
+          job: stream.captureClose(id, saved?.ordinaryRecords),
+          edit: saved?.edit,
+          original: saved?.ordinaryHistory,
+        });
+      return;
+    }
     const confirmed = window.confirm(
       `Close "${closingContext.label}"? All work in this session will be lost.${
         isContextBusy(closingContext)
@@ -1015,10 +1493,12 @@ export function ChatPanel({
     // `task:list` hydration effect) while `chat:contexts:close` is in flight, and filtering
     // the stale closure would silently wipe it back out once we set state below.
     const liveContexts = chatContextsRef.current;
-    const closingIndex = liveContexts.findIndex((context) => context.id === id);
     const remaining = liveContexts.filter((context) => context.id !== id);
-    const fallbackId =
-      remaining[Math.min(closingIndex, remaining.length - 1)]?.id ?? null;
+    const fallbackId = closedChatTab(
+      liveContexts.map((context) => context.id),
+      id,
+      id,
+    ).activeId;
     setChatContexts(remaining);
     if (
       workspaceId &&
@@ -1040,7 +1520,80 @@ export function ChatPanel({
     setActiveTab((current) => (current === id ? fallbackId : current));
   };
 
+  const closingTab =
+    fixtureChatEdit || ordinaryEditor
+      ? chatContexts.find(({ id }) => id === pendingClose?.id)
+      : undefined;
+  const confirmFixtureClose = (): void => {
+    setPendingClose(null);
+    if (
+      !closingTab ||
+      !workspaceId ||
+      !pendingClose ||
+      pendingClose.selected !== activeTab
+    )
+      return;
+    void editFixtureTabs(async (current) => {
+      const { job } = pendingClose;
+      if (job) {
+        if (!pendingClose.original) throw new Error('Missing tab snapshot');
+        const detached = await job(pendingClose.original, current);
+        if (!current()) return null;
+        if (detached === false) {
+          // Completion won the race with confirmation. Keep this tab and
+          // its sibling mounted. A new close needs its own confirmation.
+          editRequest.current = null;
+          setEditingTabs(false);
+          return null;
+        }
+        if (detached) {
+          const { records, history: next, previous } = detached;
+          const selected = closedChatTab(
+            chatContexts.map((t) => t.id),
+            activeTab,
+            closingTab.id,
+          ).activeId;
+          setChatContexts(records.map(toChatContext));
+          if (selected) selectChatTab(selected);
+          stream.discardDraft(closingTab.id);
+          const edit = ordinaryEditFor(next, previous);
+          setSnapshot((snapshot) =>
+            snapshot?.turns && snapshot.workspaceId === workspaceId
+              ? {
+                  ...snapshot,
+                  turns: snapshot.turns.filter(
+                    (t) => t.contextId !== closingTab.id,
+                  ),
+                  ordinaryRecords: records,
+                  ordinaryHistory: next,
+                  edit,
+                }
+              : snapshot,
+          );
+          editRequest.current = null;
+          setEditingTabs(false);
+          return null;
+        }
+      } else {
+        const edit: OrdinaryTabEdit | undefined = ordinary
+          ? pendingClose.edit
+          : invoke;
+        if (!edit) throw new Error('Missing tab binding');
+        await edit('chat:contexts:close', { contextId: closingTab.id });
+      }
+      if (ordinary && current()) stream.discardDraft(closingTab.id);
+      return closedChatTab(
+        chatContexts.map(({ id }) => id),
+        activeTab,
+        closingTab.id,
+      ).activeId;
+    });
+  };
+
   const beginRenameContext = (context: ChatContext): void => {
+    if (!allowTabActions || tabBusy || editRequest.current || clearRequest)
+      return;
+    setInvalidLabel(false);
     setEditingContextId(context.id);
     setContextNameDraft(context.label);
   };
@@ -1048,7 +1601,25 @@ export function ChatPanel({
   const finishRenameContext = async (): Promise<void> => {
     if (editingContextId === null) return;
     const contextId = editingContextId;
-    const label = contextNameDraft.trim() || 'Untitled';
+    const label = chatTabLabel(contextNameDraft);
+    if (offlineChat) {
+      if (
+        /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(contextNameDraft) ||
+        new TextEncoder().encode(contextNameDraft).length >
+          MAX_FIXTURE_LABEL_BYTES
+      ) {
+        setInvalidLabel(true);
+        return;
+      }
+      setEditingContextId(null);
+      await editFixtureTabs(async () => {
+        const edit = ordinary ? saved?.edit : invoke;
+        if (!edit || tabBusy) throw new Error('Missing tab binding');
+        await edit('chat:contexts:rename', { contextId, label });
+        return activeTab;
+      });
+      return;
+    }
     // Close the editor immediately so a blur can't re-enter this on the round trip.
     setEditingContextId(null);
     // Task tabs derive their label from the task prompt and have no persisted row.
@@ -1079,7 +1650,7 @@ export function ChatPanel({
       ? []
       : activeContext.id.startsWith('task:')
         ? turns.filter((turn) => activeTurnIds.has(turn.turnId))
-        : turns.filter((turn) => turn.contextId === activeContext.id);
+        : manualContextTurns(turns, activeContext.id);
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const chatPinnedToBottom = useRef(true);
   const chatScrollContext = useRef<string | null>(null);
@@ -1119,7 +1690,7 @@ export function ChatPanel({
     : undefined;
   const taskActivityTurnKey = taskActivityTurnIds?.join('\u0000');
   useEffect(() => {
-    if (!workspaceId) return;
+    if (!workspaceId || offlineChat) return;
     if (activeFile || !activeContext) {
       setActivityContext(workspaceId, undefined);
       return;
@@ -1140,6 +1711,7 @@ export function ChatPanel({
     activeContext?.initialHarness,
     activeContext?.label,
     activeFile,
+    offlineChat,
     setActivityContext,
     taskActivityTurnKey,
     workspaceId,
@@ -1165,6 +1737,51 @@ export function ChatPanel({
   const isActiveContextBusy =
     activeContext !== undefined && isContextBusy(activeContext);
   const latestTurn = contextTurns.at(-1);
+  const fork =
+    fixtureForkStream && activeContext && workspaceId === 'dev-workspace'
+      ? forkSource(
+          activeContext,
+          chatContexts.indexOf(activeContext),
+          saved?.turns?.filter((t) => t.contextId === activeContextId).at(-1),
+        )
+      : null;
+  const example = ordinary
+    ? saved?.ordinaryHistory?.turns.find((t) => t.sessionId !== null)
+    : undefined;
+  const exampleSelected = !!example && example.contextId === activeContextId;
+  const fixtureComposer =
+    offlineStream &&
+    activeContextId &&
+    (transport.disposableFixtureChatForkStream !== true ||
+      (fork && !editingTabs))
+      ? stream.composer(
+          activeContextId,
+          isActiveContextBusy,
+          (ordinary || transport.disposableFixtureChatResume) && saved?.turns
+            ? selectFixtureResume(activeContextId, saved.turns, isPendingFork)
+            : null,
+          fork ?? undefined,
+          saved?.ordinaryHistory,
+          editingTabs ||
+            !!pendingClose ||
+            !!clearRequest ||
+            editingContextId !== null,
+          ordinary && saved?.ordinaryRecords
+            ? {
+                records: saved.ordinaryRecords,
+                exampleSelected,
+                pending: isPendingFork,
+                hasSource: !!example,
+                current: () =>
+                  currentView.current === view && !editRequest.current,
+                onFirst: () => {
+                  firstAttempt.current = activeContextId;
+                },
+                title: (prompt) => labelForFirstMessage(prompt, true),
+              }
+            : undefined,
+        )
+      : undefined;
   const sendFollowUp = (message: string): Promise<void> => {
     const prepared = promptForActiveContext(message);
     return sendTurn(
@@ -1217,33 +1834,268 @@ export function ChatPanel({
     );
   }
 
+  if (review && !ordinary) {
+    return (
+      <p className="p-6 text-sm text-fg-2" role="status">
+        Offline simulated chat is available only in Development.
+      </p>
+    );
+  }
+
+  const offlineBanner = disconnected ? (
+    <div
+      className="shrink-0 border-b border-border-1 bg-surface-panel px-4 py-2 text-sm text-fg-2"
+      data-testid="github-pr-error"
+      data-offline-disconnected="true"
+      role="status"
+    >
+      {workspacePrError.message}
+    </div>
+  ) : null;
+  if (offlineChat && !saved?.turns) {
+    return (
+      <div data-testid="chat-panel" className="flex h-full flex-col">
+        {offlineBanner}
+        <div className="flex flex-1 items-center justify-center gap-3 p-6 text-sm text-fg-2">
+          {saved ? (
+            <>
+              <p role="alert" data-testid="chat-fixture-error">
+                {saved.clearFailed
+                  ? 'Couldn’t confirm the history change. Refresh to see saved conversations.'
+                  : saved.editFailed
+                    ? 'Couldn’t confirm the tab change. Retry to reload saved conversations.'
+                    : 'Couldn’t load saved conversations.'}
+              </p>
+              <Button
+                variant="ghost"
+                data-testid={offlineStream ? 'chat-fixture-refresh' : undefined}
+                onClick={() => setRetry((n) => n + 1)}
+              >
+                {offlineStream ? 'Refresh' : 'Retry'}
+              </Button>
+            </>
+          ) : (
+            <p role="status" data-testid="chat-fixture-loading">
+              Loading conversations…
+            </p>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const actionsBusy =
+    editingTabs || editingContextId !== null || !!pendingClose;
+  const clearActions = fixtureChatActions || ordinary;
+  const original =
+    ordinaryEditor &&
+    !tabBusy &&
+    activeContextId &&
+    activeContextId === activeTab
+      ? saved?.ordinaryHistory
+      : undefined;
+  const clearContext =
+    original && activeContextId && contextTurns.length
+      ? ordinaryClearFor(original, {
+          scope: 'context',
+          contextId: activeContextId,
+        })
+      : undefined;
+  const clearWorkspace = original
+    ? ordinaryClearFor(original, { scope: 'workspace' })
+    : undefined;
+  const pendingClear =
+    clearRequest?.workspaceId === workspaceId &&
+    clearRequest.contextId === activeContextId &&
+    clearRequest.readback?.original === original
+      ? clearRequest.scope
+      : null;
+  const askClear = (scope: ClearScope, opener: HTMLButtonElement): void => {
+    if (!activeContextId || editRequest.current || pendingClear || actionsBusy)
+      return;
+    const commit = scope === 'context' ? clearContext : clearWorkspace;
+    if (ordinary && (!original || !commit || !saved?.ordinaryRecords)) return;
+    // WebKit doesn't focus clicked buttons. Dialog restores this exact opener.
+    opener.focus();
+    setClearRequest({
+      scope,
+      workspaceId,
+      contextId: activeContextId,
+      commit,
+      readback: original
+        ? {
+            original,
+            membership: JSON.stringify(saved?.ordinaryRecords),
+            survivors: JSON.stringify(
+              original.turns.filter(
+                (t) => scope === 'context' && t.contextId !== activeContextId,
+              ),
+            ),
+          }
+        : undefined,
+    });
+  };
+  const freeTabs = MAX_FIXTURE_TABS - chatContexts.length;
+  const canAppend = original && !actionsBusy && !clearRequest && freeTabs > 0;
+  const addExample =
+    canAppend &&
+    freeTabs >= 2 &&
+    !example &&
+    !chatContexts.some((t) => t.forkSession)
+      ? ordinaryExampleFor(original)
+      : undefined;
+  const forkExample =
+    canAppend &&
+    exampleSelected &&
+    activeContextId &&
+    latestTurn?.turnId === example.id
+      ? ordinaryForkFor(original, activeContextId, example.id)
+      : undefined;
+
+  const appendOrdinary = async (commit: OrdinaryAppend, turnId?: string) => {
+    const records = saved?.ordinaryRecords;
+    if (
+      !canAppend ||
+      !records ||
+      currentView.current !== view ||
+      editRequest.current ||
+      (turnId === undefined
+        ? commit !== addExample
+        : commit !== forkExample ||
+          !example ||
+          turnId !== example.id ||
+          example.contextId !== activeContextId ||
+          latestTurn?.turnId !== turnId)
+    )
+      return;
+    await editFixtureTabs(async (current) => {
+      const prefix = JSON.stringify(original.turns);
+      const created = await commit();
+      if (!current()) return null;
+      if (!validOrdinaryAppend(created, records, turnId ? example : undefined))
+        throw new Error('Unexpected conversation');
+      expectedAppend.current = {
+        original,
+        prefix,
+        membership: JSON.stringify([...records, created]),
+        createdId: created.id,
+        example: turnId === undefined,
+      };
+      return null;
+    });
+  };
+  const canForkFixture =
+    fixtureChatActions ||
+    (fork?.parent &&
+      chatContexts.length === 2 &&
+      contextTurns.length === 1 &&
+      latestTurn?.status === 'completed' &&
+      latestTurn.mode !== 'plan' &&
+      !streamingTurnIds.size &&
+      !stream.hasUnconfirmed);
+  const forkFixtureTurn = async (turnId: string): Promise<void> => {
+    if (
+      !canForkFixture ||
+      actionsBusy ||
+      pendingClear ||
+      chatContexts.length >= MAX_FIXTURE_TABS ||
+      !activeContextId ||
+      isActiveContextBusy ||
+      latestTurn?.turnId !== turnId
+    )
+      return;
+    await editFixtureTabs(async () => {
+      const created = await invoke('chat:contexts:fork', {
+        workspaceId,
+        turnId,
+      });
+      const ids = chatContexts.map(({ id }) => id);
+      if (
+        created.workspaceId !== workspaceId ||
+        !created.forkSession ||
+        (fixtureForkStream && !pendingForkTab(created)) ||
+        ids.includes(created.id)
+      )
+        throw new Error('Invalid fork');
+      return createdChatTab(ids, created.id).activeId;
+    }, 'fork');
+  };
+  const canClearContext = ordinary
+    ? !!clearContext
+    : !!activeContextId && contextTurns.length > 0 && !isActiveContextBusy;
+  const canClearWorkspace = ordinary
+    ? !!clearWorkspace
+    : !!activeContextId && turns.length > 0 && streamingTurnIds.size === 0;
+  const confirmClear = (): void => {
+    setClearRequest(null);
+    if (
+      !clearActions ||
+      !pendingClear ||
+      !clearRequest ||
+      actionsBusy ||
+      !activeContextId
+    )
+      return;
+    if (pendingClear === 'context' ? !canClearContext : !canClearWorkspace) {
+      // A superseding read can retire the grant while the dialog is open.
+      // Do not let a fresh callback replace the one this user confirmed.
+      if (ordinary)
+        setSnapshot({ workspaceId, turns: null, clearFailed: true });
+      return;
+    }
+    if (ordinary) {
+      const { commit, readback } = clearRequest;
+      if (!commit || !readback) return;
+      void editFixtureTabs(
+        async () => {
+          await commit();
+          return activeContextId;
+        },
+        pendingClear,
+        readback,
+      );
+      return;
+    }
+    void editFixtureTabs(async () => {
+      // A missing context must never promote a tab clear to a workspace clear.
+      if (pendingClear === 'workspace')
+        await invoke('chat:clear', { workspaceId });
+      else
+        await invoke('chat:clearContext', {
+          workspaceId,
+          contextId: activeContextId,
+        });
+      return activeContextId;
+    }, pendingClear);
+  };
   return (
     <div
       className="flex h-full min-h-0 flex-col bg-surface-app"
       data-testid="chat-panel"
     >
-      {workspacePrError ? (
-        <div
-          className="flex shrink-0 items-start justify-between gap-3 border-b border-danger bg-danger-muted px-4 py-2 text-sm text-danger"
-          data-testid="github-pr-error"
-          role="alert"
-        >
-          <span className="min-w-0 whitespace-pre-wrap">
-            Could not refresh the GitHub pull request:{' '}
-            {workspacePrError.message}
-          </span>
-          {onRetryWorkspacePr ? (
-            <button
-              type="button"
-              className="shrink-0 rounded-2 border border-danger px-2 py-1 font-medium hover:bg-surface-panel disabled:cursor-wait disabled:opacity-60"
-              disabled={workspacePrRefreshing}
-              onClick={onRetryWorkspacePr}
-            >
-              {workspacePrRefreshing ? 'Retrying…' : 'Retry'}
-            </button>
-          ) : null}
-        </div>
-      ) : null}
+      {offlineBanner ??
+        (workspacePrError ? (
+          <div
+            className="flex shrink-0 items-start justify-between gap-3 border-b border-danger bg-danger-muted px-4 py-2 text-sm text-danger"
+            data-testid="github-pr-error"
+            role="alert"
+          >
+            <span className="min-w-0 whitespace-pre-wrap">
+              Could not refresh the GitHub pull request:{' '}
+              {workspacePrError.message}
+            </span>
+            {onRetryWorkspacePr ? (
+              <button
+                type="button"
+                className="shrink-0 rounded-2 border border-danger px-2 py-1 font-medium hover:bg-surface-panel disabled:cursor-wait disabled:opacity-60"
+                disabled={workspacePrRefreshing}
+                onClick={onRetryWorkspacePr}
+              >
+                {workspacePrRefreshing ? 'Retrying…' : 'Retry'}
+              </button>
+            ) : null}
+          </div>
+        ) : null)}
       {workspacePr ? (
         <button
           type="button"
@@ -1315,21 +2167,17 @@ export function ChatPanel({
             const selected = activeTab === context.id;
             const busy = isContextBusy(context);
             const interrupted = canResume(context.id);
-            return (
-              <div
-                key={context.id}
-                className={`group relative flex h-7 min-w-40 flex-1 basis-0 items-center rounded-full border px-8 text-center text-xs font-medium transition-colors ${
-                  selected
-                    ? 'border-border-2 bg-surface-card text-fg-1 shadow-1'
-                    : 'border-transparent text-fg-3 hover:bg-surface-card hover:text-fg-1'
-                }`}
-                data-testid={index === 0 ? 'chat-tab' : 'chat-context-tab'}
-                role="tab"
-                aria-selected={selected}
-                aria-label={
-                  interrupted ? `${context.label} — interrupted` : undefined
-                }
-              >
+            const tabProps = {
+              'data-testid': index === 0 ? 'chat-tab' : 'chat-context-tab',
+              role: 'tab',
+              'aria-selected': selected,
+              'aria-busy': offlineStream ? busy : undefined,
+              'aria-label': interrupted
+                ? `${context.label} — interrupted`
+                : undefined,
+            };
+            const title = (
+              <>
                 {editingContextId === context.id ? (
                   <input
                     autoFocus
@@ -1337,22 +2185,45 @@ export function ChatPanel({
                     aria-label="Chat context name"
                     data-testid="chat-context-name-input"
                     className="h-6 min-w-0 flex-1 rounded-1 border border-border-2 bg-surface-well px-1.5 text-center text-xs text-fg-1 outline-none focus:border-accent"
-                    onChange={(event) =>
-                      setContextNameDraft(event.target.value)
-                    }
+                    aria-invalid={invalidLabel}
+                    onChange={(event) => {
+                      setInvalidLabel(false);
+                      setContextNameDraft(event.target.value);
+                    }}
                     onBlur={() => void finishRenameContext()}
                     onKeyDown={(event) => {
-                      if (event.key === 'Enter') void finishRenameContext();
-                      if (event.key === 'Escape') setEditingContextId(null);
+                      if (
+                        event.key === 'Enter' &&
+                        !event.nativeEvent.isComposing
+                      )
+                        void finishRenameContext();
+                      if (event.key === 'Escape') {
+                        setInvalidLabel(false);
+                        setEditingContextId(null);
+                      }
                     }}
                   />
                 ) : (
                   <button
+                    ref={
+                      selected && (fixtureChatActions || ordinary)
+                        ? selectedTabButton
+                        : undefined
+                    }
                     type="button"
                     className="h-full min-w-0 flex-1 truncate text-center"
-                    title={`${context.label}${interrupted ? ' — Work interrupted' : ''} — double-click to rename`}
+                    title={
+                      !allowTabActions
+                        ? context.label
+                        : `${context.label}${interrupted ? ' — Work interrupted' : ''} — double-click to rename`
+                    }
                     onClick={() => selectChatTab(context.id)}
-                    onDoubleClick={() => beginRenameContext(context)}
+                    disabled={editingTabs}
+                    onDoubleClick={
+                      !allowTabActions
+                        ? undefined
+                        : () => beginRenameContext(context)
+                    }
                   >
                     {context.label}
                   </button>
@@ -1370,25 +2241,56 @@ export function ChatPanel({
                     aria-hidden="true"
                   />
                 ) : null}
-                <span className="absolute right-1 flex items-center opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-                  <button
-                    type="button"
-                    className="rounded-full p-1 text-fg-3 hover:bg-bg-3 hover:text-fg-1"
-                    aria-label={`Rename ${context.label}`}
-                    onClick={() => beginRenameContext(context)}
+              </>
+            );
+            return (
+              <div
+                key={context.id}
+                className={`group relative flex h-7 min-w-40 flex-1 basis-0 items-center rounded-full border px-8 text-center text-xs font-medium transition-colors ${
+                  selected
+                    ? 'border-border-2 bg-surface-card text-fg-1 shadow-1'
+                    : 'border-transparent text-fg-3 hover:bg-surface-card hover:text-fg-1'
+                }`}
+                {...(ordinary ? {} : tabProps)}
+              >
+                {ordinary ? (
+                  <div
+                    {...tabProps}
+                    className="flex h-full min-w-0 flex-1 items-center"
                   >
-                    <Pencil className="h-3 w-3" aria-hidden />
-                  </button>
-                  <button
-                    type="button"
-                    className="rounded-full p-1 text-fg-3 hover:bg-bg-3 hover:text-fg-1"
-                    aria-label={`Close ${context.label}`}
-                    data-testid={`chat-context-close-${index}`}
-                    onClick={() => void closeChatContext(context.id)}
-                  >
-                    <X className="h-3 w-3" aria-hidden />
-                  </button>
-                </span>
+                    {title}
+                  </div>
+                ) : (
+                  title
+                )}
+                {allowTabActions && (
+                  <span className="absolute right-1 flex items-center opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                    <button
+                      type="button"
+                      className="rounded-full p-1 text-fg-3 hover:bg-bg-3 hover:text-fg-1"
+                      aria-label={`Rename ${context.label}`}
+                      disabled={editingTabs || tabBusy || !!pendingClear}
+                      onClick={() => beginRenameContext(context)}
+                    >
+                      <Pencil className="h-3 w-3" aria-hidden />
+                    </button>
+                    <button
+                      type="button"
+                      className="rounded-full p-1 text-fg-3 hover:bg-bg-3 hover:text-fg-1"
+                      aria-label={`Close ${context.label}`}
+                      disabled={
+                        editingTabs ||
+                        stream.hasUnconfirmed ||
+                        !!pendingClear ||
+                        (tabBusy && !isContextBusy(context))
+                      }
+                      data-testid={`chat-context-close-${index}`}
+                      onClick={() => void closeChatContext(context.id)}
+                    >
+                      <X className="h-3 w-3" aria-hidden />
+                    </button>
+                  </span>
+                )}
               </div>
             );
           })}
@@ -1433,24 +2335,278 @@ export function ChatPanel({
             );
           })}
         </div>
-        <button
-          type="button"
-          className="rounded-full p-1.5 text-fg-3 transition-colors duration-fast ease-out hover:bg-bg-3 hover:text-fg-1 disabled:cursor-not-allowed disabled:opacity-40"
-          aria-label="New chat"
-          data-testid="chat-new"
-          onClick={() => void startNewChat()}
-        >
-          <Plus className="h-4 w-4" aria-hidden />
-        </button>
-        <button
-          type="button"
-          className="rounded-full p-1.5 text-fg-3 transition-colors duration-fast ease-out hover:bg-bg-3 hover:text-fg-1"
-          aria-label="Chat history"
-        >
-          <History className="h-4 w-4" aria-hidden />
-        </button>
+        {allowTabActions && (
+          <button
+            type="button"
+            className="rounded-full p-1.5 text-fg-3 transition-colors duration-fast ease-out hover:bg-bg-3 hover:text-fg-1 disabled:cursor-not-allowed disabled:opacity-40"
+            aria-label="New chat"
+            data-testid="chat-new"
+            disabled={
+              editingTabs ||
+              !!pendingClear ||
+              tabBusy ||
+              (offlineChat && chatContexts.length >= MAX_FIXTURE_TABS)
+            }
+            onClick={() => void startNewChat()}
+          >
+            <Plus className="h-4 w-4" aria-hidden />
+          </button>
+        )}
+        {addExample && (
+          <button
+            type="button"
+            data-testid="chat-fork-example"
+            title={`One simulated example per temporary launch. Needs two free tabs (${freeTabs} available).`}
+            className="shrink-0 rounded-full px-2 py-1 text-xs text-fg-2 hover:bg-bg-3 hover:text-fg-1"
+            onClick={() => void appendOrdinary(addExample)}
+          >
+            Add offline fork example
+          </button>
+        )}
+        {!offlineChat && (
+          <button
+            type="button"
+            className="rounded-full p-1.5 text-fg-3 transition-colors duration-fast ease-out hover:bg-bg-3 hover:text-fg-1"
+            aria-label="Chat history"
+          >
+            <History className="h-4 w-4" aria-hidden />
+          </button>
+        )}
       </div>
-      {activeFile ? (
+      {offlineChat ? (
+        <>
+          {clearActions && pendingClear && (
+            <Dialog
+              title={
+                pendingClear === 'workspace'
+                  ? 'Clear workspace history?'
+                  : 'Clear this conversation?'
+              }
+              onClose={() => setClearRequest(null)}
+              footer={
+                <>
+                  <Button
+                    data-testid="chat-clear-cancel"
+                    onClick={() => setClearRequest(null)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    data-testid="chat-clear-confirm"
+                    variant="danger"
+                    onClick={confirmClear}
+                  >
+                    {pendingClear === 'workspace'
+                      ? 'Clear workspace history'
+                      : 'Clear this conversation'}
+                  </Button>
+                </>
+              }
+            >
+              {pendingClear === 'workspace' ? (
+                'Hide messages from every conversation in this workspace, including closed tabs.'
+              ) : (
+                <>
+                  Hide messages only in “{activeContext?.label}”. Other
+                  conversations will stay unchanged.
+                </>
+              )}{' '}
+              Open tabs will stay in place. You can’t undo this in the temporary
+              profile.
+              {ordinary &&
+                ' Hidden messages still count toward storage limits.'}
+            </Dialog>
+          )}
+          {closingTab && (
+            <Dialog
+              title="Close this conversation?"
+              onClose={() => setPendingClose(null)}
+              footer={
+                <>
+                  <Button
+                    data-testid="chat-close-cancel"
+                    onClick={() => setPendingClose(null)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    data-testid="chat-close-confirm"
+                    variant="danger"
+                    onClick={confirmFixtureClose}
+                  >
+                    Close tab
+                  </Button>
+                </>
+              }
+            >
+              Closing “{closingTab.label}” removes this tab from the workspace.
+              You won’t be able to reopen it here.
+              {ordinary &&
+                ' Any unsent draft in this conversation will be lost.'}
+              {pendingClose?.job && ' The running reply will be stopped.'}
+            </Dialog>
+          )}
+          {ordinary && editingTabs && (
+            <div
+              role="status"
+              className="flex items-center justify-center gap-2 p-2 text-xs text-fg-2"
+            >
+              Saving conversation changes…
+            </div>
+          )}
+          {invalidLabel && (
+            <p role="alert" className="px-3 py-1 text-xs text-danger">
+              Use a single line of text up to {MAX_FIXTURE_LABEL_BYTES} UTF-8
+              bytes.
+            </p>
+          )}
+          <div
+            ref={chatScrollRef}
+            onScroll={handleChatScroll}
+            className="scrollbar-bare min-h-0 flex-1 overflow-y-auto"
+            data-testid="chat-fixture-transcript"
+          >
+            {contextTurns.length === 0 ? (
+              <p
+                className="flex h-full items-center justify-center p-6 text-sm text-fg-3"
+                data-testid="chat-fixture-empty"
+              >
+                {ordinary && isPendingFork ? (
+                  <span data-testid="chat-fixture-pending" role="status">
+                    {example &&
+                    stream.turns.length > 0 &&
+                    fixtureComposer?.blocked
+                      ? 'Pending offline fork. Wait for the current reply to finish before sending your first message.'
+                      : fixtureComposer?.firstMessage &&
+                          !fixtureComposer.uncertain
+                        ? 'Pending offline fork. Sending the first message uses the branch point once. The original messages stay in the source conversation.'
+                        : 'Pending offline fork — execution unavailable.'}
+                    {!example && ' The source is unavailable.'}
+                  </span>
+                ) : fork?.pending && !fixtureComposer?.uncertain ? (
+                  <span data-testid="chat-fixture-pending">
+                    Fork ready. The first message uses the original
+                    conversation’s model once.
+                  </span>
+                ) : fixtureChatActions && isPendingFork ? (
+                  <span data-testid="chat-fixture-pending">
+                    Fork ready. The original messages stay in the source
+                    conversation. Sending is unavailable offline.
+                  </span>
+                ) : ordinary &&
+                  activeContextId &&
+                  saved?.spentChild === activeContextId ? (
+                  'The branch point was used before your first message was saved. Send starts a fresh chat.'
+                ) : ordinary && example ? (
+                  'No messages in this conversation. Send starts fresh. A previously used fork cannot be restarted.'
+                ) : (
+                  'No messages in this conversation.'
+                )}
+              </p>
+            ) : (
+              <Transcript
+                turns={contextTurns}
+                readOnly
+                literalPrompts={offlineStream}
+                onForkTurn={
+                  forkExample
+                    ? (turnId) => appendOrdinary(forkExample, turnId)
+                    : canForkFixture && activeContextId
+                      ? forkFixtureTurn
+                      : undefined
+                }
+                isBusy={
+                  actionsBusy ||
+                  !!pendingClear ||
+                  isActiveContextBusy ||
+                  chatContexts.length >= MAX_FIXTURE_TABS
+                }
+              />
+            )}
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center justify-center gap-3 border-t border-border-1 bg-surface-panel px-4 py-3 text-xs text-fg-2">
+            {latestTurn?.status === 'interrupted' && (
+              <span
+                className="flex items-center gap-1.5 font-medium text-warn"
+                data-testid="chat-fixture-interrupted"
+              >
+                <CirclePause className="h-4 w-4" aria-hidden /> Work interrupted
+              </span>
+            )}
+            {fixtureComposer?.resume && (
+              <Button
+                type="button"
+                size="sm"
+                variant="primary"
+                data-testid="chat-fixture-resume"
+                onClick={fixtureComposer.resume}
+              >
+                Resume
+              </Button>
+            )}
+            <span data-testid="chat-fixture-notice" role="status">
+              {fixtureForkStream && !fork
+                ? 'Read-only conversation'
+                : offlineStream
+                  ? 'Offline simulated chat'
+                  : fixtureChatActions
+                    ? (saved?.notice ??
+                      'Temporary profile. Sending is unavailable.')
+                    : fixtureChatEdit
+                      ? 'Manage tabs in this temporary profile. Sending is unavailable.'
+                      : 'Viewing saved conversations. Sending and editing are unavailable.'}
+            </span>
+            {exampleSelected && (
+              <span data-testid="chat-example-notice">
+                Simulated example.{' '}
+                {freeTabs
+                  ? `${freeTabs} of 8 tabs free.`
+                  : 'Close a tab to fork.'}{' '}
+                Start a fresh launch for another example.
+              </span>
+            )}
+            {ordinary && saved?.notice && !tabBusy && (
+              <span data-testid="chat-clear-notice" role="status">
+                {saved.notice}
+              </span>
+            )}
+            {ordinary && tabBusy && (
+              <span>Clear history when all replies are saved.</span>
+            )}
+            {clearActions && (
+              <>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  data-testid="chat-clear-context"
+                  disabled={actionsBusy || !canClearContext}
+                  onClick={(event) => askClear('context', event.currentTarget)}
+                >
+                  Clear this conversation
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  data-testid="chat-clear-workspace"
+                  disabled={actionsBusy || !canClearWorkspace}
+                  onClick={(event) =>
+                    askClear('workspace', event.currentTarget)
+                  }
+                >
+                  Clear workspace history
+                </Button>
+              </>
+            )}
+          </div>
+          {fixtureComposer && (
+            <FixtureChatComposer
+              key={activeContextId}
+              {...fixtureComposer}
+              refresh={() => setRetry((n) => n + 1)}
+            />
+          )}
+        </>
+      ) : activeFile ? (
         <FileViewer
           key={activeFile.id}
           file={activeFile}

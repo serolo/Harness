@@ -146,8 +146,8 @@ interface ChangeSectionProps {
   selected: GitWorkbenchSelection | null;
   busy: GitWorkbenchAction | null;
   onSelect: (selection: GitWorkbenchSelection) => void;
-  onMoveAll: () => void;
-  onMoveFile: (path: string) => void;
+  move: ((paths?: string[]) => Promise<boolean>) | null;
+  allowBatch?: boolean;
 }
 
 function ChangeSection({
@@ -157,9 +157,12 @@ function ChangeSection({
   selected,
   busy,
   onSelect,
-  onMoveAll,
-  onMoveFile,
+  move,
+  allowBatch,
 }: ChangeSectionProps): React.JSX.Element {
+  // Each area owns its checkboxes. The staging fixture keys this section by
+  // listing so no check survives a new index, even for an identical path.
+  const [checked, setChecked] = useState<string[]>([]);
   const isUnstaged = area === 'unstaged';
   const action = isUnstaged ? 'Stage' : 'Unstage';
   return (
@@ -174,16 +177,33 @@ function ChangeSection({
             {files.length}
           </span>
         </div>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="h-6 shrink-0 whitespace-nowrap px-2"
-          disabled={files.length === 0 || busy !== null}
-          onClick={onMoveAll}
-        >
-          {action} all
-        </Button>
+        {move && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-6 shrink-0 whitespace-nowrap px-2"
+            disabled={files.length === 0 || busy !== null}
+            onClick={() => void move()}
+          >
+            {action} all
+          </Button>
+        )}
       </header>
+      {allowBatch && move && files.length > 0 && (
+        <Button
+          size="sm"
+          className="mx-2 my-1 h-6 min-w-0 shrink-0"
+          data-testid={`move-selected-${area}`}
+          disabled={checked.length === 0 || busy !== null}
+          onClick={() => {
+            if (checked.length > 0) void move(checked);
+          }}
+        >
+          <span className="truncate">
+            {action} selected ({checked.length})
+          </span>
+        </Button>
+      )}
       <div className="git-file-list-scrollbar min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-surface-card">
         {files.length === 0 ? (
           <p className="px-2 py-3 text-xs text-fg-3">
@@ -200,6 +220,24 @@ function ChangeSection({
                   key={file.path}
                   className="group relative flex min-w-0 items-center"
                 >
+                  {allowBatch && move && (
+                    <input
+                      type="checkbox"
+                      className="ml-2 h-3.5 w-3.5 shrink-0 accent-accent"
+                      data-testid={`check-${area}-${file.path}`}
+                      aria-label={`Select ${area} ${file.path}`}
+                      disabled={busy !== null}
+                      checked={checked.includes(file.path)}
+                      onChange={(event) => {
+                        const include = event.currentTarget.checked;
+                        setChecked((paths) =>
+                          include
+                            ? [...paths, file.path]
+                            : paths.filter((path) => path !== file.path),
+                        );
+                      }}
+                    />
+                  )}
                   <button
                     type="button"
                     className={`flex w-full min-w-0 items-center gap-1.5 px-2 py-1 text-left text-xs transition-colors ${
@@ -217,7 +255,9 @@ function ChangeSection({
                       {badge.label}
                     </span>
                     <PathLabel path={file.path} />
-                    <span className="shrink-0 font-mono text-2xs tabular-nums transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
+                    <span
+                      className={`shrink-0 font-mono text-2xs tabular-nums ${move ? 'transition-opacity group-hover:opacity-0 group-focus-within:opacity-0' : ''}`}
+                    >
                       {file.additions > 0 ? (
                         <span className="text-diff-add-accent">
                           +{file.additions}
@@ -230,19 +270,21 @@ function ChangeSection({
                       ) : null}
                     </span>
                   </button>
-                  <button
-                    type="button"
-                    className="absolute right-1 flex h-6 w-6 items-center justify-center rounded-1 text-fg-3 opacity-0 transition-opacity hover:bg-bg-4 hover:text-fg-1 focus:opacity-100 group-hover:opacity-100"
-                    aria-label={`${action} ${file.path}`}
-                    disabled={busy !== null}
-                    onClick={() => onMoveFile(file.path)}
-                  >
-                    {isUnstaged ? (
-                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                    ) : (
-                      <Minus className="h-3.5 w-3.5" aria-hidden="true" />
-                    )}
-                  </button>
+                  {move && (
+                    <button
+                      type="button"
+                      className="absolute right-1 flex h-6 w-6 items-center justify-center rounded-1 text-fg-3 opacity-0 transition-opacity hover:bg-bg-4 hover:text-fg-1 focus:opacity-100 group-hover:opacity-100"
+                      aria-label={`${action} ${file.path}`}
+                      disabled={busy !== null}
+                      onClick={() => void move([file.path])}
+                    >
+                      {isUnstaged ? (
+                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                    </button>
+                  )}
                 </li>
               );
             })}
@@ -277,26 +319,21 @@ interface GitWorkbenchProps {
   onSendComments: () => void;
 }
 
-export function GitWorkbench({
+// Both disposable views own their preview separately from the live form.
+// Only the staging fixture supplies a batch generation.
+export function GitChangePanes({
   state,
   selection,
-  fileDiff,
-  loading,
-  loadingFileDiff,
-  busy,
-  error,
-  comments,
-  openCommentCount,
   onSelect,
-  onStage,
-  onUnstage,
-  onCommit,
-  onAddComment,
-  onResolveComment,
-  onSendComments,
-}: GitWorkbenchProps): React.JSX.Element {
-  const [subject, setSubject] = useState('');
-  const [description, setDescription] = useState('');
+  actions,
+  batchGeneration,
+  children,
+}: Pick<GitWorkbenchProps, 'state' | 'selection' | 'onSelect'> & {
+  actions: Pick<GitWorkbenchProps, 'busy' | 'onStage' | 'onUnstage'> | null;
+  batchGeneration?: number;
+  children: React.ReactNode;
+}): React.JSX.Element {
+  const responsive = actions === null || batchGeneration !== undefined;
   const [changeListWidth, setChangeListWidth] = useState<number | null>(null);
   const [unstagedHeight, setUnstagedHeight] = useState<number | null>(null);
   const workbenchRef = useRef<HTMLDivElement>(null);
@@ -304,16 +341,6 @@ export function GitWorkbench({
   const unstagedRef = useRef<HTMLDivElement>(null);
   const unstaged = state?.unstaged ?? [];
   const staged = state?.staged ?? [];
-  const stagedCount = staged.length;
-
-  const commit = async (): Promise<void> => {
-    if (subject.trim() === '' || stagedCount === 0) return;
-    if (await onCommit(subject, description)) {
-      setSubject('');
-      setDescription('');
-    }
-  };
-
   const currentChangeListWidth = (): number => {
     const measured = changeListsRef.current?.getBoundingClientRect().width;
     return measured && measured > 0
@@ -324,6 +351,16 @@ export function GitWorkbench({
   const resizeChangeLists = (width: number): void => {
     const measuredWidth = workbenchRef.current?.getBoundingClientRect().width;
     const totalWidth = measuredWidth && measuredWidth > 0 ? measuredWidth : 580;
+    if (responsive) {
+      setChangeListWidth(
+        clamp(
+          width,
+          Math.min(totalWidth * 0.48, MIN_CHANGE_LIST_WIDTH),
+          totalWidth * 0.48,
+        ),
+      );
+      return;
+    }
     setChangeListWidth(
       clamp(
         width,
@@ -364,8 +401,9 @@ export function GitWorkbench({
         className="grid h-full min-h-0 min-w-0 overflow-hidden"
         data-testid="git-workbench-grid"
         style={{
-          gridTemplateColumns:
-            changeListWidth === null
+          gridTemplateColumns: responsive
+            ? `min(48%, ${changeListWidth === null ? 'max(180px, 30%)' : changeListWidth + 'px'}) 1px minmax(0, 1fr)`
+            : changeListWidth === null
               ? 'minmax(210px, 0.85fr) 1px minmax(340px, 1.6fr)'
               : `${changeListWidth}px 1px minmax(300px, 1fr)`,
         }}
@@ -383,14 +421,15 @@ export function GitWorkbench({
         >
           <div ref={unstagedRef} className="min-h-0 min-w-0 overflow-hidden">
             <ChangeSection
+              key={batchGeneration}
+              allowBatch={batchGeneration !== undefined}
               title="Unstaged"
               area="unstaged"
               files={unstaged}
               selected={selection}
-              busy={busy}
+              busy={actions?.busy ?? null}
               onSelect={onSelect}
-              onMoveAll={() => void onStage()}
-              onMoveFile={(path) => void onStage([path])}
+              move={actions?.onStage ?? null}
             />
           </div>
           <SplitResizeHandle
@@ -404,14 +443,15 @@ export function GitWorkbench({
           />
           <div className="min-h-0 min-w-0 overflow-hidden">
             <ChangeSection
+              key={batchGeneration}
+              allowBatch={batchGeneration !== undefined}
               title="Staged"
               area="staged"
               files={staged}
               selected={selection}
-              busy={busy}
+              busy={actions?.busy ?? null}
               onSelect={onSelect}
-              onMoveAll={() => void onUnstage()}
-              onMoveFile={(path) => void onUnstage([path])}
+              move={actions?.onUnstage ?? null}
             />
           </div>
         </div>
@@ -426,85 +466,127 @@ export function GitWorkbench({
           onResize={resizeChangeLists}
         />
 
-        <div className="flex min-h-0 min-w-0 flex-col overflow-hidden">
-          <section
-            className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-surface-card"
-            data-testid="git-file-changes"
-          >
-            {error ? (
-              <div
-                role="alert"
-                className="absolute inset-x-3 top-2 z-10 whitespace-pre-wrap break-words rounded-2 border border-danger bg-danger-muted px-3 py-2 text-xs text-danger"
-              >
-                {error}
-              </div>
-            ) : null}
-            <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
-              <DiffView
-                path={selection?.path ?? null}
-                fileDiff={fileDiff}
-                loading={loading || loadingFileDiff}
-                onAddComment={onAddComment}
-              />
-            </div>
-            {comments.length > 0 ? (
-              <aside className="min-h-0 w-52 shrink-0 overflow-hidden border-l border-border-1">
-                <CommentRail
-                  comments={comments}
-                  openCount={openCommentCount}
-                  onResolve={onResolveComment}
-                  onSendToAgent={onSendComments}
-                />
-              </aside>
-            ) : null}
-          </section>
-
-          <section
-            className="shrink-0 border-t border-border-1 bg-surface-card p-3"
-            data-testid="git-commit-description"
-          >
-            <div className="mb-2 flex items-center justify-between gap-3">
-              <div>
-                <h3 className="text-xs font-semibold text-fg-1">
-                  Commit description
-                </h3>
-                <p className="mt-0.5 text-2xs text-fg-3">
-                  {stagedCount} staged {stagedCount === 1 ? 'file' : 'files'}
-                </p>
-              </div>
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={
-                  stagedCount === 0 || subject.trim() === '' || busy !== null
-                }
-                onClick={() => void commit()}
-              >
-                {busy === 'commit'
-                  ? 'Committing…'
-                  : `Commit ${stagedCount} ${stagedCount === 1 ? 'file' : 'files'}`}
-              </Button>
-            </div>
-            <div className="grid gap-2">
-              <Input
-                aria-label="Commit subject"
-                placeholder="Commit subject"
-                maxLength={500}
-                value={subject}
-                onChange={(event) => setSubject(event.target.value)}
-              />
-              <Textarea
-                aria-label="Commit description"
-                placeholder="Description (optional)"
-                rows={2}
-                className="resize-none text-sm"
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-              />
-            </div>
-          </section>
-        </div>
+        {children}
       </div>
     </div>
+  );
+}
+
+export function GitWorkbench({
+  state,
+  selection,
+  fileDiff,
+  loading,
+  loadingFileDiff,
+  busy,
+  error,
+  comments,
+  openCommentCount,
+  onSelect,
+  onStage,
+  onUnstage,
+  onCommit,
+  onAddComment,
+  onResolveComment,
+  onSendComments,
+}: GitWorkbenchProps): React.JSX.Element {
+  const [subject, setSubject] = useState('');
+  const [description, setDescription] = useState('');
+  const stagedCount = state?.staged.length ?? 0;
+
+  const commit = async (): Promise<void> => {
+    if (subject.trim() === '' || stagedCount === 0) return;
+    if (await onCommit(subject, description)) {
+      setSubject('');
+      setDescription('');
+    }
+  };
+
+  return (
+    <GitChangePanes
+      state={state}
+      selection={selection}
+      onSelect={onSelect}
+      actions={{ busy, onStage, onUnstage }}
+    >
+      <div className="flex min-h-0 min-w-0 flex-col overflow-hidden">
+        <section
+          className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-surface-card"
+          data-testid="git-file-changes"
+        >
+          {error ? (
+            <div
+              role="alert"
+              className="absolute inset-x-3 top-2 z-10 whitespace-pre-wrap break-words rounded-2 border border-danger bg-danger-muted px-3 py-2 text-xs text-danger"
+            >
+              {error}
+            </div>
+          ) : null}
+          <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
+            <DiffView
+              path={selection?.path ?? null}
+              fileDiff={fileDiff}
+              loading={loading || loadingFileDiff}
+              onAddComment={onAddComment}
+            />
+          </div>
+          {comments.length > 0 ? (
+            <aside className="min-h-0 w-52 shrink-0 overflow-hidden border-l border-border-1">
+              <CommentRail
+                comments={comments}
+                openCount={openCommentCount}
+                onResolve={onResolveComment}
+                onSendToAgent={onSendComments}
+              />
+            </aside>
+          ) : null}
+        </section>
+
+        <section
+          className="shrink-0 border-t border-border-1 bg-surface-card p-3"
+          data-testid="git-commit-description"
+        >
+          <div className="mb-2 flex items-center justify-between gap-3">
+            <div>
+              <h3 className="text-xs font-semibold text-fg-1">
+                Commit description
+              </h3>
+              <p className="mt-0.5 text-2xs text-fg-3">
+                {stagedCount} staged {stagedCount === 1 ? 'file' : 'files'}
+              </p>
+            </div>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={
+                stagedCount === 0 || subject.trim() === '' || busy !== null
+              }
+              onClick={() => void commit()}
+            >
+              {busy === 'commit'
+                ? 'Committing…'
+                : `Commit ${stagedCount} ${stagedCount === 1 ? 'file' : 'files'}`}
+            </Button>
+          </div>
+          <div className="grid gap-2">
+            <Input
+              aria-label="Commit subject"
+              placeholder="Commit subject"
+              maxLength={500}
+              value={subject}
+              onChange={(event) => setSubject(event.target.value)}
+            />
+            <Textarea
+              aria-label="Commit description"
+              placeholder="Description (optional)"
+              rows={2}
+              className="resize-none text-sm"
+              value={description}
+              onChange={(event) => setDescription(event.target.value)}
+            />
+          </div>
+        </section>
+      </div>
+    </GitChangePanes>
   );
 }

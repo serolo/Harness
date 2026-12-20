@@ -91,6 +91,8 @@ import { SecretStore } from './integrations/secrets';
 import { PrWorkflow } from './integrations/github/pr';
 import { IntegrationsRepo } from './db/repos/integrations';
 import { ProjectsRepo } from './db/repos/projects';
+import { BrowserService } from './browser/service';
+import { ChatContextsRepo } from './db/repos/chatContexts';
 import { WorkspacesRepo } from './db/repos/workspaces';
 import * as naming from './workspace/naming';
 import * as ports from './workspace/ports';
@@ -370,12 +372,6 @@ async function createAppContext(): Promise<AppContext> {
     );
   };
 
-  // Phase 6: hot-reload — re-merge on external edits to a settings layer file and
-  // broadcast `settings:changed` so open renderers refetch. Handlers already read
-  // `ctx.settings.get()` fresh, so this only refreshes the snapshot + notifies; an
-  // in-flight turn keeps the settings it snapshotted at start. Stopped in before-quit.
-  settings.watch(() => emit('settings:changed', {}));
-
   // ProcessRegistry is shared: the runner owns it (`.registry`) and PtyService registers
   // its children into the SAME one, so archive + quit tree-kill runs AND terminals.
   const processRegistry = new ProcessRegistry();
@@ -444,6 +440,19 @@ async function createAppContext(): Promise<AppContext> {
   });
   const todos = new TodosRepo(db);
   const knowledge = new WikiService(db);
+  const browser = new BrowserService(
+    workspaces,
+    new ChatContextsRepo(db),
+    knowledge,
+    (projectId) => emit('knowledge:changed', { projectId }),
+  );
+  // Revoke embedded access before notifying the renderer on either a user
+  // settings write or an external edit. A running turn cannot switch browsers.
+  browser.setEnabled(!settings.get().agent.claudeChromeEnabled);
+  settings.watch(({ settings: current }) => {
+    browser.setEnabled(!current.agent.claudeChromeEnabled);
+    emit('settings:changed', {});
+  });
   const jira = new JiraCliService({ workspaces: workspacesRepo });
   const workerDelegation = new WorkerDelegationBroker(
     new WorkerService(),
@@ -459,6 +468,7 @@ async function createAppContext(): Promise<AppContext> {
     warn: (message) => logger.warn(message),
     jiraIssueForTurn: (workspace) => jira.issueForTurn(workspace),
     delegation: workerDelegation,
+    browser,
   });
 
   // Native turn notifications; clicks route the workspace deep link (log-only nav).
@@ -969,6 +979,7 @@ async function createAppContext(): Promise<AppContext> {
     workerDelegation,
     observability,
     usageCoach,
+    browser,
   };
 
   return ctx;
@@ -985,7 +996,7 @@ async function createAppContext(): Promise<AppContext> {
  *   - webSecurity:      true   — same-origin policy enforced.
  * The ONLY renderer→main bridge is the preload's `window.api` (contextBridge).
  */
-function createWindow(): BrowserWindow {
+function createWindow(browser: BrowserService): BrowserWindow {
   const window = new BrowserWindow({
     ...WINDOW_DEFAULTS,
     show: false, // reveal only once the first paint is ready (avoids white flash)
@@ -1002,6 +1013,7 @@ function createWindow(): BrowserWindow {
     },
   });
 
+  browser.bind(window);
   window.once('ready-to-show', () => {
     window.show();
   });
@@ -1229,7 +1241,7 @@ if (!gotSingleInstanceLock) {
         logger.error(`[startup] scheduler start failed: ${String(err)}`),
       );
 
-    createWindow();
+    createWindow(ctx.browser);
     logger.info('[startup] window created');
     ctx.telemetry.capture('app launched');
 
@@ -1246,7 +1258,7 @@ if (!gotSingleInstanceLock) {
     // macOS: re-create a window when the dock icon is clicked with none open.
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {
-        createWindow();
+        createWindow(ctx.browser);
       }
     });
   });

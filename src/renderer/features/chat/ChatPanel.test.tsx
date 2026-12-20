@@ -13,6 +13,7 @@ import {
 } from '@testing-library/react';
 
 import { ChatPanel } from './ChatPanel';
+import { AppError } from '@shared/errors';
 import { useChatStore } from '@renderer/stores/chat';
 import { useComposerStore } from '@renderer/stores/composer';
 import { useWorkspaceCreationStore } from '@renderer/stores/workspaceCreation';
@@ -789,6 +790,36 @@ describe('ChatPanel reconstruction', () => {
     );
   });
 
+  it('distinguishes an offline disconnect from similar errors and regular Electron failures', () => {
+    installApi({});
+    const message = 'no GitHub account connected';
+    const retry = vi.fn();
+    const panel = (offlineGithub: boolean, error: Error) => (
+      <ChatPanel
+        workspaceId="dev-workspace"
+        offlineGithub={offlineGithub}
+        workspacePrError={error}
+        onRetryWorkspacePr={retry}
+      />
+    );
+    const { rerender } = render(
+      panel(true, new AppError('integration', message)),
+    );
+    const status = () => screen.getByTestId('github-pr-error');
+    expect(status()).toHaveAttribute('data-offline-disconnected', 'true');
+    expect(within(status()).queryByRole('button')).toBeNull();
+    for (const next of [
+      panel(true, new Error(message)),
+      panel(true, new AppError('conflict', message)),
+      panel(true, new AppError('integration', 'temporary failure')),
+      panel(false, new AppError('integration', message)),
+    ]) {
+      rerender(next);
+      expect(status()).not.toHaveAttribute('data-offline-disconnected', 'true');
+      fireEvent.click(within(status()).getByRole('button', { name: 'Retry' }));
+    }
+    expect(retry).toHaveBeenCalledTimes(4);
+  });
   it('shows a GitHub PR refresh error in chat and offers an explicit retry', async () => {
     installApi({});
     const retry = vi.fn();

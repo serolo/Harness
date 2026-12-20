@@ -128,6 +128,7 @@ interface LiveTurn {
   completeStop?: () => void;
   /** Private worker broker capability owned by this live turn. */
   workerDelegationTrace?: StartTurnOpts['workerDelegationTrace'];
+  revokeBrowser?: StartTurnOpts['revokeBrowser'];
   /** Fork branch point; never persist this id as the child turn's resumable session. */
   forkSourceSessionId?: string;
   /** Main-owned, fail-open normalization state for this turn's activity evidence. */
@@ -238,6 +239,7 @@ export class HarnessSupervisor {
   ): Promise<TurnHandle> {
     this.assertAcceptingStarts(opts);
     if (this.hasWorkspaceActivity(workspaceId)) {
+      opts.revokeBrowser?.();
       consumeKnowledgeTrace(opts.knowledgeTrace);
       revokeWorkerDelegationTrace(opts.workerDelegationTrace);
       throw new AppError(
@@ -272,6 +274,7 @@ export class HarnessSupervisor {
       this.registry.has(exclusiveKey) ||
       this.starting.has(exclusiveKey)
     ) {
+      opts.revokeBrowser?.();
       consumeKnowledgeTrace(opts.knowledgeTrace);
       revokeWorkerDelegationTrace(opts.workerDelegationTrace);
       throw new AppError(
@@ -297,6 +300,7 @@ export class HarnessSupervisor {
     harnessOverride?: HarnessId,
   ): Promise<TurnHandle> {
     const discardPrivateState = (): void => {
+      opts.revokeBrowser?.();
       consumeKnowledgeTrace(opts.knowledgeTrace);
       revokeWorkerDelegationTrace(opts.workerDelegationTrace);
     };
@@ -396,6 +400,7 @@ export class HarnessSupervisor {
       forceInterruptRequested,
       forceInterruptDelivered: false,
       workerDelegationTrace: opts.workerDelegationTrace,
+      revokeBrowser: opts.revokeBrowser,
       forkSourceSessionId:
         opts.forkSession === true ? opts.sessionId : undefined,
       activity: new SessionActivityTracker({
@@ -403,6 +408,7 @@ export class HarnessSupervisor {
           logger.warn(`[harness] ${message} for turn ${turnId}`),
       }),
     };
+    if (forceInterruptRequested || this.shuttingDown) live.revokeBrowser?.();
     live.handleReady = new Promise<void>((resolve) => {
       live.resolveHandleReady = resolve;
     });
@@ -432,11 +438,12 @@ export class HarnessSupervisor {
       }
     }
 
-    let knowledgeClosed = false;
+    let resourcesClosed = false;
     let knowledgeStatusEmitted = false;
-    const closeKnowledge = (): AgentEvent[] => {
-      if (knowledgeClosed) return [];
-      knowledgeClosed = true;
+    const closeTurnResources = (): AgentEvent[] => {
+      if (resourcesClosed) return [];
+      resourcesClosed = true;
+      live.revokeBrowser?.();
       const traceEvents = consumeKnowledgeTrace(opts.knowledgeTrace);
       const retrievalEvents = traceEvents.filter(
         (event) => event.kind === 'knowledge_retrieval',
@@ -473,7 +480,7 @@ export class HarnessSupervisor {
             ? { kind: 'error', message: live.watchdogMessage }
             : event;
         if (terminal) {
-          for (const traceEvent of closeKnowledge()) {
+          for (const traceEvent of closeTurnResources()) {
             wrapped.push(traceEvent);
           }
           if (effectiveEvent.kind === 'turn_end' && !live.interrupted) {
@@ -557,14 +564,14 @@ export class HarnessSupervisor {
         }
       },
       end: () => {
-        for (const traceEvent of closeKnowledge()) wrapped.push(traceEvent);
+        for (const traceEvent of closeTurnResources()) wrapped.push(traceEvent);
         sink.end();
       },
       error: (e) => {
         if (live.terminalSeen) return;
         // Adapter-level stream failure: ensure the turn is finalized as an error.
         const safeMessage = sanitizeErrorMessage(e);
-        for (const traceEvent of closeKnowledge()) {
+        for (const traceEvent of closeTurnResources()) {
           wrapped.push(traceEvent);
         }
         for (const activity of live.activity.closeOpen('failed')) {
@@ -654,7 +661,7 @@ export class HarnessSupervisor {
       this.clearWatchdogs(live);
       revokeWorkerDelegationTrace(live.workerDelegationTrace);
       live.resolveHandleReady();
-      for (const traceEvent of closeKnowledge()) {
+      for (const traceEvent of closeTurnResources()) {
         live.writeChain = live.writeChain.then(() =>
           this.deps.recorder.record(turnId, traceEvent),
         );
@@ -805,6 +812,7 @@ export class HarnessSupervisor {
     await Promise.allSettled(
       live.map(async (t) => {
         this.clearWatchdogs(t);
+        t.revokeBrowser?.();
         abortWorkerDelegationTrace(t.workerDelegationTrace);
         revokeWorkerDelegationTrace(t.workerDelegationTrace);
         t.interrupted = true;
@@ -833,6 +841,7 @@ export class HarnessSupervisor {
     markInterrupted: boolean,
   ): Promise<void> {
     live.stopRequested = true;
+    live.revokeBrowser?.();
     abortWorkerDelegationTrace(live.workerDelegationTrace);
     this.armStopDeadline(live, force);
     if (markInterrupted) live.interrupted = true;
@@ -1038,6 +1047,7 @@ export class HarnessSupervisor {
 
   private assertAcceptingStarts(opts: StartTurnOpts): void {
     if (!this.shuttingDown) return;
+    opts.revokeBrowser?.();
     consumeKnowledgeTrace(opts.knowledgeTrace);
     revokeWorkerDelegationTrace(opts.workerDelegationTrace);
     throw new AppError('conflict', 'application shutdown is in progress');

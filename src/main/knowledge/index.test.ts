@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { simpleGit, type SimpleGit } from 'simple-git';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { WikiPage } from '@shared/knowledge';
 import { openDb, type AppDatabase } from '../db';
 import { ProjectsRepo } from '../db/repos/projects';
 import { knowledgeDir, setUserDataRoot } from '../paths';
@@ -57,6 +58,85 @@ async function fixture(
 }
 
 describe('OKF project knowledge', () => {
+  it('skips empty searches and reads only canonical pages in sequence before limiting Basic results', async () => {
+    const { service, projectId } = await fixture({
+      settings:
+        '[knowledge]\nenabled = true\n[knowledge.search]\nmax_results = 1\n',
+    });
+    const pages: WikiPage[] = ['z', 'draft', 'a', 'b'].map((id) => ({
+      id,
+      path: `${id}.md`,
+      title: 'Queue',
+      type: 'Note',
+      status: id === 'draft' ? 'proposed' : 'canonical',
+      tags: id === 'z' ? [] : ['retry'],
+      content: 'First\n\tsecond',
+      body: 'First\n\tsecond',
+      frontmatter: {},
+    }));
+    const list = vi.spyOn(service, 'listPages').mockResolvedValue(pages);
+    let reading = false;
+    const read = vi
+      .spyOn(service, 'getPage')
+      .mockImplementation(async (owner, path) => {
+        expect(owner).toBe(projectId);
+        expect(reading).toBe(false);
+        reading = true;
+        await Promise.resolve();
+        reading = false;
+        return pages.find((page) => page.path === path)!;
+      });
+    expect(await service.search(projectId, 'the AND x!')).toEqual([]);
+    expect(list).not.toHaveBeenCalled();
+    const query = 'QUEUE queue Retry';
+    expect(await service.search(projectId, query)).toEqual([
+      {
+        pageId: 'a',
+        path: 'a.md',
+        title: 'Queue',
+        score: 3,
+        snippet: 'First second',
+        status: 'canonical',
+      },
+    ]);
+    expect(read.mock.calls.map(([, path]) => path)).toEqual([
+      'z.md',
+      'a.md',
+      'b.md',
+    ]);
+    expect(await service.search(projectId, query, 100)).toMatchObject([
+      { pageId: 'a', score: 3 },
+      { pageId: 'b', score: 3 },
+      { pageId: 'z', score: 2 },
+    ]);
+  });
+
+  it('retains QMD fallback metadata when Basic search serves the request', async () => {
+    const qmd = new QmdSearchProvider(async () => {
+      throw new Error('offline fixture');
+    });
+    const { service, projectId } = await fixture({
+      qmd,
+      settings:
+        '[knowledge]\nenabled = true\n[knowledge.search]\nprovider = "qmd"\n',
+    });
+    await service.initializeProject(projectId);
+    const selection = await service.contextSelectionForPrompt(
+      projectId,
+      'overview',
+      1_000,
+    );
+    expect(selection.sources).toContainEqual(
+      expect.objectContaining({ path: 'overview.md' }),
+    );
+    expect(selection.retrieval).toMatchObject({
+      requestedProvider: 'qmd',
+      providerUsed: 'basic',
+      searchEnabled: true,
+      searchStatus: 'fallback',
+    });
+  });
+
   it('parses the OKF v0.1 required type field', () => {
     expect(
       parseOkfMarkdown('---\ntype: Component\ntags: [one, two]\n---\n# Worker')

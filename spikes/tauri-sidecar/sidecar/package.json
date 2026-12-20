@@ -1,0 +1,13 @@
+{
+  "name": "@harness/tauri-sidecar-runtime",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "22.12.0"
+  },
+  "dependencies": {
+    "better-sqlite3": "12.11.1",
+    "node-pty": "1.1.0"
+  }
+}

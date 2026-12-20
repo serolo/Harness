@@ -5,6 +5,7 @@ import type { JiraCliStatus } from '@shared/jira';
 import { Button } from '@renderer/components/ui';
 import { invoke } from '@renderer/ipc';
 import { OnboardingLoginTerminal } from '../onboarding/OnboardingLoginTerminal';
+import { jiraConnectionPolicy } from './jiraConnectionPolicy';
 
 export function JiraSettingsPanel(): React.JSX.Element {
   const [status, setStatus] = useState<JiraCliStatus | null>(null);
@@ -40,6 +41,7 @@ export function JiraSettingsPanel(): React.JSX.Element {
     }
   }
 
+  const policy = jiraConnectionPolicy(status, busy);
   return (
     <div className="py-5" data-testid="jira-auth-panel">
       <div className="mb-4 flex items-start justify-between gap-4">
@@ -55,7 +57,7 @@ export function JiraSettingsPanel(): React.JSX.Element {
           variant="ghost"
           size="sm"
           onClick={() => void refresh()}
-          disabled={busy}
+          disabled={policy.disabled}
           data-testid="jira-auth-refresh"
         >
           <RefreshCw className="h-4 w-4" aria-hidden />
@@ -70,7 +72,7 @@ export function JiraSettingsPanel(): React.JSX.Element {
               <h3 className="text-base font-semibold text-fg-1">
                 Atlassian CLI
               </h3>
-              {status?.authenticated ? (
+              {policy.connected ? (
                 <span className="rounded-full bg-ok-muted px-2 py-0.5 text-xs text-ok">
                   Connected
                 </span>
@@ -81,7 +83,7 @@ export function JiraSettingsPanel(): React.JSX.Element {
               )}
             </div>
             <p className="mt-2 text-sm text-fg-2">
-              {status?.authenticated
+              {policy.connected && status
                 ? `${status.site}${status.email ? ` · ${status.email}` : ''}`
                 : (status?.message ?? 'Checking Atlassian CLI…')}
             </p>
@@ -90,16 +92,16 @@ export function JiraSettingsPanel(): React.JSX.Element {
             ) : null}
           </div>
           <div className="flex shrink-0 gap-2">
-            {status?.available ? (
+            {policy.signIn ? (
               <Button
                 type="button"
                 variant="secondary"
                 size="sm"
                 onClick={() => setLoginOpen(true)}
-                disabled={busy}
+                disabled={policy.disabled}
                 data-testid="jira-login"
               >
-                {status.authenticated ? 'Sign in again' : 'Sign in'}
+                {policy.signIn}
               </Button>
             ) : (
               <a
@@ -112,13 +114,13 @@ export function JiraSettingsPanel(): React.JSX.Element {
                 <ExternalLink className="h-3.5 w-3.5" aria-hidden />
               </a>
             )}
-            {status?.authenticated ? (
+            {policy.logout ? (
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
                 onClick={() => void logout()}
-                disabled={busy}
+                disabled={policy.disabled}
                 data-testid="jira-logout"
               >
                 Log out
@@ -128,7 +130,7 @@ export function JiraSettingsPanel(): React.JSX.Element {
         </div>
       </div>
 
-      {status?.authenticated ? (
+      {policy.connected ? (
         <div className="mt-3 flex items-start gap-3 rounded-3 border border-ok bg-ok-muted p-4">
           <CheckCircle2 className="mt-0.5 h-5 w-5 text-ok" aria-hidden />
           <div>

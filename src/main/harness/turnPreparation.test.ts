@@ -7,6 +7,7 @@ import type { EffectiveSettings } from '@shared/settings';
 import type { StartTurnOpts } from '@shared/harness';
 import type { KnowledgeConfig } from '@shared/knowledge';
 import { KNOWLEDGE_RECONCILIATION_INSTRUCTION } from '../knowledge';
+import { callBroker } from '../meta-harness/proxy-client';
 import { setUserDataRoot } from '../paths';
 import { TurnPreparationService } from './turnPreparation';
 
@@ -119,6 +120,9 @@ describe('TurnPreparationService', () => {
       typeof TurnPreparationService
     >[0]['delegation'],
     userValue = settings(),
+    browser?: ConstructorParameters<
+      typeof TurnPreparationService
+    >[0]['browser'],
   ) {
     return new TurnPreparationService({
       getProject: async () => project,
@@ -132,6 +136,7 @@ describe('TurnPreparationService', () => {
       warn,
       jiraIssueForTurn,
       delegation,
+      browser,
     });
   }
 
@@ -206,6 +211,219 @@ describe('TurnPreparationService', () => {
     expect(getConfig).not.toHaveBeenCalled();
     expect(select).not.toHaveBeenCalled();
   });
+
+  it.each(['claude_code', 'codex'] as const)(
+    'shares only the granted page over a private, revocable %s browser broker',
+    async (harness) => {
+      const run = vi.fn(async () => 'page observed');
+      const access = vi.fn(() => run);
+      const turn = service(settings(), undefined, undefined, settings(), {
+        access,
+      });
+      const opts = await turn.prepareTurn(
+        workspace,
+        {
+          ...raw,
+          contextId: 'chat',
+          mcpConfig: [{ name: 'harness-browser', command: 'untrusted' }],
+        },
+        'manual',
+        harness,
+      );
+      prepared.push(opts);
+      expect(access).toHaveBeenCalledWith(workspace.id, 'chat');
+      expect(opts.chromeEnabled).not.toBe(true);
+      expect(opts.prompt).toContain('harness-browser');
+      expect(opts.prompt).not.toContain('Never enter secrets');
+      const servers = opts.mcpConfig.filter(
+        (s) => s.name === 'harness-browser',
+      );
+      expect(servers).toHaveLength(1);
+      const { env, args } = servers[0];
+      const auth = {
+        socketPath: env!.HARNESS_BROWSER_SOCKET,
+        token: env!.HARNESS_BROWSER_TOKEN,
+      };
+      for (const value of Object.values(auth)) {
+        expect(value).toBeTruthy();
+        expect(JSON.stringify([opts.prompt, args])).not.toContain(value);
+      }
+
+      const inspect = { action: 'inspect' };
+      await expect(
+        callBroker({ ...auth, token: 'invalid' }, 'browser', inspect),
+      ).rejects.toThrow();
+      for (const params of [
+        { action: 'evaluate' },
+        { ...inspect, workspaceId: 'other' },
+        { action: 'fill', selector: 'input', value: 'x'.repeat(1025) },
+      ]) {
+        await expect(callBroker(auth, 'browser', params)).rejects.toThrow();
+      }
+      expect(run).not.toHaveBeenCalled();
+      await expect(callBroker(auth, 'browser', inspect)).resolves.toBe(
+        'page observed',
+      );
+      expect(run).toHaveBeenCalledWith(inspect, expect.any(AbortSignal));
+      turn.discard(opts);
+      await expect(callBroker(auth, 'browser', inspect)).rejects.toThrow();
+      expect(run).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(['claude_code', 'codex'] as const)(
+    'makes navigation available to %s before a panel exists, without opening one eagerly',
+    async (harness) => {
+      const launch = vi.fn(
+        async (_action: unknown, _signal: AbortSignal) => 'Navigated',
+      );
+      const projectSettings = settings();
+      projectSettings.agent.claudeChromeEnabled = true;
+      const turn = service(projectSettings, undefined, undefined, settings(), {
+        access: () => undefined,
+        onDemand: () => launch,
+      });
+      const opts = await turn.prepareTurn(
+        workspace,
+        { ...raw, contextId: 'chat' },
+        'manual',
+        harness,
+      );
+      prepared.push(opts);
+      expect(opts.chromeEnabled).not.toBe(true);
+      expect(opts.prompt).toContain('Call navigate');
+      expect(launch).not.toHaveBeenCalled();
+      const env = opts.mcpConfig.find(
+        (s) => s.name === 'harness-browser',
+      )!.env!;
+      const action = { action: 'navigate', url: 'http://localhost:5173/' };
+      await expect(
+        callBroker(
+          {
+            socketPath: env.HARNESS_BROWSER_SOCKET,
+            token: env.HARNESS_BROWSER_TOKEN,
+          },
+          'browser',
+          action,
+        ),
+      ).resolves.toBe('Navigated');
+      expect(launch.mock.calls[0][0]).toEqual(action);
+      turn.discard(opts);
+      expect(launch.mock.calls[0][1].aborted).toBe(true);
+    },
+  );
+
+  it.each([
+    ['scheduled', 'claude_code', { contextId: 'chat' }],
+    ['meta-child', 'codex', { contextId: 'chat' }],
+    ['manual', 'cursor', { contextId: 'chat' }],
+    ['manual', 'claude_code', {}],
+    ['manual', 'claude_code', { contextId: 'chat', mode: 'plan' }],
+    ['manual', 'codex', { contextId: 'chat', readOnlyMode: true }],
+  ] as const)(
+    'withholds browser control from %s %s (%j)',
+    async (origin, harness, extra) => {
+      const turn = service(
+        settings({ enabled: false }),
+        undefined,
+        undefined,
+        settings(),
+        {
+          access: () => async () => 'not allowed',
+        },
+      );
+      const opts = await turn.prepareTurn(
+        workspace,
+        { ...raw, ...extra },
+        origin,
+        harness,
+      );
+      prepared.push(opts);
+      expect(opts.mcpConfig.map((server) => server.name)).not.toContain(
+        'harness-browser',
+      );
+      expect(opts.revokeBrowser).toBeUndefined();
+    },
+  );
+
+  it('keeps a paused panel private when neither grant nor launch is available', async () => {
+    const turn = service(settings(), undefined, undefined, settings(), {
+      access: () => undefined,
+      hasPanel: () => true,
+    });
+    const opts = await turn.prepareTurn(
+      workspace,
+      { ...raw, contextId: 'chat' },
+      'manual',
+      'claude_code',
+    );
+    prepared.push(opts);
+    expect(opts.chromeEnabled).not.toBe(true);
+    expect(opts.prompt).toContain('Do not use external browsers');
+    expect(opts.mcpConfig.map((server) => server.name)).not.toContain(
+      'harness-browser',
+    );
+  });
+
+  it('never switches an embedded turn to Chrome after send, even if its grant ends', async () => {
+    const user = settings();
+    let shared = true;
+    const turn = service(settings(), undefined, undefined, user, {
+      access: () => (shared ? async () => 'page' : undefined),
+    });
+    const snapshot = turn.browserAtSend(workspace.id, 'chat');
+    shared = false;
+    user.agent.claudeChromeEnabled = true;
+    const opts = await turn.prepareTurn(
+      workspace,
+      { ...raw, contextId: 'chat' },
+      'manual',
+      'claude_code',
+      snapshot,
+    );
+    prepared.push(opts);
+    expect(opts.chromeEnabled).not.toBe(true);
+  });
+
+  it.each([
+    ['claude_code', {}, true],
+    ['claude_code', { mode: 'plan' }, false],
+    ['claude_code', { readOnlyMode: true }, false],
+    ['codex', {}, false],
+  ] as const)(
+    'disables the built-in browser and limits Chrome to writable manual Claude chats (%s %j)',
+    async (harness, extra, chrome) => {
+      const user = settings();
+      user.agent.claudeChromeEnabled = true;
+      const browser = {
+        access: vi.fn(() => undefined),
+        onDemand: vi.fn(() => async () => 'unavailable'),
+      };
+      const turn = service(settings(), undefined, undefined, user, browser);
+      const opts = await turn.prepareTurn(
+        workspace,
+        {
+          ...raw,
+          contextId: 'chat',
+          mcpConfig: [{ name: 'harness-browser', command: 'untrusted' }],
+          ...extra,
+        },
+        'manual',
+        harness,
+      );
+      prepared.push(opts);
+      expect(opts.chromeEnabled === true).toBe(chrome);
+      expect(browser.access).not.toHaveBeenCalled();
+      expect(browser.onDemand).not.toHaveBeenCalled();
+      expect(opts.mcpConfig.map((server) => server.name)).not.toContain(
+        'harness-browser',
+      );
+      expect(opts.prompt).not.toContain('harness-browser');
+      if (chrome)
+        expect(opts.prompt).not.toContain('Do not use external browsers');
+      expect(opts.revokeBrowser).toBeUndefined();
+    },
+  );
 
   it('enables Chrome only from the global user setting for a manual Claude turn', async () => {
     const projectValue = settings();

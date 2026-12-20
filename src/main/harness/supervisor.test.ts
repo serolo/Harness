@@ -8,6 +8,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -210,6 +211,123 @@ const baseOpts = {
   permissionPolicy: {},
 };
 
+type TraceTab = 'A' | 'B';
+interface SupervisorTrace {
+  name: string;
+  frames: ({
+    owner: TraceTab | 'retired';
+    target: TraceTab;
+  } & ({ kind: 'started' | 'turn_end' } | { kind: 'text'; delta: string }))[];
+  finish: TraceTab[];
+  expected: {
+    statuses: WorkspaceStatus[];
+    supervisorWrites: WorkspaceStatus[];
+    activeAfterFirst: boolean;
+    transcripts: Record<TraceTab, string>;
+  };
+}
+
+// The offline Rust replay consumes these same schedules. Exercise the real
+// supervisor and TurnRecorder here, including coalescing across interleaved text.
+const traces: SupervisorTrace[] = JSON.parse(
+  readFileSync(
+    new URL(
+      '../../../spikes/tauri-dev-shell/ordinary-concurrency-rs/traces.json',
+      import.meta.url,
+    ),
+    'utf8',
+  ),
+);
+describe('concurrent manual chat reference traces', () => {
+  it.each(traces)('$name', async ({ frames, finish, expected }) => {
+    db = openDb(join(tmpDir, 'test.db'));
+    const adapter = new MockHarness();
+    const sinks = new Map<string, StreamSink<AgentEvent>>();
+    adapter.startTurn = async (opts, sink) => {
+      if (!opts.contextId || sinks.has(opts.contextId))
+        throw new Error('Expected one owner per context');
+      sinks.set(opts.contextId, sink);
+      return {
+        sessionId: 'session-' + opts.contextId,
+        interrupt: async () => {},
+      };
+    };
+    const h = await makeHarness(db, adapter);
+    const workspaceId = h.workspace.id;
+    const contexts = new ChatContextsRepo(db);
+    const ids = {
+      A: (await contexts.create({ workspaceId, label: 'A' })).id,
+      B: (await contexts.create({ workspaceId, label: 'B' })).id,
+    };
+    const views = { A: collectSink(), B: collectSink() };
+    const order: TraceTab[] = [];
+    for (const frame of frames) {
+      const { target } = frame;
+      // Crossed and retired frames belong to the transport replay. The
+      // supervisor only receives messages from its actual adapter handles.
+      if (frame.owner !== target) continue;
+      const context = ids[target];
+      if (frame.kind === 'started') {
+        await h.supervisor.startContextTurn(
+          workspaceId,
+          context,
+          baseOpts,
+          views[target].sink,
+        );
+        continue;
+      }
+      const sink = sinks.get(context);
+      if (!sink) throw new Error('Missing adapter handle');
+      if (frame.kind === 'text') {
+        sink.push({ kind: 'text', delta: frame.delta });
+        continue;
+      }
+      if (order.length === 0) {
+        expect(
+          (await h.recorder.history(workspaceId)).map((turn) => turn.status),
+        ).toEqual(['streaming', 'streaming']);
+      }
+      sink.push({ kind: 'turn_end' });
+      sink.end();
+      await views[target].done;
+      order.push(target);
+      // Sink settlement precedes the durable finalizer and status write.
+      await waitUntil(() => h.statusCalls.length >= 2 + order.length);
+      expect(h.supervisor.isContextActive(workspaceId, context)).toBe(false);
+      if (order.length === 1) {
+        expect(h.supervisor.isActive(workspaceId)).toBe(
+          expected.activeAfterFirst,
+        );
+        expect(
+          h.supervisor.isContextActive(
+            workspaceId,
+            ids[target === 'A' ? 'B' : 'A'],
+          ),
+        ).toBe(true);
+        expect(h.statusCalls).not.toContain('needs_attention');
+      }
+    }
+    expect(order).toEqual(finish);
+    expect(h.supervisor.isActive(workspaceId)).toBe(false);
+    expect(h.statusCalls).toEqual(expected.supervisorWrites);
+    const edges = h.statusCalls.filter((s, i, calls) => s !== calls[i - 1]);
+    expect(edges).toEqual(expected.statuses);
+    const rows = await h.recorder.history(workspaceId);
+    expect(rows.map((row) => row.status)).toEqual(['completed', 'completed']);
+    const text = (events: AgentEvent[]) =>
+      events.map((e) => (e.kind === 'text' ? e.delta : '')).join('');
+    for (const tab of ['A', 'B'] as const) {
+      const row = rows.find((r) => r.contextId === ids[tab]);
+      if (!row) throw new Error('Missing persisted transcript');
+      expect(views[tab].errors).toEqual([]);
+      expect(text(views[tab].events)).toBe(expected.transcripts[tab]);
+      expect(text(row.events.map((e) => e.event))).toBe(
+        expected.transcripts[tab],
+      );
+    }
+  });
+});
+
 describe('HarnessSupervisor turn lifecycle', () => {
   it('correlates and ends completed turn instrumentation exactly once', async () => {
     db = openDb(join(tmpDir, 'test.db'));
@@ -219,15 +337,17 @@ describe('HarnessSupervisor turn lifecycle', () => {
       workspaceId: h.workspace.id,
     });
 
+    const revokeBrowser = vi.fn();
     await h.supervisor.startContextTurn(
       h.workspace.id,
       context.id,
-      baseOpts,
+      { ...baseOpts, revokeBrowser },
       collected.sink,
     );
     await collected.done;
     await waitForFinalized(h.recorder, h.workspace.id);
 
+    expect(revokeBrowser).toHaveBeenCalledOnce();
     expect(h.instrumentation.startTurn).toHaveBeenCalledOnce();
     expect(h.instrumentation.startTurn).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -262,14 +382,16 @@ describe('HarnessSupervisor turn lifecycle', () => {
         throw new Error('private provider startup detail');
       },
     };
+    const revokeBrowser = vi.fn();
     const failed = await makeHarness(db, startFailure);
     await expect(
       failed.supervisor.startTurn(
         failed.workspace.id,
-        baseOpts,
+        { ...baseOpts, revokeBrowser },
         collectSink().sink,
       ),
     ).rejects.toBeInstanceOf(AppError);
+    expect(revokeBrowser).toHaveBeenCalled();
     expect(failed.instrumentation.endTurn).toHaveBeenCalledOnce();
     expect(failed.instrumentation.endTurn).toHaveBeenCalledWith(
       expect.any(String),

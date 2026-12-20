@@ -1,0 +1,78 @@
+{
+  "schemaVersion": 3,
+  "status": "complete",
+  "runtime": "electron",
+  "platform": "darwin",
+  "architecture": "arm64",
+  "harnessVersion": "0.0.7",
+  "commit": "d7c7145dcfb254f647c94f736e61f57e52638bd0",
+  "artifactSha256": "2280517357b127c14bd24a22a7d08b2787f8f418f51bbeeb080f97b232e87c71",
+  "e2eMode": true,
+  "pairId": "c71712e3-94c9-42e7-8e48-6f8e6be4960a",
+  "workload": {
+    "protocolVersion": 2,
+    "digest": "b0db4120598aa3beb903ef1ea48a2b0f21d629fb160e68838a5aa35f14cf900c",
+    "evidenceClass": "architecture-candidate",
+    "buildClass": "release-equivalent",
+    "telemetry": "disabled",
+    "processTree": "root-descendants-and-webkit"
+  },
+  "capturedAt": "2026-11-26T16:02:18.148Z",
+  "machine": {
+    "cpuModel": "Apple M4 Pro",
+    "osVersion": "26.6.2"
+  },
+  "runtimeProof": {
+    "workspaceOwner": "git-worktree",
+    "ptyOwner": "node-pty",
+    "activeBarrierBytes": 65536,
+    "throughputBytes": 10485760
+  },
+  "scenarios": {
+    "cold-start": {
+      "sampleCount": 5,
+      "medianDurationMs": 709.3475,
+      "medianRssKiB": 588816,
+      "medianCpuPercent": 155.6,
+      "medianInstalledBytes": 435867648,
+      "medianArtifactBytes": 435867648,
+      "medianChildCount": 4
+    },
+    "idle-5m": {
+      "sampleCount": 5,
+      "medianDurationMs": 300944.27804199996,
+      "medianRssKiB": 565376,
+      "medianCpuPercent": 0.2,
+      "medianInstalledBytes": 435867648,
+      "medianArtifactBytes": 435867648,
+      "medianChildCount": 3
+    },
+    "workspace-idle": {
+      "sampleCount": 5,
+      "medianDurationMs": 30944.978333000094,
+      "medianRssKiB": 570016,
+      "medianCpuPercent": 15.7,
+      "medianInstalledBytes": 435867648,
+      "medianArtifactBytes": 435867648,
+      "medianChildCount": 3
+    },
+    "terminal-idle": {
+      "sampleCount": 5,
+      "medianDurationMs": 31200.629416000098,
+      "medianRssKiB": 703984,
+      "medianCpuPercent": 5,
+      "medianInstalledBytes": 435867648,
+      "medianArtifactBytes": 435867648,
+      "medianChildCount": 4
+    },
+    "terminal-throughput": {
+      "sampleCount": 5,
+      "medianDurationMs": 1971.1822499996051,
+      "medianRssKiB": 719824,
+      "medianCpuPercent": 18.3,
+      "medianInstalledBytes": 435867648,
+      "medianArtifactBytes": 435867648,
+      "medianChildCount": 5
+    }
+  }
+}

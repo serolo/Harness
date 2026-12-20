@@ -74,9 +74,23 @@ A cross-platform desktop application for running multiple coding agents (Claude 
                         ~/.app/worktrees/<project>/<workspace>/
 ```
 
-**Stack decision:** Electron (system Chromium + a Node.js/TypeScript **main process**; React + TypeScript **renderer**). The "core" is a TypeScript main process, not a native binary. Rationale: a single-language codebase where main and renderer share types over a typed IPC bridge with **no cross-language codegen**; the richest ecosystem for the CLIs/PTYs/git tooling we wrap (`node-pty`, Octokit, `better-sqlite3`); and mature packaging + auto-update (`electron-builder` / `electron-updater`). Trade-off vs a Rust/Tauri shell: larger binary and higher baseline memory — mitigated by lazy-loading views, bounding per-workspace child processes, and (if DB work ever blocks the event loop) moving SQLite to a `utilityProcess`.
+**Current production stack:** Electron (system Chromium + a Node.js/TypeScript **main process**;
+React + TypeScript **renderer**). This remains the implemented and supported architecture while the
+Tauri migration is built behind independently verified phase gates.
+
+**Accepted target (2026-11-19):** migrate the desktop shell to Tauri v2, initially retaining the
+existing TypeScript core in a supervised, app-owned Node sidecar. The React renderer keeps its typed
+request/event/stream funnel. Rust owns the native shell and minimum WebView capabilities; bounded
+backend domains move to Rust later only when measurement or maintainability justifies it. The
+decision, alternatives, numeric performance budgets, data/credential policy, and rollback rules are
+recorded in [`ADR: Electron-to-Tauri migration`](adr/tauri-migration.md). Electron remains the source
+of runtime truth until a child migration phase explicitly replaces and verifies a capability.
 
 ### 2.2 Process model
+
+The bullets below describe the **current Electron runtime**, not the approved Tauri target. During
+migration, the two implementations use isolated profiles and never open the same production SQLite
+database concurrently.
 
 - **One main process** (Node.js/TypeScript) owns all state, git operations, PTYs, and child agent processes.
 - **One renderer** (Chromium) renders the UI; communicates via a typed IPC bridge (`contextBridge` preload) — request/response channels plus event/stream channels. `contextIsolation` on, `nodeIntegration` off.

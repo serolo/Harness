@@ -1,5 +1,30 @@
 # Git workbench UI
 
+- Keep the disposable Files preview local and literal. Never send it to the
+  chat inspector or interpret Markdown. In Changes use the read-only
+  workbench without staging actions. Clear stale previews on refresh and
+  owner change. Only a resolved empty listing can indicate a clean tree.
+
+- Only the separate Tauri staging fixture can enable whole-file moves here.
+  Keep checkboxes scoped to one area and distinct from preview selection.
+  Omit paths only for an explicit All action. Clear old content on admission,
+  coalesce the matching event and command into one reload, and require manual
+  Refresh on ambiguous completion. Never retry a move on remount.
+
+- The disposable Git workbench uses only `git:workingChanges` and
+  `git:fileChange` for review. Reuse the list presentation, splitters and
+  restricted local Monaco viewer. Keep live hooks, mutations, commit controls,
+  comments and event subscriptions out of this view. Refresh invalidates the
+  old preview even when the same area and path are selected again. Require
+  explicit Refresh after session loss.
+
+- The disposable Tauri diff fixture composes the existing file tree and
+  restricted Monaco viewer separately from the live workbench. Use only the
+  three explicit diff queries. Its Uncommitted comparison is the combined
+  HEAD-to-worktree result. Keep target changes in memory. A new menu, scope,
+  file selection or owner invalidates older work, even for repeated paths.
+  Keep comment listeners, links, large-file overrides and live hooks off.
+
 - The Changes view is a four-region, index-aware workbench: Unstaged and Staged lists at left, the
   selected file comparison at right, and Commit Description below the comparison. Keep the local
   working-copy flow here; target-branch/commit comparisons belong in History.

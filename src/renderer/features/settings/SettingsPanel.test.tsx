@@ -8,7 +8,14 @@
 // `settings:changed` subscription refetches then is torn down on unmount.
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import {
+  act,
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+  within,
+} from '@testing-library/react';
 
 vi.mock('../onboarding/OnboardingLoginTerminal', () => ({
   OnboardingLoginTerminal: ({
@@ -25,10 +32,16 @@ vi.mock('../onboarding/OnboardingLoginTerminal', () => ({
 }));
 
 import { SettingsPanel } from './SettingsPanel';
+import { TasksPanel } from '../tasks/TasksPanel';
+import { Providers } from '@renderer/app/providers';
+import * as rendererTransport from '@renderer/ipc/transport';
 import { subscribeToProjectActionUpdates } from '../terminal/projectActionUpdates';
-import type { HarnessInfo } from '@shared/ipc';
+import { AppError } from '@shared/errors';
+import type { CommandReq, HarnessInfo } from '@shared/ipc';
+import { isCompletionSound } from '@shared/settings';
 import type {
   EffectiveSettings,
+  ProjectSettingsSnapshot,
   SettingsIssue,
   SettingsProvenance,
 } from '@shared/settings';
@@ -339,7 +352,1383 @@ function installApi(
 afterEach(() => {
   vi.restoreAllMocks();
   window.localStorage.clear();
+  window.sessionStorage.clear();
   delete (window as unknown as { api?: unknown }).api;
+});
+
+const FIXTURE_PROJECT = {
+  id: 'dev-project',
+  name: 'Tauri Development',
+  originUrl: '',
+  defaultBranch: 'main',
+  repoPath: 'synthetic://dev-shell/repository',
+  createdAt: 1,
+};
+
+function installDisposableApi(
+  agentConnections = false,
+  fixtureKnowledge = false,
+) {
+  const listeners = new Set<(payload: Record<string, never>) => void>();
+  let effective = structuredClone(EFFECTIVE);
+  let project: ProjectSettingsSnapshot = {
+    settings: structuredClone(EFFECTIVE),
+    provenance: { 'scripts.run_mode': 'default' },
+    issues: [],
+  };
+  if (fixtureKnowledge) {
+    project.settings.knowledge.enabled = true;
+    project.provenance['knowledge.enabled'] = 'project-shared';
+  }
+  const nextProjectList = vi.fn(async () => [
+    FIXTURE_PROJECT,
+    { ...FIXTURE_PROJECT, id: 'other-project', name: 'Other Project' },
+  ]);
+  const nextProjectRead = vi.fn<
+    (
+      request: CommandReq<'settings:getProject'>,
+    ) => Promise<ProjectSettingsSnapshot>
+  >(() => Promise.resolve(project));
+  const nextEffectiveRead = vi.fn(() => Promise.resolve(effective));
+  const nextProjectWrite = vi.fn(
+    async (
+      request: CommandReq<'settings:setProject' | 'settings:setProjectLayer'>,
+    ) => {
+      if (
+        request.keyPath === 'scripts.run_mode' &&
+        request.value === 'concurrent'
+      ) {
+        project = {
+          ...project,
+          settings: {
+            ...project.settings,
+            scripts: { ...project.settings.scripts, run_mode: 'concurrent' },
+          },
+          provenance: { 'scripts.run_mode': 'project-shared' },
+        };
+      }
+      if (
+        request.keyPath === 'delegation.bulkReader.minLines' &&
+        typeof request.value === 'number' &&
+        'layer' in request
+      ) {
+        project = {
+          ...project,
+          settings: {
+            ...project.settings,
+            delegation: {
+              ...project.settings.delegation,
+              bulkReader: {
+                ...project.settings.delegation.bulkReader,
+                minLines: request.value,
+              },
+            },
+          },
+          provenance: {
+            ...project.provenance,
+            'delegation.bulkReader.minLines': request.layer,
+          },
+        };
+      }
+      return project;
+    },
+  );
+  const nextUserWrite = vi.fn(async (request: CommandReq<'settings:set'>) => {
+    if (request.keyPath === 'appearance.theme' && request.value === 'light') {
+      effective = { ...effective, appearance: { theme: 'light' } };
+    }
+    if (
+      request.keyPath === 'git.deleteWorktreeOnArchive' &&
+      typeof request.value === 'boolean'
+    ) {
+      effective = {
+        ...effective,
+        git: { ...effective.git, deleteWorktreeOnArchive: request.value },
+      };
+    }
+    if (
+      request.keyPath === 'notifications.completionSound' &&
+      isCompletionSound(request.value)
+    ) {
+      effective = {
+        ...effective,
+        notifications: {
+          ...effective.notifications,
+          completionSound: request.value,
+        },
+      };
+    }
+    for (const listener of listeners) listener({});
+    return effective;
+  });
+  const nextSoundPreview = vi.fn<
+    (request: CommandReq<'notifications:previewSound'>) => Promise<void>
+  >(async () => undefined);
+  const nextAgents = vi.fn(async (): Promise<HarnessInfo[]> => []);
+  const disconnectAgent = vi.fn(async () => undefined);
+  const startStream = vi.fn();
+  const forbidden = vi.fn();
+  const invoke = vi.fn(
+    (channel: string, request: unknown): Promise<unknown> => {
+      switch (channel) {
+        case 'settings:getEffective':
+          return nextEffectiveRead();
+        case 'settings:getProvenance':
+          return Promise.resolve(PROVENANCE);
+        case 'settings:getIssues':
+          return Promise.resolve([]);
+        case 'project:list':
+          return nextProjectList();
+        case 'settings:getProject':
+          return nextProjectRead(request as CommandReq<'settings:getProject'>);
+        case 'settings:setProject':
+        case 'settings:setProjectLayer':
+          return nextProjectWrite(
+            request as CommandReq<
+              'settings:setProject' | 'settings:setProjectLayer'
+            >,
+          );
+        case 'settings:set':
+          return nextUserWrite(request as CommandReq<'settings:set'>);
+        case 'notifications:previewSound':
+          return nextSoundPreview(
+            request as CommandReq<'notifications:previewSound'>,
+          );
+        case 'harness:list':
+          if (agentConnections) return nextAgents();
+          forbidden(channel);
+          return Promise.reject(
+            new AppError('conflict', 'Capability unavailable'),
+          );
+        default:
+          forbidden(channel);
+          return Promise.reject(
+            new AppError('conflict', 'Capability unavailable'),
+          );
+      }
+    },
+  );
+  const runtime: rendererTransport.RendererTransport = {
+    disposableSettings: true,
+    disposableFixtureKnowledge: fixtureKnowledge ? true : undefined,
+    ...(agentConnections
+      ? {
+          disposableAgentConnections: true,
+          disconnectDisposableAgent: disconnectAgent,
+        }
+      : {}),
+    invoke: invoke as rendererTransport.RendererTransport['invoke'],
+    onEvent: (_event, callback) => {
+      const listener: (payload: Record<string, never>) => void = (payload) => {
+        (callback as typeof listener)(payload);
+      };
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    subscribeStream: startStream,
+    getPathForFile: vi.fn(),
+  };
+  vi.spyOn(rendererTransport, 'getRendererTransport').mockReturnValue(runtime);
+  return {
+    runtime,
+    invoke,
+    forbidden,
+    listeners,
+    nextEffectiveRead,
+    nextProjectList,
+    nextUserWrite,
+    nextProjectRead,
+    nextProjectWrite,
+    nextSoundPreview,
+    nextAgents,
+    disconnectAgent,
+    startStream,
+  };
+}
+
+describe('SettingsPanel in a disposable development session', () => {
+  const offlineState = {
+    provider: 'claude_code',
+    revision: 0,
+    token: 'a'.repeat(32),
+    installed: true,
+    cli: false,
+    configured: false,
+    authenticated: false,
+    authMethod: 'none',
+    pending: false,
+    error: false,
+  } as const;
+
+  it('opens ordinary offline Integrations lazily without enabling live accounts or Settings writes', async () => {
+    const { runtime, nextUserWrite, nextProjectWrite, forbidden, startStream } =
+      installDisposableApi();
+    const initial = { version: 1, status: 0, revision: 0, pending: false };
+    const offlineIntegrations = vi
+      .fn()
+      .mockResolvedValueOnce({ ...initial, token: 'a'.repeat(32) })
+      .mockResolvedValueOnce({ ...initial, token: 'b'.repeat(32) });
+    Object.assign(runtime, {
+      disposableWorkspaceReview: true,
+      offlineIntegrations,
+    });
+    render(<SettingsPanel />);
+    const nav = await screen.findByTestId('settings-nav-integrations');
+    expect(offlineIntegrations).not.toHaveBeenCalled();
+    fireEvent.click(nav);
+    const section = screen.getByTestId('settings-section-integrations');
+    expect(section).toHaveTextContent('Offline integration simulation');
+    expect(section).toHaveTextContent(
+      'No real account is connected. Samples are discarded on quit.',
+    );
+    expect(section).toHaveTextContent(/GitHub.*unavailable/);
+    await waitFor(() =>
+      expect(
+        within(section).getByRole('button', { name: /Refresh/i }),
+      ).toBeEnabled(),
+    );
+    expect(screen.queryByTestId('jira-auth-panel')).toBeNull();
+    expect(screen.queryByTestId('settings-login-terminal')).toBeNull();
+    fireEvent.click(screen.getByTestId('settings-nav-git'));
+    expect(screen.queryByTestId('github-settings-token-input')).toBeNull();
+    fireEvent.click(nav);
+    await waitFor(() =>
+      expect(offlineIntegrations.mock.calls).toEqual([
+        [{ action: 'read' }],
+        [{ action: 'read' }],
+      ]),
+    );
+    for (const spy of [nextUserWrite, nextProjectWrite, forbidden, startStream])
+      expect(spy).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing method', 'non-ordinary', 'exclusive', 'authenticated'])(
+    'keeps the exact Integrations denial and no controls for %s discovery',
+    async (reason) => {
+      const { runtime, forbidden, startStream } = installDisposableApi();
+      const offlineIntegrations = vi.fn();
+      Object.assign(runtime, {
+        disposableWorkspaceReview: reason === 'non-ordinary' ? undefined : true,
+        offlineIntegrations:
+          reason === 'missing method' ? undefined : offlineIntegrations,
+        disposableFixtureRuns: reason === 'exclusive' ? true : undefined,
+        disposableGithubReads: reason === 'authenticated' ? true : undefined,
+      });
+      render(<SettingsPanel />);
+      fireEvent.click(await screen.findByTestId('settings-nav-integrations'));
+      const section = screen.getByTestId('settings-section-integrations');
+      expect(
+        within(section).getByText(
+          'GitHub and Jira account management is unavailable in this test session.',
+        ),
+      ).toBeVisible();
+      expect(
+        section.querySelector(
+          'button,a,select,input,textarea,[tabindex],[contenteditable]',
+        ),
+      ).toBeNull();
+      for (const spy of [offlineIntegrations, forbidden, startStream])
+        expect(spy).not.toHaveBeenCalled();
+    },
+  );
+
+  it('leaves project Jira preferences outside the simulated User connection', async () => {
+    const { runtime, forbidden, nextProjectWrite, nextUserWrite } =
+      installDisposableApi();
+    const offlineIntegrations = vi.fn();
+    Object.assign(runtime, {
+      disposableWorkspaceReview: true,
+      offlineIntegrations,
+    });
+    render(<SettingsPanel initialProjectId="dev-project" />);
+    fireEvent.click(await screen.findByTestId('repo-settings-tab-jira'));
+    expect(
+      await screen.findByText(/These preferences apply to the test project/),
+    ).toBeVisible();
+    expect(screen.queryByTestId('offline-integrations')).toBeNull();
+    for (const spy of [
+      offlineIntegrations,
+      forbidden,
+      nextUserWrite,
+      nextProjectWrite,
+    ])
+      expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('opens the ordinary User Environment editor without accessing live settings or tools', async () => {
+    const { runtime, nextUserWrite, nextProjectWrite, forbidden, startStream } =
+      installDisposableApi();
+    const offlineEnvironment = vi.fn().mockResolvedValue({
+      version: 1,
+      token: 'a'.repeat(32),
+      revision: 0,
+      pending: false,
+      env: [],
+      mcp: [],
+    });
+    Object.assign(runtime, {
+      disposableWorkspaceReview: true,
+      offlineEnvironment,
+    });
+    render(<SettingsPanel />);
+    fireEvent.click(await screen.findByTestId('settings-nav-appearance'));
+    expect(offlineEnvironment).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('settings-nav-environment'));
+    const section = screen.getByTestId('settings-section-environment');
+    expect(section).toHaveTextContent('Offline configuration simulation');
+    const add = await screen.findByTestId('env-add');
+    expect(add).toBeEnabled();
+    expect(screen.getByTestId('mcp-add')).toBeEnabled();
+    fireEvent.click(add);
+    expect(
+      section.querySelector('input,textarea,[contenteditable]'),
+    ).toBeNull();
+    for (const id of [
+      'scripts-run-add',
+      'scripts-run-mode',
+      'mcp-add-playwright',
+    ]) {
+      expect(screen.queryByTestId(id)).toBeNull();
+    }
+    fireEvent.click(screen.getByTestId('settings-nav-appearance'));
+    fireEvent.click(screen.getByTestId('settings-nav-environment'));
+    await screen.findByTestId('env-add');
+    expect(screen.queryByTestId('env-key-0')).toBeNull();
+    expect(offlineEnvironment.mock.calls).toEqual([
+      [{ action: 'read' }],
+      [{ action: 'read' }],
+    ]);
+    for (const spy of [nextUserWrite, nextProjectWrite, forbidden, startStream])
+      expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('keeps Environment restricted when the private capability is unavailable', async () => {
+    const { runtime } = installDisposableApi();
+    const offlineEnvironment = vi.fn();
+    Object.assign(runtime, { offlineEnvironment });
+    render(<SettingsPanel />);
+    fireEvent.click(await screen.findByTestId('settings-nav-environment'));
+    expect(screen.getByTestId('settings-section-environment')).toBeVisible();
+    expect(screen.queryByTestId('env-add')).toBeNull();
+    expect(screen.queryByTestId('mcp-add')).toBeNull();
+    expect(offlineEnvironment).not.toHaveBeenCalled();
+  });
+
+  it('offers ordinary offline method selection only after opening User Agents', async () => {
+    const { runtime, nextAgents, startStream, forbidden, nextUserWrite } =
+      installDisposableApi();
+    const offlineAgents = vi.fn().mockResolvedValue(offlineState);
+    Object.assign(runtime, { disposableWorkspaceReview: true, offlineAgents });
+    render(<SettingsPanel />);
+    fireEvent.click(await screen.findByTestId('settings-nav-appearance'));
+    expect(offlineAgents).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('settings-nav-agents'));
+    const cli = await screen.findByTestId('agent-auth-cli');
+    expect(cli).toBeEnabled();
+    expect(cli).toHaveAttribute('data-selected', 'true');
+    const key = screen.getByTestId('agent-auth-api_key');
+    expect(key).toBeEnabled();
+    fireEvent.click(key);
+    expect(key).toHaveAttribute('data-selected', 'true');
+    expect(cli).toHaveAttribute('data-selected', 'false');
+    expect(await screen.findByTestId('offline-agent-configure')).toBeEnabled();
+    expect(screen.getByTestId('settings-section-agents')).toHaveTextContent(
+      'Offline simulation · No real account is connected',
+    );
+    expect(
+      screen.queryByRole('switch', { name: 'Disable built-in browser' }),
+    ).not.toBeInTheDocument();
+    expect(document.querySelector('input[type="password"]')).toBeNull();
+    expect(offlineAgents).toHaveBeenCalledExactlyOnceWith({
+      action: 'read',
+      provider: 'claude_code',
+    });
+    for (const spy of [nextAgents, startStream, forbidden, nextUserWrite])
+      expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('cancels the pending Claude operation on tab switch and ignores its stale cancellation reply', async () => {
+    const { runtime, forbidden, startStream } = installDisposableApi();
+    const pending = { ...offlineState, token: 'b'.repeat(32), pending: true };
+    let resolveCancel!: (value: unknown) => void;
+    const cancel = new Promise((resolve) => {
+      resolveCancel = resolve;
+    });
+    const offlineAgents = vi.fn(async ({ action, provider }) => {
+      if (action === 'begin') return pending;
+      if (action === 'cancel') return cancel;
+      if (provider === 'codex')
+        return {
+          ...offlineState,
+          provider,
+          token: 'c'.repeat(32),
+          revision: 1,
+          authenticated: true,
+          configured: true,
+          authMethod: 'api_key',
+        };
+      return offlineState;
+    });
+    Object.assign(runtime, { disposableWorkspaceReview: true, offlineAgents });
+    render(<SettingsPanel />);
+    fireEvent.click(await screen.findByTestId('settings-nav-agents'));
+    fireEvent.click(await screen.findByTestId('offline-agent-begin'));
+    await screen.findByTestId('offline-agent-cancel');
+    fireEvent.click(screen.getByTestId('agent-tab-codex'));
+    await waitFor(() =>
+      expect(offlineAgents).toHaveBeenCalledWith({
+        action: 'cancel',
+        provider: 'claude_code',
+        revision: 0,
+        token: pending.token,
+      }),
+    );
+    await act(async () => {
+      resolveCancel({ ...offlineState, token: 'd'.repeat(32) });
+      await cancel;
+    });
+    expect(await screen.findByTestId('offline-agent-remove')).toBeEnabled();
+    expect(screen.getByTestId('agent-auth-api_key')).toHaveAttribute(
+      'data-selected',
+      'true',
+    );
+    expect(
+      screen.queryByTestId('offline-agent-complete'),
+    ).not.toBeInTheDocument();
+    expect(
+      offlineAgents.mock.calls.filter(
+        ([request]) => request.action === 'complete',
+      ),
+    ).toHaveLength(0);
+    expect(forbidden).not.toHaveBeenCalled();
+    expect(startStream).not.toHaveBeenCalled();
+  });
+
+  it('shows Claude auto-compact choices and writes only the user preference', async () => {
+    const { nextUserWrite, forbidden } = installDisposableApi();
+    render(<SettingsPanel />);
+    fireEvent.click(await screen.findByTestId('settings-nav-agents'));
+    const field = await screen.findByTestId(
+      'setting-input-agent.claudeAutoCompactWindow',
+    );
+    expect(field).toHaveValue('inherit');
+    expect(
+      within(field)
+        .getAllByRole('option')
+        .map((o) => o.getAttribute('value')),
+    ).toEqual(['inherit', '200k', '400k', '1m']);
+    fireEvent.change(field, { target: { value: '400k' } });
+    await waitFor(() =>
+      expect(nextUserWrite).toHaveBeenCalledExactlyOnceWith({
+        layer: 'user',
+        keyPath: 'agent.claudeAutoCompactWindow',
+        value: '400k',
+      }),
+    );
+    expect(forbidden).not.toHaveBeenCalled();
+  });
+
+  const claudeStatus = (authenticated: boolean): HarnessInfo => ({
+    id: 'claude_code',
+    capabilities: {
+      supportsResume: false,
+      supportsMcp: false,
+      supportsPlanMode: false,
+      rawTerminalFallback: false,
+    },
+    detect: { installed: true, authenticated },
+  });
+
+  it('connects the selected CLI, reflects refreshed provider status and disconnects it', async () => {
+    const { startStream, disconnectAgent, nextAgents } =
+      installDisposableApi(true);
+    nextAgents.mockResolvedValue([claudeStatus(false)]);
+    startStream.mockImplementation(async (_route, _args, chunk) => {
+      chunk({ kind: 'finished', provider: 'claude', authenticated: true });
+      nextAgents.mockResolvedValue([claudeStatus(true)]);
+    });
+    disconnectAgent.mockImplementation(async () => {
+      nextAgents.mockResolvedValue([claudeStatus(false)]);
+    });
+    render(<SettingsPanel />);
+    fireEvent.click(await screen.findByTestId('settings-nav-agents'));
+    fireEvent.click(await screen.findByTestId('disposable-agent-connect'));
+    const disconnect = await screen.findByTestId('disposable-agent-disconnect');
+    expect(screen.getByTestId('disposable-agent-status')).toHaveTextContent(
+      /^Connected$/u,
+    );
+    expect(startStream).toHaveBeenCalledWith(
+      'onboarding:login',
+      { provider: 'claude', method: 'cli' },
+      expect.any(Function),
+      { signal: expect.any(AbortSignal) },
+    );
+    expect(
+      screen.queryByTestId('settings-login-terminal'),
+    ).not.toBeInTheDocument();
+    fireEvent.click(disconnect);
+    await screen.findByTestId('disposable-agent-connect');
+    expect(disconnectAgent).toHaveBeenCalledWith('claude');
+  });
+
+  it('cancels a pending attempt across provider tabs without opening another attempt', async () => {
+    const { startStream, nextAgents } = installDisposableApi(true);
+    nextAgents.mockResolvedValue([
+      claudeStatus(false),
+      { ...claudeStatus(false), id: 'codex' },
+    ]);
+    startStream.mockImplementation(
+      (_route, _args, _chunk, { signal }: { signal: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener(
+            'abort',
+            () => reject(new DOMException('aborted', 'AbortError')),
+            { once: true },
+          );
+        }),
+    );
+    render(<SettingsPanel />);
+    fireEvent.click(await screen.findByTestId('settings-nav-agents'));
+    fireEvent.click(await screen.findByTestId('disposable-agent-connect'));
+    const codex = within(
+      screen.getByTestId('settings-section-agents'),
+    ).getByRole('button', { name: /^Codex$/u });
+    fireEvent.click(codex);
+    expect(screen.getByTestId('disposable-agent-connect')).toBeDisabled();
+    fireEvent.click(screen.getByTestId('disposable-agent-cancel'));
+    await waitFor(() =>
+      expect(screen.getByTestId('disposable-agent-connect')).toBeEnabled(),
+    );
+    expect(startStream).toHaveBeenCalledTimes(1);
+  });
+
+  it('previews only the latest committed sound and sends None as a stop request', async () => {
+    const { nextUserWrite, nextSoundPreview, listeners } =
+      installDisposableApi();
+    let resolveOldSave: () => void = () => undefined;
+    const oldSave = new Promise<void>((resolve) => {
+      resolveOldSave = resolve;
+    });
+    const save = nextUserWrite.getMockImplementation();
+    if (!save) throw new Error('Settings write fixture is unavailable');
+    nextUserWrite.mockImplementationOnce(async (request) => {
+      await oldSave;
+      return save(request);
+    });
+    render(<SettingsPanel />);
+    const sound = await screen.findByTestId(
+      'setting-input-notifications.completionSound',
+    );
+    expect(nextSoundPreview).not.toHaveBeenCalled();
+    fireEvent.change(sound, { target: { value: 'ping' } });
+    await waitFor(() =>
+      expect(nextUserWrite).toHaveBeenCalledWith({
+        layer: 'user',
+        keyPath: 'notifications.completionSound',
+        value: 'ping',
+      }),
+    );
+    expect(nextSoundPreview).not.toHaveBeenCalled();
+    fireEvent.change(sound, { target: { value: 'hero' } });
+    await act(async () => {
+      resolveOldSave();
+    });
+    await waitFor(() => expect(nextSoundPreview).toHaveBeenCalledOnce());
+    expect(nextSoundPreview).toHaveBeenCalledWith({ sound: 'hero' });
+    await waitFor(() => expect(sound).toHaveValue('hero'));
+    fireEvent.change(sound, { target: { value: 'none' } });
+    await waitFor(() => expect(nextSoundPreview).toHaveBeenCalledTimes(2));
+    expect(nextSoundPreview).toHaveBeenLastCalledWith({ sound: 'none' });
+    await act(async () => {
+      for (const listener of listeners) listener({});
+    });
+    expect(nextSoundPreview).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips preview after an uncertain save and keeps a saved preference when playback fails', async () => {
+    const { nextUserWrite, nextSoundPreview } = installDisposableApi();
+    render(<SettingsPanel />);
+    const sound = await screen.findByTestId(
+      'setting-input-notifications.completionSound',
+    );
+    nextUserWrite.mockRejectedValueOnce(
+      new AppError('conflict', 'The save reply was lost.'),
+    );
+    fireEvent.change(sound, { target: { value: 'ping' } });
+    await screen.findByTestId('settings-error');
+    expect(nextSoundPreview).not.toHaveBeenCalled();
+
+    nextSoundPreview.mockRejectedValueOnce(
+      new AppError('internal', 'Preview unavailable.'),
+    );
+    fireEvent.change(sound, { target: { value: 'hero' } });
+    expect(
+      await screen.findByTestId('settings-sound-preview-error'),
+    ).toBeVisible();
+    expect(sound).toHaveValue('hero');
+    expect(nextSoundPreview).toHaveBeenCalledOnce();
+    expect(nextSoundPreview).toHaveBeenCalledWith({ sound: 'hero' });
+  });
+
+  it('saves the archive policy in the disposable user profile and reloads it', async () => {
+    const { nextUserWrite } = installDisposableApi();
+    const openGitSettings = async () => {
+      fireEvent.click(await screen.findByTestId('settings-nav-git'));
+      return screen.findByTestId('setting-input-git.deleteWorktreeOnArchive');
+    };
+    const { unmount } = render(<SettingsPanel />);
+    const archivePolicy = await openGitSettings();
+    expect(archivePolicy).toBeChecked();
+    fireEvent.click(archivePolicy);
+    await waitFor(() =>
+      expect(nextUserWrite).toHaveBeenCalledWith({
+        layer: 'user',
+        keyPath: 'git.deleteWorktreeOnArchive',
+        value: false,
+      }),
+    );
+    expect(archivePolicy).not.toBeChecked();
+    unmount();
+    render(<SettingsPanel />);
+    expect(await openGitSettings()).not.toBeChecked();
+  });
+
+  it('exposes project Settings for the registered fixture and clears it after removal', async () => {
+    const { nextProjectList, nextProjectRead, listeners } =
+      installDisposableApi();
+    const registered = {
+      ...FIXTURE_PROJECT,
+      id: '19000000-0000-7000-8000-000000000000',
+      name: 'Registered fixture',
+      repoPath: 'synthetic://dev-shell/project-registration',
+    };
+    const unauthorized = {
+      ...registered,
+      id: '19000000-0000-7000-8000-000000000001',
+      name: 'Unauthorized test row',
+      repoPath: 'synthetic://dev-shell/other',
+    };
+    nextProjectList.mockResolvedValue([
+      FIXTURE_PROJECT,
+      registered,
+      unauthorized,
+    ]);
+    nextProjectRead.mockImplementation(async ({ projectId }) => ({
+      settings: {
+        ...EFFECTIVE,
+        scripts: {
+          ...EFFECTIVE.scripts,
+          run_mode: projectId === registered.id ? 'concurrent' : 'single',
+        },
+      },
+      provenance: {},
+      issues: [],
+    }));
+    render(<SettingsPanel initialProjectId={registered.id} />);
+    await waitFor(() =>
+      expect(screen.getByTestId('repo-run-mode')).toHaveValue('concurrent'),
+    );
+    expect(screen.getByTestId(`repo-project-${registered.id}`)).toBeVisible();
+    expect(screen.queryByText('Unauthorized test row')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('repo-project-dev-project'));
+    await waitFor(() =>
+      expect(screen.getByTestId('repo-run-mode')).toHaveValue('single'),
+    );
+    fireEvent.click(screen.getByTestId(`repo-project-${registered.id}`));
+    await waitFor(() =>
+      expect(screen.getByTestId('repo-run-mode')).toHaveValue('concurrent'),
+    );
+
+    nextProjectList.mockResolvedValue([FIXTURE_PROJECT, unauthorized]);
+    await act(async () => {
+      for (const listener of listeners) listener({});
+    });
+    expect(
+      screen.queryByTestId(`repo-project-${registered.id}`),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId('repo-run-mode')).toHaveValue('single');
+    expect(nextProjectRead).toHaveBeenLastCalledWith({
+      projectId: FIXTURE_PROJECT.id,
+    });
+  });
+
+  it('applies the saved theme through the real provider and hydrates it on remount', async () => {
+    const { invoke, forbidden, listeners } = installDisposableApi();
+
+    const previousTheme = document.documentElement.getAttribute('data-theme');
+    const app = () => (
+      <Providers>
+        <SettingsPanel />
+      </Providers>
+    );
+    let view = render(app());
+    try {
+      fireEvent.click(await screen.findByTestId('settings-nav-appearance'));
+      const select = await screen.findByTestId(
+        'setting-input-appearance.theme',
+      );
+      fireEvent.change(select, { target: { value: 'light' } });
+      await waitFor(() =>
+        expect(document.documentElement).toHaveAttribute('data-theme', 'light'),
+      );
+      expect(select).toHaveValue('light');
+      expect(invoke).toHaveBeenCalledWith('settings:set', {
+        layer: 'user',
+        keyPath: 'appearance.theme',
+        value: 'light',
+      });
+      expect(screen.queryByTestId('settings-error')).not.toBeInTheDocument();
+      view.unmount();
+      expect(listeners.size).toBe(0);
+      document.documentElement.setAttribute('data-theme', 'dark');
+      view = render(app());
+      await waitFor(() =>
+        expect(document.documentElement).toHaveAttribute('data-theme', 'light'),
+      );
+      expect(forbidden).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      if (previousTheme === null)
+        document.documentElement.removeAttribute('data-theme');
+      else document.documentElement.setAttribute('data-theme', previousTheme);
+    }
+    expect(listeners.size).toBe(0);
+  });
+
+  it('applies the recovered theme to the window when the save reply and event are lost', async () => {
+    const { nextEffectiveRead, nextUserWrite } = installDisposableApi();
+    const previousTheme = document.documentElement.getAttribute('data-theme');
+    const view = render(
+      <Providers>
+        <SettingsPanel />
+      </Providers>,
+    );
+    try {
+      fireEvent.click(await screen.findByTestId('settings-nav-appearance'));
+      const theme = await screen.findByTestId('setting-input-appearance.theme');
+      expect(theme).toHaveValue('dark');
+      expect(document.documentElement).toHaveAttribute('data-theme', 'dark');
+      nextUserWrite.mockRejectedValueOnce(
+        new AppError('internal', 'The save reply was lost.'),
+      );
+      nextEffectiveRead.mockResolvedValueOnce({
+        ...EFFECTIVE,
+        appearance: { theme: 'light' },
+      });
+
+      fireEvent.change(theme, { target: { value: 'light' } });
+
+      expect(await screen.findByTestId('settings-error')).toHaveTextContent(
+        /could not confirm|reply was lost/i,
+      );
+      expect(theme).toHaveValue('light');
+      await waitFor(() =>
+        expect(document.documentElement).toHaveAttribute('data-theme', 'light'),
+      );
+      expect(nextUserWrite).toHaveBeenCalledOnce();
+    } finally {
+      view.unmount();
+      if (previousTheme === null)
+        document.documentElement.removeAttribute('data-theme');
+      else document.documentElement.setAttribute('data-theme', previousTheme);
+    }
+  });
+
+  it('keeps navigation usable without probing live tools, accounts or system settings', async () => {
+    const { invoke, forbidden } = installDisposableApi();
+    render(<SettingsPanel />);
+    const sound = await screen.findByTestId(
+      'setting-input-notifications.completionSound',
+    );
+    fireEvent.change(sound, { target: { value: 'ping' } });
+    await waitFor(() => expect(sound).toHaveValue('ping'));
+    expect(invoke).toHaveBeenCalledWith('settings:set', {
+      layer: 'user',
+      keyPath: 'notifications.completionSound',
+      value: 'ping',
+    });
+
+    for (const section of [
+      'models',
+      'agents',
+      'git',
+      'environment',
+      'integrations',
+      'privacy',
+      'advanced',
+    ]) {
+      fireEvent.click(screen.getByTestId(`settings-nav-${section}`));
+      expect(screen.getByTestId(`settings-section-${section}`)).toBeVisible();
+    }
+    expect(screen.queryByTestId('settings-error')).not.toBeInTheDocument();
+    expect(forbidden).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByTestId('settings-search'), {
+      target: { value: 'appear' },
+    });
+    expect(screen.getByTestId('settings-nav-appearance')).toBeVisible();
+    expect(
+      screen.queryByTestId('settings-nav-integrations'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('explains the offline fixture and saves its result limit through project Settings', async () => {
+    const { invoke, forbidden } = installDisposableApi(false, true);
+    render(<SettingsPanel initialProjectId="dev-project" />);
+    fireEvent.click(await screen.findByTestId('repo-settings-tab-knowledge'));
+    expect(
+      await screen.findByText(/read-only sample pages offline/),
+    ).toBeVisible();
+    const input = screen.getByTestId(
+      'setting-input-knowledge.search.max_results',
+    );
+    fireEvent.change(input, { target: { value: '2' } });
+    fireEvent.blur(input);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('settings:setProject', {
+        projectId: 'dev-project',
+        keyPath: 'knowledge.search.max_results',
+        value: 2,
+      }),
+    );
+    expect(forbidden).not.toHaveBeenCalled();
+  });
+
+  it('targets all four Knowledge preferences locally, keeps the shared default and explains masked edits', async () => {
+    const { invoke, nextProjectWrite, forbidden } = installDisposableApi(
+      false,
+      true,
+    );
+    render(<SettingsPanel initialProjectId="dev-project" />);
+    fireEvent.click(await screen.findByTestId('repo-settings-tab-knowledge'));
+    const selector = await screen.findByTestId('repo-knowledge-layer');
+    const input = (key: string) => screen.getByTestId('setting-input-' + key);
+    const source = (key: string) =>
+      within(screen.getByTestId('setting-row-' + key)).getByTestId(
+        'provenance-badge',
+      );
+    const wiki = 'knowledge.enabled';
+    const enabled = 'knowledge.search.enabled';
+    const provider = 'knowledge.search.provider';
+    const limit = 'knowledge.search.max_results';
+    expect(selector).toHaveValue('project-shared');
+    expect(input(wiki)).toBeChecked();
+    expect(source(wiki)).toHaveAttribute('data-layer', 'project-shared');
+    expect(input(enabled)).toBeChecked();
+    expect(input(provider)).toHaveValue('basic');
+    expect(
+      within(input(provider))
+        .getAllByRole('option')
+        .map((option) => option.getAttribute('value'))
+        .sort(),
+    ).toEqual(['basic', 'none']);
+    expect(input(limit)).toHaveValue(12);
+    fireEvent.change(selector, { target: { value: 'project-local' } });
+    const local: ProjectSettingsSnapshot = {
+      settings: structuredClone(EFFECTIVE),
+      provenance: {},
+      issues: [],
+    };
+    local.settings.knowledge.enabled = true;
+    for (const [key, value] of [
+      [limit, 2],
+      [provider, 'none'],
+      [enabled, false],
+      [wiki, false],
+      [wiki, true],
+    ] as const) {
+      if (key === limit) local.settings.knowledge.search.max_results = value;
+      if (key === provider) local.settings.knowledge.search.provider = value;
+      if (key === enabled) local.settings.knowledge.search.enabled = value;
+      if (key === wiki) local.settings.knowledge.enabled = value;
+      local.provenance[key] = 'project-local';
+      nextProjectWrite.mockResolvedValueOnce(structuredClone(local));
+      if (typeof value === 'boolean') fireEvent.click(input(key));
+      else {
+        fireEvent.change(input(key), { target: { value: String(value) } });
+        if (key === limit) fireEvent.blur(input(key));
+      }
+      await waitFor(() => {
+        expect(invoke).toHaveBeenCalledWith('settings:setProjectLayer', {
+          projectId: 'dev-project',
+          layer: 'project-local',
+          keyPath: key,
+          value,
+        });
+        expect(source(key)).toHaveAttribute('data-layer', 'project-local');
+        if (typeof value === 'boolean')
+          expect(input(key)).toHaveAttribute('aria-checked', String(value));
+        else expect(input(key)).toHaveValue(value);
+      });
+    }
+    fireEvent.change(selector, { target: { value: 'project-shared' } });
+    expect(screen.getByTestId('repo-settings-content')).toHaveTextContent(
+      /local override|local value|takes precedence/i,
+    );
+    nextProjectWrite.mockResolvedValueOnce(local);
+    await act(async () => {
+      fireEvent.change(input(limit), { target: { value: '3' } });
+      fireEvent.blur(input(limit));
+    });
+    expect(invoke).toHaveBeenCalledWith('settings:setProject', {
+      projectId: 'dev-project',
+      keyPath: limit,
+      value: 3,
+    });
+    expect(input(limit)).toHaveValue(2);
+    expect(source(limit)).toHaveAttribute('data-layer', 'project-local');
+    expect(nextProjectWrite).toHaveBeenCalledTimes(6);
+    expect(forbidden).not.toHaveBeenCalled();
+  });
+
+  it('keeps committed Knowledge settings on failure and refetches a lost save without replaying it', async () => {
+    const { nextProjectRead, nextProjectWrite, forbidden } =
+      installDisposableApi(false, true);
+    render(<SettingsPanel initialProjectId="dev-project" />);
+    fireEvent.click(await screen.findByTestId('repo-settings-tab-knowledge'));
+    const wiki = () => screen.getByTestId('setting-input-knowledge.enabled');
+    expect(wiki()).toBeChecked();
+    nextProjectWrite.mockRejectedValueOnce(
+      new AppError('invalid_input', 'Preference could not be saved'),
+    );
+    fireEvent.click(wiki());
+    await waitFor(() =>
+      expect(screen.getByTestId('repo-settings-content')).toHaveTextContent(
+        /could not be saved|could not confirm/i,
+      ),
+    );
+    expect(wiki()).toBeChecked();
+    const reads = nextProjectRead.mock.calls.length;
+    nextProjectWrite.mockRejectedValueOnce(
+      new AppError('internal', 'The save reply was lost.'),
+    );
+    nextProjectRead.mockResolvedValueOnce({
+      settings: EFFECTIVE,
+      provenance: { 'knowledge.enabled': 'project-shared' },
+      issues: [],
+    });
+    fireEvent.click(wiki());
+    await waitFor(() => expect(wiki()).not.toBeChecked());
+    expect(nextProjectRead).toHaveBeenCalledTimes(reads + 1);
+    expect(nextProjectWrite).toHaveBeenCalledTimes(2);
+    expect(nextProjectWrite).toHaveBeenLastCalledWith({
+      projectId: 'dev-project',
+      keyPath: 'knowledge.enabled',
+      value: false,
+    });
+    expect(forbidden).not.toHaveBeenCalled();
+  });
+
+  it.each(
+    ['page', 'history', 'review'].flatMap((view) =>
+      [false, true].map((closed) => ({ view, closed })),
+    ),
+  )(
+    'revokes an open reader after a committed disable loses both event and reply ($view, Settings closed $closed)',
+    async ({ view, closed }) => {
+      const { invoke, nextProjectRead, nextProjectWrite } =
+        installDisposableApi(false, true);
+      const page = {
+        id: 'sample',
+        path: 'sample.md',
+        title: 'Sample page',
+        type: 'Note',
+        status: 'canonical',
+        tags: [],
+      };
+      const standardInvoke = invoke.getMockImplementation()!;
+      let enabled = true;
+      invoke.mockImplementation((channel, request) => {
+        switch (channel) {
+          case 'knowledge:config':
+            return Promise.resolve({
+              enabled,
+              storage: 'local',
+              proposalMode: 'review_required',
+              injectContext: false,
+              extractAfterTurn: false,
+              search: {
+                enabled: true,
+                provider: 'basic',
+                maxResults: 12,
+                rerank: false,
+              },
+              format: { name: 'okf', version: '0.1' },
+            });
+          case 'knowledge:listPages':
+            return Promise.resolve([page]);
+          case 'knowledge:history':
+            return Promise.resolve([
+              {
+                commit: 'a'.repeat(40),
+                subject: 'Sample revision',
+                author: 'Sample author',
+                timestamp: 1715000000000,
+              },
+            ]);
+          case 'knowledge:listProposals':
+            return Promise.resolve([
+              {
+                id: 'update',
+                projectId: 'dev-project',
+                baseWikiCommit: 'a'.repeat(40),
+                title: 'Sample proposal',
+                summary: 'Update sample',
+                status: 'pending_review',
+                createdAt: 1715000000000,
+                operations: [
+                  { op: 'update', path: page.path, content: 'Sample update' },
+                ],
+              },
+            ]);
+          case 'knowledge:getPage':
+            return Promise.resolve({
+              ...page,
+              body: 'Sample body',
+              content: 'Sample body',
+              frontmatter: {},
+            });
+          case 'metaAgent:list':
+            return Promise.resolve([]);
+          default:
+            return standardInvoke(channel, request);
+        }
+      });
+      render(
+        <TasksPanel
+          workspaceId={null}
+          projectId="dev-project"
+          requestedTab="knowledge"
+        />,
+      );
+      if (view === 'page') {
+        fireEvent.click(await screen.findByText(page.title));
+        expect(await screen.findByTestId('knowledge-page')).toHaveTextContent(
+          'Sample body',
+        );
+      } else {
+        fireEvent.click(await screen.findByTestId(`knowledge-view-${view}`));
+        expect(
+          await screen.findByText(
+            view === 'history' ? 'Sample revision' : 'Sample proposal',
+          ),
+        ).toBeVisible();
+        expect(
+          screen.queryByRole('button', { name: /approve changes|reject/i }),
+        ).not.toBeInTheDocument();
+      }
+      const settings = render(<SettingsPanel initialProjectId="dev-project" />);
+      fireEvent.click(await screen.findByTestId('repo-settings-tab-knowledge'));
+      let loseReply!: (reason: Error) => void;
+      nextProjectWrite.mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            loseReply = reject;
+          }),
+      );
+      nextProjectRead.mockResolvedValueOnce({
+        settings: EFFECTIVE,
+        provenance: { 'knowledge.enabled': 'project-shared' },
+        issues: [],
+      });
+      fireEvent.click(screen.getByTestId('setting-input-knowledge.enabled'));
+      expect(nextProjectWrite).toHaveBeenCalledExactlyOnceWith({
+        projectId: 'dev-project',
+        keyPath: 'knowledge.enabled',
+        value: false,
+      });
+      if (closed) settings.unmount();
+      // The sidecar committed but the renderer received neither acknowledgement nor invalidation.
+      enabled = false;
+      await act(async () =>
+        loseReply(new AppError('internal', 'The save reply was lost.')),
+      );
+      expect(screen.queryByTestId('knowledge-page')).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId('knowledge-proposal-list'),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId('knowledge-history-list'),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('tablist', { name: 'Knowledge views' }),
+      ).not.toBeInTheDocument();
+      expect(screen.getByText('Knowledge is disabled')).toBeVisible();
+      expect(nextProjectWrite).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('never expands Knowledge controls to a registered project via the window grant alone', async () => {
+    const { nextProjectList, forbidden } = installDisposableApi(false, true);
+    const registered = {
+      ...FIXTURE_PROJECT,
+      id: '19000000-0000-7000-8000-000000000000',
+      name: 'Registered fixture',
+      repoPath: 'synthetic://dev-shell/project-registration',
+    };
+    nextProjectList.mockResolvedValue([FIXTURE_PROJECT, registered]);
+    render(<SettingsPanel initialProjectId={registered.id} />);
+    fireEvent.click(await screen.findByTestId('repo-settings-tab-knowledge'));
+    expect(
+      screen.queryByTestId('repo-knowledge-layer'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('setting-input-knowledge.enabled'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('setting-input-knowledge.search.provider'),
+    ).not.toBeInTheDocument();
+    expect(forbidden).not.toHaveBeenCalled();
+  });
+
+  it('opens the fixture Actions shortcut and supports both reviewed delegation layers', async () => {
+    const { invoke, forbidden } = installDisposableApi();
+    render(<SettingsPanel initialProjectId="dev-project" />);
+    const mode = await screen.findByTestId('repo-run-mode');
+    expect(mode).toHaveValue('single');
+    expect(screen.queryByText('Other Project')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('repo-setup-script')).not.toBeInTheDocument();
+    fireEvent.change(mode, { target: { value: 'concurrent' } });
+    await waitFor(() =>
+      expect(
+        screen.getByTestId('repo-actions-run-mode-source'),
+      ).toHaveAttribute('data-layer', 'project-shared'),
+    );
+    expect(invoke).toHaveBeenCalledWith('settings:setProject', {
+      projectId: 'dev-project',
+      keyPath: 'scripts.run_mode',
+      value: 'concurrent',
+    });
+
+    fireEvent.click(screen.getByTestId('repo-settings-tab-delegation'));
+    const layer = screen.getByTestId('repo-delegation-layer');
+    expect(layer).toHaveValue('project-shared');
+    const threshold = screen.getByTestId(
+      'setting-input-delegation.bulkReader.minLines',
+    );
+    fireEvent.change(threshold, { target: { value: '550' } });
+    fireEvent.blur(threshold);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('settings:setProjectLayer', {
+        projectId: 'dev-project',
+        layer: 'project-shared',
+        keyPath: 'delegation.bulkReader.minLines',
+        value: 550,
+      }),
+    );
+    fireEvent.change(layer, { target: { value: 'project-local' } });
+    fireEvent.change(
+      screen.getByTestId('setting-input-delegation.bulkReader.minLines'),
+      { target: { value: '850' } },
+    );
+    fireEvent.blur(
+      screen.getByTestId('setting-input-delegation.bulkReader.minLines'),
+    );
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('settings:setProjectLayer', {
+        projectId: 'dev-project',
+        layer: 'project-local',
+        keyPath: 'delegation.bulkReader.minLines',
+        value: 850,
+      }),
+    );
+    expect(
+      screen.queryByRole('button', { name: 'Recheck CLIs' }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('repo-settings-tab-knowledge'));
+    const knowledge = screen.getByRole('tabpanel', {
+      name: 'Project knowledge',
+    });
+    expect(knowledge).toHaveTextContent('Knowledge is off.');
+    expect(
+      within(knowledge).queryByRole('switch', {
+        name: 'Enable project knowledge wiki',
+      }),
+    ).not.toBeInTheDocument();
+    expect(within(knowledge).getByText(/extract/i)).toBeVisible();
+    fireEvent.click(screen.getByTestId('repo-settings-tab-jira'));
+    expect(screen.getByTestId('repo-settings-tab-jira')).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(forbidden).not.toHaveBeenCalled();
+  });
+
+  it('keeps the last good User snapshot on failure and recovers with a valid save', async () => {
+    const { nextUserWrite } = installDisposableApi();
+    nextUserWrite.mockRejectedValueOnce(
+      new AppError('invalid_input', 'Preference could not be saved'),
+    );
+    render(<SettingsPanel />);
+    fireEvent.click(await screen.findByTestId('settings-nav-appearance'));
+    const select = await screen.findByTestId('setting-input-appearance.theme');
+    fireEvent.change(select, { target: { value: 'light' } });
+    expect(await screen.findByTestId('settings-error')).toHaveTextContent(
+      'Preference could not be saved',
+    );
+    expect(select).toHaveValue('dark');
+    fireEvent.change(select, { target: { value: 'light' } });
+    await waitFor(() => expect(select).toHaveValue('light'));
+    expect(screen.queryByTestId('settings-error')).not.toBeInTheDocument();
+  });
+
+  it('ignores a superseded User read after a later save', async () => {
+    const { nextEffectiveRead, listeners } = installDisposableApi();
+    render(<SettingsPanel />);
+    fireEvent.click(await screen.findByTestId('settings-nav-appearance'));
+    const select = await screen.findByTestId('setting-input-appearance.theme');
+    let staleRead: (settings: EffectiveSettings) => void = () => {};
+    nextEffectiveRead.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          staleRead = resolve;
+        }),
+    );
+    act(() => {
+      for (const listener of listeners) listener({});
+    });
+    fireEvent.change(select, { target: { value: 'light' } });
+    await waitFor(() => expect(select).toHaveValue('light'));
+    await act(async () => {
+      staleRead(EFFECTIVE);
+    });
+    expect(select).toHaveValue('light');
+  });
+
+  it('reads a committed project value after a lost reply without retrying the write', async () => {
+    const { invoke, nextProjectRead, nextProjectWrite } =
+      installDisposableApi();
+    render(<SettingsPanel initialProjectId="dev-project" />);
+    const mode = await screen.findByTestId('repo-run-mode');
+    expect(mode).toHaveValue('single');
+    expect(nextProjectRead).toHaveBeenCalledOnce();
+    nextProjectWrite.mockRejectedValueOnce(
+      new AppError('internal', 'The save reply was lost.'),
+    );
+    nextProjectRead.mockResolvedValueOnce({
+      settings: {
+        ...EFFECTIVE,
+        scripts: { ...EFFECTIVE.scripts, run_mode: 'concurrent' },
+      },
+      provenance: { 'scripts.run_mode': 'project-shared' },
+      issues: [],
+    });
+
+    fireEvent.change(mode, { target: { value: 'concurrent' } });
+
+    await waitFor(() =>
+      expect(screen.getByTestId('repo-run-mode')).toHaveValue('concurrent'),
+    );
+    expect(screen.getByTestId('repo-actions-run-mode-source')).toHaveAttribute(
+      'data-layer',
+      'project-shared',
+    );
+    expect(
+      within(screen.getByTestId('repo-settings-content')).getByText(
+        /could not confirm|reply was lost/i,
+      ),
+    ).toBeVisible();
+    expect(nextProjectWrite).toHaveBeenCalledOnce();
+    expect(nextProjectRead).toHaveBeenCalledTimes(2);
+    expect(invoke).toHaveBeenLastCalledWith('settings:getProject', {
+      projectId: 'dev-project',
+    });
+  });
+
+  it('copies an effective local delegation value to the shared layer without replacing the override', async () => {
+    const { invoke, nextProjectRead, nextProjectWrite } =
+      installDisposableApi();
+    const overridden: ProjectSettingsSnapshot = {
+      settings: {
+        ...EFFECTIVE,
+        delegation: {
+          ...EFFECTIVE.delegation,
+          bulkReader: { ...EFFECTIVE.delegation.bulkReader, minLines: 850 },
+        },
+      },
+      provenance: { 'delegation.bulkReader.minLines': 'project-local' },
+      issues: [],
+    };
+    nextProjectRead.mockResolvedValueOnce(overridden);
+    nextProjectWrite.mockResolvedValueOnce(overridden);
+    render(<SettingsPanel initialProjectId="dev-project" />);
+    fireEvent.click(await screen.findByTestId('repo-settings-tab-delegation'));
+    const layer = screen.getByTestId('repo-delegation-layer');
+    const row = screen.getByTestId(
+      'setting-row-delegation.bulkReader.minLines',
+    );
+    const actionName =
+      'Use local value for Bulk reader minimum lines in project shared';
+    expect(layer).toHaveValue('project-shared');
+    expect(
+      within(row).getByTestId('setting-input-delegation.bulkReader.minLines'),
+    ).toHaveValue(850);
+    expect(within(row).getByTestId('provenance-badge')).toHaveAttribute(
+      'data-layer',
+      'project-local',
+    );
+    expect(nextProjectWrite).not.toHaveBeenCalled();
+
+    fireEvent.change(layer, { target: { value: 'project-local' } });
+    expect(
+      screen.queryByRole('button', { name: actionName }),
+    ).not.toBeInTheDocument();
+    fireEvent.change(layer, { target: { value: 'project-shared' } });
+    fireEvent.click(screen.getByRole('button', { name: actionName }));
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('settings:setProjectLayer', {
+        projectId: 'dev-project',
+        layer: 'project-shared',
+        keyPath: 'delegation.bulkReader.minLines',
+        value: 850,
+      }),
+    );
+    expect(nextProjectWrite).toHaveBeenCalledOnce();
+    expect(
+      within(row).getByTestId('setting-input-delegation.bulkReader.minLines'),
+    ).toHaveValue(850);
+    expect(within(row).getByTestId('provenance-badge')).toHaveAttribute(
+      'data-layer',
+      'project-local',
+    );
+  });
+
+  it('does not apply a delayed project reply after leaving and reopening Projects', async () => {
+    const { nextProjectWrite } = installDisposableApi();
+    let staleReply: (snapshot: ProjectSettingsSnapshot) => void = () => {};
+    nextProjectWrite.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          staleReply = resolve;
+        }),
+    );
+    render(<SettingsPanel initialProjectId="dev-project" />);
+    fireEvent.change(await screen.findByTestId('repo-run-mode'), {
+      target: { value: 'concurrent' },
+    });
+    expect(nextProjectWrite).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: 'User' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Projects' }));
+    expect(await screen.findByTestId('repo-run-mode')).toHaveValue('single');
+    await act(async () =>
+      staleReply({
+        settings: {
+          ...EFFECTIVE,
+          scripts: { ...EFFECTIVE.scripts, run_mode: 'concurrent' },
+        },
+        provenance: { 'scripts.run_mode': 'project-shared' },
+        issues: [],
+      }),
+    );
+    expect(screen.getByTestId('repo-run-mode')).toHaveValue('single');
+    expect(screen.getByTestId('repo-actions-run-mode-source')).toHaveAttribute(
+      'data-layer',
+      'default',
+    );
+  });
 });
 
 describe('SettingsPanel rendering', () => {
@@ -880,6 +2269,41 @@ describe('SettingsPanel writes', () => {
     expect(screen.getByTestId('jira-login')).toHaveTextContent('Sign in again');
   });
 
+  it('preserves the Electron Jira refresh, terminal, busy state, errors and post-logout status read', async () => {
+    const { api } = installApi();
+    render(<SettingsPanel />);
+    const nav = await screen.findByTestId('settings-nav-integrations');
+    expect(api.invoke).not.toHaveBeenCalledWith('jira:cliStatus', undefined);
+    fireEvent.click(nav);
+    const login = await screen.findByTestId('jira-login');
+    expect(screen.queryByTestId('offline-integrations')).toBeNull();
+    fireEvent.click(login);
+    expect(screen.getByTestId('settings-login-terminal')).toHaveTextContent(
+      'jira:default',
+    );
+    const refresh = screen.getByTestId('jira-auth-refresh');
+    const logout = screen.getByTestId('jira-logout');
+    api.invoke.mockRejectedValueOnce(new Error('fixture unavailable'));
+    fireEvent.click(refresh);
+    for (const button of [login, refresh, logout])
+      expect(button).toBeDisabled();
+    expect(await screen.findByTestId('jira-auth-error')).toHaveTextContent(
+      'fixture unavailable',
+    );
+    api.invoke
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ available: false, authenticated: false });
+    fireEvent.click(logout);
+    expect(
+      await screen.findByRole('link', { name: 'Install ACLI' }),
+    ).toBeVisible();
+    expect(screen.queryByTestId('jira-auth-error')).toBeNull();
+    expect(api.invoke.mock.calls.slice(-2)).toEqual([
+      ['jira:logout', undefined],
+      ['jira:cliStatus', undefined],
+    ]);
+  });
+
   it('validates and saves repository Jira project keys', async () => {
     const { api } = installApi();
     render(<SettingsPanel />);
@@ -1269,12 +2693,16 @@ describe('SettingsPanel writes', () => {
     const { api } = installApi();
     render(<SettingsPanel />);
 
+    fireEvent.change(await screen.findByTestId('settings-search'), {
+      target: { value: 'Chrome' },
+    });
     fireEvent.click(await screen.findByTestId('settings-nav-agents'));
-    const toggle = await screen.findByTestId(
-      'setting-input-agent.claudeChromeEnabled',
-    );
+    const toggle = await screen.findByRole('switch', {
+      name: 'Disable built-in browser',
+    });
+    expect(toggle).toHaveAccessibleDescription(/Claude in Chrome/);
     expect(toggle).not.toBeChecked();
-    fireEvent.click(toggle);
+    fireEvent.keyDown(toggle, { key: ' ' });
 
     await waitFor(() =>
       expect(api.invoke).toHaveBeenCalledWith('settings:set', {

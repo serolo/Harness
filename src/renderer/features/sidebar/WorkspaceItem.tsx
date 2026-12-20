@@ -32,6 +32,7 @@ import type { WorkspaceJiraIssue } from '@shared/jira';
 import type { Workspace, WorkspaceStatus } from '@shared/models';
 import type { JiraStatusColorRule } from '@shared/settings';
 import { invoke } from '@renderer/ipc';
+import { getRendererTransport } from '@renderer/ipc/transport';
 import { useWorkspacesStore } from '@renderer/stores/workspaces';
 import { useWorkspaceCreationStore } from '@renderer/stores/workspaceCreation';
 import { useWorkspaceArchiveStore } from '@renderer/stores/workspaceArchive';
@@ -47,6 +48,8 @@ import { jiraStatusPresentation } from '@renderer/features/jira/statusPresentati
 import { useProjectJiraSettings } from '@renderer/features/jira/useProjectJiraSettings';
 import {
   archiveWorkspaceWithConfirmation,
+  reportWorkspaceLifecycleError,
+  restoreWorkspaceWithConfirmation,
   workspaceDeepLink,
 } from '@renderer/features/workspace/actions';
 import { StatusBadge } from './StatusBadge';
@@ -209,6 +212,7 @@ export interface WorkspaceItemProps {
   workspace: Workspace;
   isSelected: boolean;
   onSelect: (id: string) => void;
+  readOnly?: boolean;
   /** Reports confirmed live PR state so the project list can reorder reactively. */
   onPullRequestOpenChange?: (workspaceId: string, isOpen: boolean) => void;
 }
@@ -222,6 +226,7 @@ export function WorkspaceItem({
   isSelected,
   onSelect,
   onPullRequestOpenChange,
+  readOnly = false,
 }: WorkspaceItemProps): React.JSX.Element {
   const queryClient = useQueryClient();
   const upsertWorkspace = useWorkspacesStore((state) => state.upsertWorkspace);
@@ -236,14 +241,17 @@ export function WorkspaceItem({
       state.current.status === 'running',
   );
   const isArchived = workspace.status === 'archived';
+  const archiveOnly =
+    workspace.location === 'project' &&
+    getRendererTransport().disposableSettings === true;
   const { data: pullRequest } = useWorkspacePr({
-    workspaceId: isArchived ? null : workspace.id,
+    workspaceId: readOnly || isArchived || archiveOnly ? null : workspace.id,
     branch: workspace.branch,
     prNumber: workspace.prNumber,
     poll: isSelected,
   });
   const jiraSettings = useProjectJiraSettings(
-    workspace.jiraIssue ? workspace.projectId : null,
+    !readOnly && workspace.jiraIssue ? workspace.projectId : null,
   );
   useEffect(() => {
     if (pullRequest === undefined) return;
@@ -280,8 +288,7 @@ export function WorkspaceItem({
     try {
       if (await archiveWorkspaceWithConfirmation(workspace)) invalidate();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      window.alert(`Failed to archive workspace: ${msg}`);
+      reportWorkspaceLifecycleError('archive', err);
     }
   }
 
@@ -313,7 +320,7 @@ export function WorkspaceItem({
 
   function handleSelect(): void {
     onSelect(workspace.id);
-    if (workspace.isUnread) {
+    if (!readOnly && !archiveOnly && workspace.isUnread) {
       void updateWorkspace({ isUnread: false });
     }
   }
@@ -378,18 +385,10 @@ export function WorkspaceItem({
   }
 
   async function handleRestore(): Promise<void> {
-    const ok = window.confirm(
-      workspace.worktreePath
-        ? `Restore workspace "${workspace.name}" using its preserved checkout?`
-        : `Restore workspace "${workspace.name}"? A new worktree will be re-created from the branch.`,
-    );
-    if (!ok) return;
     try {
-      await invoke('workspace:restore', { id: workspace.id });
-      invalidate();
+      if (await restoreWorkspaceWithConfirmation(workspace)) invalidate();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      window.alert(`Failed to restore workspace: ${msg}`);
+      reportWorkspaceLifecycleError('restore', err);
     }
   }
 
@@ -404,7 +403,7 @@ export function WorkspaceItem({
       data-testid="workspace-item"
       data-workspace-id={workspace.id}
       onContextMenu={(event) => {
-        if (isArchived) return;
+        if (readOnly || isArchived) return;
         event.preventDefault();
         setContextOpenedFromActions(false);
         setContextPoint({ x: event.clientX, y: event.clientY });
@@ -478,16 +477,18 @@ export function WorkspaceItem({
         </button>
 
         {isArchived ? (
-          <button
-            type="button"
-            onClick={() => void handleRestore()}
-            className="mr-1.5 rounded-1 p-1.5 text-fg-3 transition-colors duration-fast ease-out hover:bg-bg-3 hover:text-fg-1"
-            data-testid="restore-btn"
-            aria-label={`Restore workspace ${workspace.name}`}
-            title="Restore workspace"
-          >
-            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
+          !readOnly && (
+            <button
+              type="button"
+              onClick={() => void handleRestore()}
+              className="mr-1.5 rounded-1 p-1.5 text-fg-3 transition-colors duration-fast ease-out hover:bg-bg-3 hover:text-fg-1"
+              data-testid="restore-btn"
+              aria-label={`Restore workspace ${workspace.name}`}
+              title="Restore workspace"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )
         ) : isCreating || isArchiving ? null : (
           <div
             className="relative mr-1.5 h-7 w-7 shrink-0"
@@ -503,36 +504,39 @@ export function WorkspaceItem({
                 />
               ) : null}
             </span>
-            <button
-              ref={actionsButtonRef}
-              type="button"
-              onMouseDown={(event) => event.stopPropagation()}
-              onClick={(event) => {
-                event.stopPropagation();
-                if (contextOpenedFromActions && contextPoint !== null) {
-                  closeContextMenu();
-                  return;
-                }
-                const rect = event.currentTarget.getBoundingClientRect();
-                setContextOpenedFromActions(true);
-                setContextPoint({ x: rect.right, y: rect.bottom });
-              }}
-              className={`absolute inset-0 flex items-center justify-center rounded-1 text-fg-3 transition-all duration-fast ease-out hover:bg-bg-3 hover:text-fg-1 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${actionsMenuOpen ? 'opacity-100' : 'opacity-0'}`}
-              data-testid="workspace-more-actions"
-              aria-label={`More actions for workspace ${workspace.name}`}
-              aria-haspopup="menu"
-              aria-expanded={actionsMenuOpen}
-              title="More actions"
-            >
-              <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
+            {!readOnly && (
+              <button
+                ref={actionsButtonRef}
+                type="button"
+                onMouseDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  if (contextOpenedFromActions && contextPoint !== null) {
+                    closeContextMenu();
+                    return;
+                  }
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  setContextOpenedFromActions(true);
+                  setContextPoint({ x: rect.right, y: rect.bottom });
+                }}
+                className={`absolute inset-0 flex items-center justify-center rounded-1 text-fg-3 transition-all duration-fast ease-out hover:bg-bg-3 hover:text-fg-1 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${actionsMenuOpen ? 'opacity-100' : 'opacity-0'}`}
+                data-testid="workspace-more-actions"
+                aria-label={`More actions for workspace ${workspace.name}`}
+                aria-haspopup="menu"
+                aria-expanded={actionsMenuOpen}
+                title="More actions"
+              >
+                <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
           </div>
         )}
       </div>
 
-      {contextPoint ? (
+      {!readOnly && contextPoint ? (
         <WorkspaceContextMenu
           workspace={workspace}
+          archiveOnly={archiveOnly}
           point={contextPoint}
           onClose={closeContextMenu}
           autoFocus={contextOpenedFromActions}
@@ -553,7 +557,7 @@ export function WorkspaceItem({
         />
       ) : null}
 
-      {renameOpen ? (
+      {!readOnly && renameOpen ? (
         <RenameWorkspaceDialog
           workspace={workspace}
           draft={renameDraft}

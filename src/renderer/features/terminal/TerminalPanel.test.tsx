@@ -9,6 +9,7 @@ import {
 } from '@testing-library/react';
 
 import type { TerminalActionInfo, WorkspaceStartupChunk } from '@shared/ipc';
+import * as rendererTransport from '@renderer/ipc/transport';
 import { useWorkspaceArchiveStore } from '@renderer/stores/workspaceArchive';
 import { useWorkspaceCreationStore } from '@renderer/stores/workspaceCreation';
 import { TerminalPanel } from './TerminalPanel';
@@ -85,6 +86,58 @@ function panel(workspaceId = 'ws1') {
 }
 
 describe('TerminalPanel', () => {
+  it.each(['same', 'replaced'])(
+    'checks PTY identity after cancelling and reopening a disposable close dialog (%s PTY)',
+    async (identity) => {
+      const api = (window as unknown as { api: ApiStub }).api;
+      vi.spyOn(rendererTransport, 'getRendererTransport').mockReturnValue({
+        disposableSettings: true,
+        invoke: api.invoke as rendererTransport.RendererTransport['invoke'],
+        onEvent: vi.fn(),
+        subscribeStream: vi.fn(),
+        getPathForFile: vi.fn(),
+      });
+      render(panel());
+      const close = await screen.findByRole('button', { name: 'Close Local' });
+      const tabId = useTerminalStore.getState().tabsByWorkspace.ws1[0]!.id;
+      const ptyId = '01234567-1234-4567-8123-012345678901';
+      let detach = attachTerminalPty(tabId, ptyId);
+      try {
+        fireEvent.click(close);
+        expect(api.invoke).not.toHaveBeenCalled();
+        fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+        expect(api.invoke).not.toHaveBeenCalled();
+        expect(screen.getByRole('tab', { name: 'Local' })).toBeVisible();
+        fireEvent.click(close);
+        if (identity === 'replaced') {
+          detach();
+          detach = attachTerminalPty(
+            tabId,
+            '01234567-1234-4567-8123-012345678902',
+          );
+        }
+        api.invoke.mockResolvedValueOnce(true);
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: 'Terminate' }));
+        });
+        if (identity === 'replaced') {
+          expect(api.invoke).not.toHaveBeenCalled();
+          expect(screen.getByRole('tab', { name: 'Local' })).toBeVisible();
+        } else {
+          expect(api.invoke).toHaveBeenCalledTimes(1);
+          expect(api.invoke).toHaveBeenCalledWith('pty:requestClose', {
+            ptyId,
+          });
+          expect(
+            screen.queryByRole('tab', { name: 'Local' }),
+          ).not.toBeInTheDocument();
+        }
+      } finally {
+        detach();
+      }
+    },
+  );
+
   it('reserves automatic workspace lifecycle scripts while they run outside terminal tabs', async () => {
     const api = (window as unknown as { api: ApiStub }).api;
     api.invoke.mockResolvedValue([

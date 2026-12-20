@@ -1,0 +1,183 @@
+name: Tauri Native Intel Proof
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-intel:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.12.0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+
+      - name: Verify native Intel host and proof source
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = x86_64
+          test "$(node -p 'process.arch')" = x64
+          test "$(rustc --print host-tuple)" = x86_64-apple-darwin
+          for key in hw.optional.arm64 sysctl.proc_translated; do
+            value=$(/usr/sbin/sysctl -in "$key")
+            test -z "$value" || test "$value" = 0
+          done
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          test ! -e src-tauri
+
+      - name: Run packaged scope and updater proof
+        run: |
+          set -euo pipefail
+          umask 077
+          root=$(mktemp -d "$RUNNER_TEMP/harness-tauri13.XXXXXX")
+          trap 'rm -r -- "$root"' EXIT
+          stage=prepare
+          report_failure() {
+            printf '::error::Tauri Intel proof failed at %s\n' "$stage"
+          }
+          trap report_failure ERR
+          mkdir "$root/tmp"
+          export TMPDIR="$root/tmp"
+          export CARGO_TARGET_DIR="$root/target"
+          export HARNESS_TAURI_PROMOTION_SOURCE_COMMIT="$GITHUB_SHA"
+          stage=install
+          npm ci >"$root/install.log" 2>&1
+
+          stage=package
+          /usr/bin/sips -z 512 512 build/icon.png \
+            --out spikes/tauri-read-model/src-tauri/icons/icon.png >"$root/icon.log" 2>&1
+          npm run tauri:promotion:stage -- --target x86_64-apple-darwin >"$root/stage.log" 2>&1
+          npm run tauri:promotion:frontend:build >"$root/frontend.log" 2>&1
+          npm run tauri:promotion:build -- --target x86_64-apple-darwin --no-sign >"$root/package.log" 2>&1
+          app="$CARGO_TARGET_DIR/x86_64-apple-darwin/release/bundle/macos/Harness Tauri Promotion Proof.app"
+          executable="$app/Contents/MacOS/harness-tauri-promotion-spike"
+          node_sidecar="$app/Contents/MacOS/harness-promotion-node"
+          modules="$app/Contents/Resources/promotion/node_modules"
+
+          stage=package-inventory
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")" = \
+            com.serolo.harness.tauri-promotion-proof
+          for binary in "$executable" "$node_sidecar" \
+            "$modules/better-sqlite3/build/Release/better_sqlite3.node" \
+            "$modules/node-pty/build/Release/pty.node" \
+            "$modules/node-pty/build/Release/spawn-helper"; do
+            test -f "$binary"
+            /usr/bin/lipo "$binary" -verify_arch x86_64 >/dev/null 2>&1
+          done
+          find "$app/Contents" -type f -print0 >"$root/inventory"
+          while IFS= read -r -d '' binary; do
+            [[ "$binary" != "$executable" ]] || continue
+            if [[ "$(/usr/bin/file -b "$binary")" == *Mach-O* ]]; then
+              /usr/bin/lipo "$binary" -verify_arch x86_64 >/dev/null 2>&1
+              /usr/bin/codesign --force --sign - --timestamp=none "$binary" >>"$root/sign.log" 2>&1
+              /usr/bin/codesign --verify --strict "$binary" >>"$root/sign.log" 2>&1
+            fi
+          done <"$root/inventory"
+          /usr/bin/codesign --force --sign - --timestamp=none "$app" >>"$root/sign.log" 2>&1
+          /usr/bin/codesign --verify --deep --strict "$app" >>"$root/sign.log" 2>&1
+          test "$("$node_sidecar" -p '[process.version, process.arch, process.versions.modules].join(" ")')" = \
+            'v22.12.0 x64 127'
+          executable_sha=$(/usr/bin/shasum -a 256 <"$executable" | cut -d ' ' -f 1)
+
+          stage=package-smoke
+          node scripts/tauri-promotion-smoke.mjs --scenario all --app "$app" \
+            >"$root/package-result.json" 2>"$root/smoke.log"
+          node --import tsx scripts/benchmark-desktop.ts --runtime tauri --app "$app" \
+            --scenario cold-start --samples 1 --smoke >"$root/webkit.log" 2>&1
+          residue=$(find "$TMPDIR" -mindepth 1 -maxdepth 1 \
+            \( -name 'harness-tauri-promotion-smoke-*' -o -name 'harness-desktop-bench-*' \) -print)
+          test -z "$residue"
+          rm -r -- "$CARGO_TARGET_DIR"
+
+          stage=real-updater
+          darwin_tmp=$(cd "$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)" && pwd -P)
+          updater_roots() {
+            find "$darwin_tmp" -mindepth 1 -maxdepth 1 -name 'harness-tauri-real-update-*' -print | LC_ALL=C sort
+          }
+          updater_processes() {
+            # Observe new proof and WebKit processes on the dedicated job VM without signaling them.
+            ps -axo pid=,comm= | awk '
+              /(^|[ \/])(harness-tauri-promotion-spike|harness-promotion-node|com\.apple\.WebKit\.(WebContent|Networking|GPU))$/ {
+                print $1
+              }' | LC_ALL=C sort -u
+          }
+          updater_roots >"$root/update-before"
+          updater_processes >"$root/processes-before"
+          node scripts/tauri-real-update-smoke.mjs >"$root/update-result.json" 2>"$root/update.log"
+          updater_roots >"$root/update-after"
+          cmp -s "$root/update-before" "$root/update-after"
+          for attempt in {1..10}; do
+            updater_processes >"$root/processes-after"
+            residue=$(LC_ALL=C comm -13 "$root/processes-before" "$root/processes-after")
+            [[ -n "$residue" ]] || break
+            sleep 1
+          done
+          test -z "$residue"
+
+          stage=evidence
+          node --input-type=module - "$root" "$executable_sha" >>"$GITHUB_STEP_SUMMARY" 2>"$root/evidence.log" <<'NODE'
+          import assert from 'node:assert/strict';
+          import { execFileSync } from 'node:child_process';
+          import { createHash } from 'node:crypto';
+          import { readFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          import { assertPromotionSmokeResult } from './scripts/tauri-promotion-smoke.mjs';
+
+          const [root, executableSha256] = process.argv.slice(2);
+          const readResult = (name) => JSON.parse(readFileSync(join(root, name), 'utf8'));
+          const smoke = assertPromotionSmokeResult(readResult('package-result.json'));
+          assert.equal(smoke.scenario, 'all');
+          assert.equal(smoke.architecture, 'x64');
+          const throughputSha256 = createHash('sha256').update('H\n'.repeat(5 * 1024 * 1024)).digest('hex');
+          assert.equal(smoke.throughputSha256, throughputSha256);
+          assert.match(executableSha256, /^[a-f0-9]{64}$/u);
+          assert.match(process.env.GITHUB_SHA, /^[a-f0-9]{40}$/u);
+          const macos = execFileSync('/usr/bin/sw_vers', ['-productVersion'], { encoding: 'utf8' }).trim();
+          assert.match(macos, /^\d+(?:\.\d+){1,2}$/u);
+          const rust = execFileSync('rustc', ['--version'], { encoding: 'utf8' }).split(' ')[1];
+          assert.match(rust, /^\d+\.\d+\.\d+$/u);
+          const sha256 = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+          const updater = readResult('update-result.json');
+          assert.deepEqual(updater, {
+            schemaVersion: 1, status: 'passed', architecture: 'x64',
+            realUpdaterInstallProven: true, failedUpdatesRejected: 12, profileUnchanged: true,
+            interruptionObserved: true, updatedVersionRelaunched: true, knownGoodRecovered: true,
+          });
+          const evidence = {
+            sourceCommit: process.env.GITHUB_SHA,
+            executableSha256,
+            macos,
+            rust,
+            node: process.version,
+            nodeAbi: 127,
+            lockfiles: {
+              electron: sha256('package-lock.json'),
+              sidecar: sha256('spikes/tauri-promotion/sidecar/package-lock.json'),
+              rust: sha256('spikes/tauri-promotion/src-tauri/Cargo.lock'),
+            },
+            smoke,
+            webKitCleanupSmoke: true,
+            updater,
+            updaterFixtureRemoved: true,
+            updaterProcessesGone: true,
+            controlledPerformance: 'pending',
+            productionTauri: 'no-go',
+          };
+          console.log('### Disposable Intel validation\n\n```json');
+          console.log(JSON.stringify(evidence, null, 2));
+          console.log('```');
+          NODE

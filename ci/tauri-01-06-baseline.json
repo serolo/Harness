@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "baseline": "tauri-01-06",
+  "scopes": [
+    {
+      "root": "spikes/tauri-shell",
+      "fileCount": 31,
+      "sha256": "14a3806fe223069c494c350109ca93c92f82b54bfe6e8cbec2a3599a4666f7ac"
+    },
+    {
+      "root": "spikes/tauri-sidecar",
+      "fileCount": 105,
+      "sha256": "ceac8a0f84b8144fcfca4a6ea9327c791e30585a59acdddf5f427d8fd88003df"
+    },
+    {
+      "root": "spikes/tauri-read-model",
+      "fileCount": 79,
+      "sha256": "7afe19fe3acd2edf540ed823b0ad6f8bf14406430cc96320e8a48c4bef58f426"
+    },
+    {
+      "root": "spikes/tauri-promotion",
+      "fileCount": 29,
+      "sha256": "6f1df09ddd352b5bf836345c66c1cecdc6c0e137abe637991d59b3c81bc3bf1c"
+    },
+    {
+      "root": "spikes/tauri-dev-shell",
+      "fileCount": 20,
+      "sha256": "3914d48948035d1939634775f6f10ad9d9a20c15b3d48e66d3b2d78fe80d51ad"
+    }
+  ]
+}

@@ -66,7 +66,7 @@ export function RunPanel({ workspaceId }: RunPanelProps): React.JSX.Element {
         <div className="flex flex-col gap-2">
           {scripts.map((script) => {
             const view = runs[script.name];
-            const running = view?.status === 'running' || script.running;
+            const running = view ? view.status !== 'exited' : script.running;
             return (
               <div key={script.name} className="flex flex-col gap-1">
                 <div className="flex items-center gap-2">

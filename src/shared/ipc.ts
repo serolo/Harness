@@ -1493,3 +1493,21 @@ export interface TerminalActionInfo {
   /** Saved groups, in project settings. Lifecycle actions never have groups. */
   groups?: string[];
 }
+
+import type { BrowserRequest, BrowserScope, BrowserState } from './browser';
+
+// Embedded validation browser. Only the owning window receives state updates.
+export interface Commands {
+  'browser:control': {
+    req: BrowserRequest;
+    res: void;
+  };
+}
+export interface Events {
+  'browser:state': BrowserScope & BrowserState;
+  'browser:reveal': {
+    workspaceId: string;
+    contextId: string;
+    requestId: string;
+  };
+}

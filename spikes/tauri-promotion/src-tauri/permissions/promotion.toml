@@ -1,0 +1,9 @@
+[[permission]]
+identifier = "allow-promotion-status"
+description = "Allows the disposable promotion proof status command."
+commands.allow = ["promotion_status"]
+
+[[permission]]
+identifier = "allow-promotion-run-proof"
+description = "Allows the bounded synthetic promotion proof command."
+commands.allow = ["promotion_run_proof"]

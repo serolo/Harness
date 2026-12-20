@@ -40,14 +40,16 @@ function invokedSkill(
 
 export function UserMessage({
   text,
+  literal = false,
   slashCommands = [],
   harness,
 }: {
   text: string;
+  literal?: boolean;
   slashCommands?: readonly SlashCommand[];
   harness?: HarnessId;
 }): React.JSX.Element {
-  const skill = invokedSkill(text, slashCommands, harness);
+  const skill = literal ? null : invokedSkill(text, slashCommands, harness);
 
   return (
     <div className="flex min-w-0 justify-end" data-testid="chat-user-message">
@@ -55,32 +57,38 @@ export function UserMessage({
         className="min-w-0 w-fit max-w-[82%] rounded-3 bg-bg-3 px-4 py-3 text-fg-1 [overflow-wrap:anywhere] [&>p:first-child]:mt-0 [&>p:last-child]:mb-0"
         data-testid="chat-user-message-bubble"
       >
-        <Markdown
-          text={text}
-          leadingInlineSubstitution={
-            skill === null
-              ? undefined
-              : {
-                  text: skill.invocation,
-                  replacement: (
-                    <Tooltip
-                      content={<SlashCommandDetails command={skill.command} />}
-                      side="bottom"
-                      asChild
-                    >
-                      <button
-                        type="button"
-                        className="rounded-1 bg-accent/10 px-0.5 font-mono text-link underline decoration-link/40 underline-offset-2 transition-colors hover:bg-accent/15 hover:text-link-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
-                        data-testid="chat-skill-invocation"
-                        aria-label={`View skill details for ${skill.invocation}`}
+        {literal ? (
+          <p className="whitespace-pre-wrap">{text}</p>
+        ) : (
+          <Markdown
+            text={text}
+            leadingInlineSubstitution={
+              skill === null
+                ? undefined
+                : {
+                    text: skill.invocation,
+                    replacement: (
+                      <Tooltip
+                        content={
+                          <SlashCommandDetails command={skill.command} />
+                        }
+                        side="bottom"
+                        asChild
                       >
-                        {skill.invocation}
-                      </button>
-                    </Tooltip>
-                  ),
-                }
-          }
-        />
+                        <button
+                          type="button"
+                          className="rounded-1 bg-accent/10 px-0.5 font-mono text-link underline decoration-link/40 underline-offset-2 transition-colors hover:bg-accent/15 hover:text-link-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+                          data-testid="chat-skill-invocation"
+                          aria-label={`View skill details for ${skill.invocation}`}
+                        >
+                          {skill.invocation}
+                        </button>
+                      </Tooltip>
+                    ),
+                  }
+            }
+          />
+        )}
       </div>
     </div>
   );

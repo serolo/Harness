@@ -20,6 +20,7 @@ import { invoke } from '@renderer/ipc';
 export interface WorkspaceFileTreeProps {
   workspaceId: string;
   onSelectFile: (path: string) => void;
+  disposableReview?: boolean;
 }
 
 type EntriesByPath = Record<string, WorkspaceDirectoryEntry[]>;
@@ -41,6 +42,7 @@ function FileGlyph({
 export function WorkspaceFileTree({
   workspaceId,
   onSelectFile,
+  disposableReview = false,
 }: WorkspaceFileTreeProps): React.JSX.Element {
   const [entriesByPath, setEntriesByPath] = useState<EntriesByPath>({});
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
@@ -78,8 +80,20 @@ export function WorkspaceFileTree({
     setEntriesByPath({});
     setExpanded(new Set());
     setQuery('');
-    void loadDirectory('');
-  }, [loadDirectory]);
+    if (!disposableReview) {
+      void loadDirectory('');
+      return;
+    }
+    // A new disposable listing revokes its predecessor. A StrictMode probe
+    // must never issue a competing read or paint the stale rejection.
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void loadDirectory('');
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadDirectory, disposableReview]);
 
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const visibleEntries = useCallback(

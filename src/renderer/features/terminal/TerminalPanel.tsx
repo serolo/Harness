@@ -20,8 +20,9 @@ import {
   X,
 } from 'lucide-react';
 import type { TerminalActionInfo } from '@shared/ipc';
-import { IconButton } from '@renderer/components/ui';
+import { Button, Dialog, IconButton } from '@renderer/components/ui';
 import { invoke } from '@renderer/ipc';
+import { getRendererTransport } from '@renderer/ipc/transport';
 import { useWorkspaceArchiveStore } from '@renderer/stores/workspaceArchive';
 import { useWorkspaceCreationStore } from '@renderer/stores/workspaceCreation';
 import { subscribeToProjectActionUpdates } from './projectActionUpdates';
@@ -350,23 +351,23 @@ function ActionDivider(): React.JSX.Element {
 export function TerminalPanelActions({
   workspaceId,
   onConfigureActions,
-}: TerminalPanelActionsProps): React.JSX.Element {
+}: TerminalPanelActionsProps): React.JSX.Element | null {
   const openTab = useTerminalStore((state) => state.openTab);
+  // The disposable shell exposes only its separate fixture Run pane.
+  if (getRendererTransport().disposableSettings === true) return null;
 
   return (
-    <>
-      <ProjectActionMenu
-        workspaceId={workspaceId}
-        onConfigure={onConfigureActions}
-        onRun={(action) =>
-          openTab(workspaceId, {
-            title: action.title,
-            actionId: action.id,
-            scriptName: action.scriptName,
-          })
-        }
-      />
-    </>
+    <ProjectActionMenu
+      workspaceId={workspaceId}
+      onConfigure={onConfigureActions}
+      onRun={(action) =>
+        openTab(workspaceId, {
+          title: action.title,
+          actionId: action.id,
+          scriptName: action.scriptName,
+        })
+      }
+    />
   );
 }
 
@@ -389,6 +390,11 @@ export function TerminalPanel({
   const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
   const sessionMenuRef = useRef<HTMLDivElement>(null);
   const closeRequests = useRef(new Set<string>());
+  const [pendingClose, setPendingClose] = useState<{
+    workspaceId: string;
+    tabId: string;
+    ptyId: string;
+  }>();
   const [closeError, setCloseError] = useState<{
     workspaceId: string;
     message: string;
@@ -398,15 +404,40 @@ export function TerminalPanel({
     await invoke('run:stop', { workspaceId: owner, runId });
   }
 
+  function confirmClose(): void {
+    setPendingClose(undefined);
+    if (!pendingClose || pendingClose.workspaceId !== workspaceId) return;
+    const tab = useTerminalStore
+      .getState()
+      .tabsByWorkspace[workspaceId]?.find(
+        (entry) => entry.id === pendingClose.tabId,
+      );
+    if (tab) void requestCloseTab(workspaceId, tab, pendingClose.ptyId);
+  }
+
   async function requestCloseTab(
     owner: string,
     tab: TerminalTabInfo,
+    confirmedPtyId?: string,
   ): Promise<void> {
     const tabId = tab.id;
     if (closeRequests.current.has(tabId)) return;
     setCloseError(undefined);
     const ptyId = getTerminalPty(tabId);
     const runId = tab.startupRun?.runId;
+    if (confirmedPtyId !== undefined && (ptyId !== confirmedPtyId || runId))
+      return;
+    // The disposable shell cannot inspect foreground processes. Always ask
+    // before terminating a live PTY and bind consent to this session only.
+    if (
+      ptyId &&
+      !runId &&
+      confirmedPtyId === undefined &&
+      getRendererTransport().disposableSettings === true
+    ) {
+      setPendingClose({ workspaceId: owner, tabId, ptyId });
+      return;
+    }
     if (!ptyId && !runId) {
       closeTab(owner, tabId);
       return;
@@ -457,9 +488,16 @@ export function TerminalPanel({
     };
   }, [sessionMenuOpen]);
 
-  useEffect(() => setSessionMenuOpen(false), [workspaceId]);
+  useEffect(() => {
+    setSessionMenuOpen(false);
+    setPendingClose(undefined);
+  }, [workspaceId]);
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
+  const pendingTab =
+    pendingClose?.workspaceId === workspaceId
+      ? tabs.find((tab) => tab.id === pendingClose.tabId)
+      : undefined;
   const activeRunTab = activeTab?.actionStatus ? activeTab : null;
   const isAutomatic = useLifecycleActivity(workspaceId);
   const lifecycleBusy = isAutomatic(activeRunTab?.actionId);
@@ -634,6 +672,23 @@ export function TerminalPanel({
         ) : null}
       </div>
 
+      {pendingTab ? (
+        <Dialog
+          title="Close this terminal?"
+          onClose={() => setPendingClose(undefined)}
+          footer={
+            <>
+              <Button onClick={() => setPendingClose(undefined)}>Cancel</Button>
+              <Button variant="danger" onClick={confirmClose}>
+                Terminate
+              </Button>
+            </>
+          }
+        >
+          Closing “{pendingTab.title}” will end its shell and may stop running
+          processes.
+        </Dialog>
+      ) : null}
       {closeError?.workspaceId === workspaceId ? (
         <p role="alert" className="px-3 py-1 text-xs text-danger">
           {closeError.message}

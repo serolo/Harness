@@ -11,6 +11,10 @@
     }
   },
   "references": [{ "path": "./tsconfig.shared.json" }],
-  "include": ["src/main/**/*.ts"],
+  "include": [
+    "src/main/**/*.ts",
+    "src/main/tauri/devShellKnowledgePages.json",
+    "src/main/tauri/devShellKnowledgeActivity.json"
+  ],
   "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx"]
 }

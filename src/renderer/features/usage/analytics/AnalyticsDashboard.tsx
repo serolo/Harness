@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import type {
   LocalAnalyticsDashboard as DashboardData,
+  LocalAnalyticsDashboardQuery,
   LocalAnalyticsDimension,
   LocalAnalyticsPanel,
   LocalAnalyticsPanelData,
@@ -91,15 +92,7 @@ function panelDataForScope(
   return scoped;
 }
 
-export function AnalyticsDashboard({
-  scope,
-  scopeLabel,
-  startAt,
-  endAt,
-  showHeader = true,
-  onTryModel,
-  onOpenFeature,
-}: {
+interface DashboardProps {
   scope: LocalAnalyticsScope;
   scopeLabel: string;
   startAt?: number;
@@ -111,7 +104,165 @@ export function AnalyticsDashboard({
     model: string,
   ) => void;
   onOpenFeature?: (feature: UsageCoachFeature) => void;
-}): React.JSX.Element {
+  overviewOnly?: boolean;
+}
+
+export function AnalyticsDashboard(props: DashboardProps): React.JSX.Element {
+  if (!props.overviewOnly) return <FullDashboard {...props} />;
+
+  const { scope, startAt, endAt } = props;
+  if (
+    scope.kind === 'project' ||
+    (scope.kind === 'workspace' && scope.workspaceId !== 'dev-workspace')
+  ) {
+    return <p role="status">Analytics unavailable for this selection.</p>;
+  }
+  // Changing the range or scope retires the old result before the next
+  // paint. An equivalent scope object from a parent render is still one read.
+  return (
+    <DisposableOverview
+      key={`${scope.kind}:${startAt}:${endAt}`}
+      scope={scope}
+      scopeLabel={props.scopeLabel}
+      showHeader={props.showHeader}
+      startAt={startAt}
+      endAt={endAt}
+    />
+  );
+}
+
+const CAPABILITY_DENIED =
+  'Capability unavailable in the Tauri development shell.';
+
+function DisposableOverview({
+  scope,
+  scopeLabel,
+  showHeader = true,
+  startAt,
+  endAt,
+}: Omit<
+  DashboardProps,
+  'onTryModel' | 'onOpenFeature' | 'overviewOnly'
+>): React.JSX.Element {
+  const [query] = useState<LocalAnalyticsDashboardQuery>(() => {
+    const fallback = defaultRange();
+    return {
+      scope: { ...scope },
+      comparison: scope.kind === 'all' ? 'previous_period' : 'none',
+      startAt: startAt ?? fallback.startAt,
+      endAt: endAt ?? fallback.endAt,
+    };
+  });
+  const [overview, setOverview] = useState<DashboardData | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [closed, setClosed] = useState(false);
+
+  useEffect(() => {
+    if (closed) return;
+    let active = true;
+    const close = (event: Event) => {
+      if (event instanceof PageTransitionEvent && event.persisted) return;
+      active = false;
+      setClosed(true);
+    };
+    window.addEventListener('pagehide', close);
+    window.addEventListener('beforeunload', close);
+    // StrictMode retires its initial setup synchronously. Yield once so only
+    // the surviving setup sends a request, including on an explicit retry.
+    queueMicrotask(() => {
+      if (!active) return;
+      void invoke('observability:dashboard', query)
+        .then((result) => {
+          if (active) setOverview(result);
+        })
+        .catch((reason: unknown) => {
+          if (!active) return;
+          setError(
+            reason instanceof Error && reason.message === CAPABILITY_DENIED
+              ? CAPABILITY_DENIED
+              : 'Analytics could not be loaded.',
+          );
+        });
+    });
+    return () => {
+      active = false;
+      window.removeEventListener('pagehide', close);
+      window.removeEventListener('beforeunload', close);
+    };
+  }, [attempt, closed, query]);
+
+  if (closed)
+    return <p role="alert">Session closed. Relaunch the development shell.</p>;
+  return (
+    <section className="space-y-5" data-testid="analytics-dashboard">
+      <header className="border-b border-border-1 pb-3">
+        {showHeader && (
+          <h2 className="font-display text-xl font-semibold text-fg-1">
+            {scopeLabel}
+          </h2>
+        )}
+        <p className="text-xs font-medium text-fg-2">
+          Synthetic data · Read-only overview
+        </p>
+      </header>
+      <p role="status" aria-live="polite" className="sr-only">
+        {error
+          ? 'Analytics overview failed to load'
+          : overview
+            ? 'Analytics overview loaded'
+            : 'Loading analytics overview'}
+      </p>
+      {error ? (
+        <div
+          role="alert"
+          className="border-l-2 border-danger bg-danger-muted px-4 py-3 text-sm text-danger"
+        >
+          <p>{error}</p>
+          <button
+            type="button"
+            aria-label="Retry overview"
+            className="mt-3 border border-border-1 px-3 py-1.5 text-xs font-medium text-fg-2 hover:border-accent"
+            onClick={() => {
+              setError(null);
+              setAttempt((value) => value + 1);
+            }}
+          >
+            Retry
+          </button>
+        </div>
+      ) : overview ? (
+        <DashboardEvidence overview={overview}>
+          {overview.metrics.some(
+            (metric) => metric.metricId === 'turns.total' && metric.value === 0,
+          ) && (
+            <p className="text-sm text-fg-2">
+              No eligible turns in this period.
+            </p>
+          )}
+          <AnalyticsPanels
+            data={toPanelData(overview, query.scope.kind === 'all')}
+            catalog={overview.catalog}
+          />
+        </DashboardEvidence>
+      ) : (
+        <p className="py-10 text-center text-sm text-fg-3">
+          Loading local analytics…
+        </p>
+      )}
+    </section>
+  );
+}
+
+function FullDashboard({
+  scope,
+  scopeLabel,
+  startAt,
+  endAt,
+  showHeader = true,
+  onTryModel,
+  onOpenFeature,
+}: DashboardProps): React.JSX.Element {
   const fallbackRange = useMemo(defaultRange, []);
   const range = useMemo(
     () => ({
@@ -453,19 +604,7 @@ export function AnalyticsDashboard({
       ) : null}
 
       {overview ? (
-        <>
-          <section
-            className="border-l-2 border-info bg-info-muted px-4 py-3"
-            aria-label="Evidence guide"
-          >
-            <p className="text-xs leading-relaxed text-fg-2">
-              <strong>Measured</strong> values are local facts.{' '}
-              <strong>Estimates</strong> are modeled, not invoices.{' '}
-              <strong>Associations</strong> are correlation, not causation.
-              Missing signals remain unavailable.
-            </p>
-          </section>
-
+        <DashboardEvidence overview={overview}>
           {coachSelected ? (
             <UsageCoachPanel
               data={coach.data}
@@ -541,36 +680,61 @@ export function AnalyticsDashboard({
               onSelect={(traceId) => void selectTrace(traceId)}
             />
           ) : null}
-
-          <section
-            className="border-t border-border-1 pt-4"
-            aria-label="Unavailable provider signals"
-          >
-            <h2 className="font-display text-sm font-semibold text-fg-1">
-              Provider-native limits
-            </h2>
-            <div className="mt-3 grid gap-2 sm:grid-cols-2">
-              {overview.catalog
-                .filter((definition) => definition.evidence === 'unavailable')
-                .slice(0, 6)
-                .map((definition) => (
-                  <div
-                    key={definition.id}
-                    className="border-l-2 border-border-1 pl-3"
-                  >
-                    <p className="text-xs font-medium text-fg-2">
-                      {definition.label}
-                    </p>
-                    <p className="mt-1 text-2xs text-fg-3">
-                      {definition.unavailableReason ??
-                        'Unavailable from the provider.'}
-                    </p>
-                  </div>
-                ))}
-            </div>
-          </section>
-        </>
+        </DashboardEvidence>
       ) : null}
     </section>
+  );
+}
+
+function DashboardEvidence({
+  overview,
+  children,
+}: {
+  overview: DashboardData;
+  children: React.ReactNode;
+}): React.JSX.Element {
+  return (
+    <>
+      <section
+        className="border-l-2 border-info bg-info-muted px-4 py-3"
+        aria-label="Evidence guide"
+      >
+        <p className="text-xs leading-relaxed text-fg-2">
+          <strong>Measured</strong> values are local facts.{' '}
+          <strong>Estimates</strong> are modeled, not invoices.{' '}
+          <strong>Associations</strong> are correlation, not causation. Missing
+          signals remain unavailable.
+        </p>
+      </section>
+
+      {children}
+      <section
+        className="border-t border-border-1 pt-4"
+        aria-label="Unavailable provider signals"
+      >
+        <h2 className="font-display text-sm font-semibold text-fg-1">
+          Provider-native limits
+        </h2>
+        <div className="mt-3 grid gap-2 sm:grid-cols-2">
+          {overview.catalog
+            .filter((definition) => definition.evidence === 'unavailable')
+            .slice(0, 6)
+            .map((definition) => (
+              <div
+                key={definition.id}
+                className="border-l-2 border-border-1 pl-3"
+              >
+                <p className="text-xs font-medium text-fg-2">
+                  {definition.label}
+                </p>
+                <p className="mt-1 text-2xs text-fg-3">
+                  {definition.unavailableReason ??
+                    'Unavailable from the provider.'}
+                </p>
+              </div>
+            ))}
+        </div>
+      </section>
+    </>
   );
 }

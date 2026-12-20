@@ -9,11 +9,13 @@ import { AnalyticsDashboard } from './analytics/AnalyticsDashboard';
 
 export interface UsagePanelProps {
   onClose: () => void;
+  overviewOnly?: boolean;
 }
 
 export interface WorkspaceMetricsPanelProps {
   workspaceId: string;
   workspaceName: string;
+  overviewOnly?: boolean;
   onTryModel?: (harness: HarnessId, model: string) => void;
   onOpenFeature?: (feature: UsageCoachFeature) => void;
 }
@@ -57,10 +59,11 @@ function scopedAnalyticsRange(now = Date.now()): AnalyticsRange {
   };
 }
 
-export function UsagePanel({ onClose }: UsagePanelProps): React.JSX.Element {
-  const [month, setMonth] = useState(
-    () => new Date(new Date().getFullYear(), new Date().getMonth(), 1),
-  );
+export function UsagePanel({
+  onClose,
+  overviewOnly,
+}: UsagePanelProps): React.JSX.Element {
+  const [month, setMonth] = useState(() => shiftMonth(new Date(), 0));
   const request = useMemo(() => monthRequest(month), [month]);
 
   const title = new Intl.DateTimeFormat(undefined, {
@@ -123,6 +126,7 @@ export function UsagePanel({ onClose }: UsagePanelProps): React.JSX.Element {
         data-testid="usage-scroll-area"
       >
         <AnalyticsView
+          overviewOnly={overviewOnly}
           request={request}
           scope={{ kind: 'all' }}
           scopeLabel="Harness usage"
@@ -135,6 +139,7 @@ export function UsagePanel({ onClose }: UsagePanelProps): React.JSX.Element {
 export function WorkspaceMetricsPanel({
   workspaceId,
   workspaceName,
+  overviewOnly,
   onTryModel,
   onOpenFeature,
 }: WorkspaceMetricsPanelProps): React.JSX.Element {
@@ -152,12 +157,15 @@ export function WorkspaceMetricsPanel({
           {workspaceName}
         </p>
         <p className="mt-1 text-2xs uppercase tracking-caps text-fg-3">
-          Last 12 months
+          {overviewOnly
+            ? `Last ${SCOPED_ANALYTICS_DAYS} days`
+            : 'Last 12 months'}
         </p>
       </header>
 
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-4">
         <AnalyticsView
+          overviewOnly={overviewOnly}
           request={request}
           scope={{ kind: 'workspace', workspaceId }}
           scopeLabel={workspaceName}
@@ -173,6 +181,7 @@ export function WorkspaceMetricsPanel({
 function AnalyticsView({
   request,
   scope,
+  overviewOnly,
   scopeLabel,
   showHeader,
   onTryModel,
@@ -180,6 +189,7 @@ function AnalyticsView({
 }: {
   request: AnalyticsRange;
   scope: LocalAnalyticsScope;
+  overviewOnly?: boolean;
   scopeLabel?: string;
   showHeader?: boolean;
   onTryModel?: (harness: HarnessId, model: string) => void;
@@ -195,6 +205,7 @@ function AnalyticsView({
 
   return (
     <AnalyticsDashboard
+      overviewOnly={overviewOnly}
       scope={scope}
       scopeLabel={label}
       startAt={request.startAt}

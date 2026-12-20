@@ -1,0 +1,28 @@
+; Inherited by the staging sidecar and its Git children. No directory write grant.
+(version 1)
+(allow default)
+(deny network-outbound)
+(deny file-write* (subpath "/"))
+(allow file-write* (literal "/dev/null"))
+(allow file-write*
+  (literal (param "A")) (literal (param "B"))
+  (literal (param "ALOCK")) (literal (param "BLOCK")))
+(deny file-read-data (subpath "/"))
+(allow file-read-data
+  (literal (param "NODE"))
+  (subpath (param "APP"))
+  (subpath (param "REPO"))
+  (subpath (param "TREE"))
+  (subpath (param "PROFILE"))
+  (subpath (param "CONTROL"))
+  (subpath "/System") (subpath "/usr/lib") (subpath "/usr/share")
+  (subpath "/usr/bin") (subpath "/Library/Developer")
+  (subpath "/Applications/Xcode.app/Contents/Developer")
+  (subpath "/private/var/db/xcode_select_link")
+  (subpath "/dev") (literal "/private/etc/localtime")
+  (subpath "/private/preboot") (literal "/"))
+(deny process-exec (subpath "/"))
+(allow process-exec
+  (literal (param "NODE")) (literal "/usr/bin/git") (literal "/usr/bin/xcrun")
+  (literal "/Library/Developer/CommandLineTools/usr/bin/git")
+  (literal "/Applications/Xcode.app/Contents/Developer/usr/bin/git"))

@@ -42,6 +42,29 @@ export function RepoScriptsEditor({
   );
 }
 
+export function RepoRunModeSelect({
+  mode,
+  onModeChange,
+}: {
+  mode: ScriptsSettings['run_mode'];
+  onModeChange: (mode: ScriptsSettings['run_mode']) => void;
+}): React.JSX.Element {
+  return (
+    <Select
+      aria-label="Run script mode"
+      data-testid="repo-run-mode"
+      value={mode}
+      options={[
+        { value: 'single', label: 'One at a time' },
+        { value: 'concurrent', label: 'Concurrent' },
+      ]}
+      onChange={(event) =>
+        onModeChange(event.target.value as ScriptsSettings['run_mode'])
+      }
+    />
+  );
+}
+
 function LifecycleScript({
   title,
   description,
@@ -168,18 +191,7 @@ function RunScripts({
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Select
-            aria-label="Run script mode"
-            data-testid="repo-run-mode"
-            value={mode}
-            options={[
-              { value: 'single', label: 'One at a time' },
-              { value: 'concurrent', label: 'Concurrent' },
-            ]}
-            onChange={(event) =>
-              onModeChange(event.target.value as ScriptsSettings['run_mode'])
-            }
-          />
+          <RepoRunModeSelect mode={mode} onModeChange={onModeChange} />
           <Button
             data-testid="repo-run-add"
             onClick={() => {

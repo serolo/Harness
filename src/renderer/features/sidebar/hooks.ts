@@ -33,18 +33,19 @@ export function useProjects(): UseQueryResult<Project[]> {
 }
 
 /**
- * Fetches active workspaces for `projectId`. Archived workspaces are intentionally
- * omitted from the project tree. Disabled when `projectId` is null.
+ * Fetches workspaces for `projectId`. The synthetic restore section includes archived
+ * workspaces. Disabled when `projectId` is null.
  */
 export function useWorkspaces(
   projectId: string | null,
+  includeArchived = false,
 ): UseQueryResult<Workspace[]> {
   return useQuery<Workspace[]>({
     queryKey: ['workspaces', projectId],
     queryFn: () =>
       invoke('workspace:list', {
         projectId: projectId!,
-        includeArchived: false,
+        includeArchived,
       }),
     enabled: projectId != null,
   });
@@ -69,12 +70,13 @@ export function useWorkspaces(
  * The effect cleans up ALL three subscriptions on unmount (leaks otherwise).
  * Mirrors the active-guard discipline in IpcHealth.tsx.
  */
-export function useWorkspaceEvents(): void {
+export function useWorkspaceEvents(enabled = true): void {
   const queryClient = useQueryClient();
   const upsertWorkspace = useWorkspacesStore((s) => s.upsertWorkspace);
   const markArchived = useWorkspacesStore((s) => s.markArchived);
 
   useEffect(() => {
+    if (!enabled) return;
     // Guard against state updates after unmount (React 18 StrictMode double-invoke).
     let active = true;
 
@@ -173,7 +175,7 @@ export function useWorkspaceEvents(): void {
       unsubStatus();
       unsubArchived();
     };
-  }, [queryClient, upsertWorkspace, markArchived]);
+  }, [enabled, queryClient, upsertWorkspace, markArchived]);
 }
 
 // Re-export for convenience so Sidebar can get everything from one import.

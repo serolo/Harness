@@ -1,0 +1,118 @@
+:root {
+  color: #e8edf7;
+  background: #10141d;
+  font-family:
+    Inter,
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    sans-serif;
+  font-synthesis: none;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  background:
+    radial-gradient(circle at 15% 15%, rgb(57 91 161 / 28%), transparent 35%),
+    #10141d;
+}
+
+button {
+  border: 1px solid #6d8fd7;
+  border-radius: 0.65rem;
+  padding: 0.75rem 1rem;
+  color: #f7f9ff;
+  background: #31599f;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+button:focus-visible {
+  outline: 3px solid #a9c2ff;
+  outline-offset: 3px;
+}
+
+.proof-shell {
+  width: min(46rem, calc(100% - 2rem));
+  margin: 0 auto;
+  padding: 4rem 0;
+}
+
+.eyebrow {
+  margin: 0 0 0.5rem;
+  color: #9db8f0;
+  font-size: 0.78rem;
+  font-weight: 750;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+}
+
+h1 {
+  margin: 0;
+  font-size: clamp(2rem, 7vw, 3.25rem);
+  letter-spacing: -0.04em;
+}
+
+.lede {
+  max-width: 40rem;
+  color: #b8c2d6;
+  line-height: 1.55;
+}
+
+.proof-card {
+  margin-top: 2rem;
+  border: 1px solid #2d3b55;
+  border-radius: 1rem;
+  padding: 1.25rem;
+  background: rgb(20 27 40 / 88%);
+  box-shadow: 0 1.5rem 4rem rgb(0 0 0 / 20%);
+}
+
+ul {
+  margin: 0 0 1.25rem;
+  padding: 0;
+  list-style: none;
+}
+
+li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  border-bottom: 1px solid #28344a;
+  padding: 0.85rem 0;
+}
+
+output {
+  border-radius: 999px;
+  padding: 0.25rem 0.6rem;
+  color: #aab6ca;
+  background: #222c3d;
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+output[data-state='passed'] {
+  color: #a9edc4;
+  background: #153b2b;
+}
+
+output[data-state='failed'] {
+  color: #ffc3c3;
+  background: #4b2025;
+}
+
+.diagnostic {
+  min-height: 1.5rem;
+  margin: 1rem 0 0;
+  color: #b8c2d6;
+}

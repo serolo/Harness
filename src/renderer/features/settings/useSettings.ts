@@ -10,7 +10,7 @@
 // value and refetch provenance (the write also fires `settings:changed`, but that is
 // debounced and may lag — the round-trip keeps the UI immediate).
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type {
   EffectiveSettings,
@@ -18,6 +18,7 @@ import type {
   SettingsProvenance,
 } from '@shared/settings';
 import { AppError } from '@shared/errors';
+import { useReconcileTheme } from '@renderer/app/providers';
 import { invoke, onEvent } from '@renderer/ipc';
 
 export interface UseSettings {
@@ -51,57 +52,87 @@ function toAppError(err: unknown, fallback: string): AppError {
  * exposes `set` for write-to-(user)-layer edits. The `settings:changed` subscription
  * is torn down on unmount so it never leaks.
  */
-export function useSettings(): UseSettings {
+export function useSettings(disposable = false): UseSettings {
+  const reconcileTheme = useReconcileTheme();
   const [effective, setEffective] = useState<EffectiveSettings | null>(null);
   const [provenance, setProvenance] = useState<SettingsProvenance>({});
   const [issues, setIssues] = useState<SettingsIssue[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<AppError | null>(null);
+  const readRevision = useRef(0);
+  const writeRevision = useRef(0);
 
-  const load = useCallback((): void => {
-    Promise.all([
-      invoke('settings:getEffective', undefined),
-      invoke('settings:getProvenance', undefined),
-      invoke('settings:getIssues', undefined),
-    ])
-      .then(([eff, prov, iss]) => {
+  const load = useCallback(async (): Promise<void> => {
+    const read = ++readRevision.current;
+    try {
+      const [eff, prov, iss] = await Promise.all([
+        invoke('settings:getEffective', undefined),
+        invoke('settings:getProvenance', undefined),
+        invoke('settings:getIssues', undefined),
+      ]);
+      if (read === readRevision.current) {
+        if (disposable) reconcileTheme(eff.appearance.theme);
         setEffective(eff);
         setProvenance(prov);
-        // Defensive: the handler always returns an array, but a malformed response must
-        // not crash the banner's `.map` — `issues` is the hook's array-typed contract.
         setIssues(Array.isArray(iss) ? iss : []);
         setError(null);
-      })
-      .catch((err: unknown) =>
-        setError(toAppError(err, 'failed to load settings')),
-      )
-      .finally(() => setLoading(false));
-  }, []);
+      }
+    } catch (err: unknown) {
+      if (read === readRevision.current) {
+        setError(toAppError(err, 'failed to load settings'));
+      }
+    } finally {
+      if (read === readRevision.current) setLoading(false);
+    }
+  }, [disposable, reconcileTheme]);
 
   useEffect(() => {
-    load();
     // Hot-reload: an external edit (or our own write) refreshes the snapshot.
-    const unsubscribe = onEvent('settings:changed', () => load());
-    return unsubscribe;
+    const unsubscribe = onEvent('settings:changed', () => void load());
+    void load();
+    return () => {
+      readRevision.current++;
+      writeRevision.current++;
+      unsubscribe();
+    };
   }, [load]);
 
   const set = useCallback(
     async (keyPath: string, value: unknown): Promise<void> => {
+      const write = ++writeRevision.current;
       try {
         const eff = await invoke('settings:set', {
           layer: 'user',
           keyPath,
           value,
         });
+        if (write !== writeRevision.current) return;
+        if (disposable) {
+          // Always read a fresh snapshot after commit; an invalidation may already have started.
+          await load();
+          return;
+        }
         setEffective(eff);
-        setProvenance(await invoke('settings:getProvenance', undefined));
-        setError(null);
+        const nextProvenance = await invoke(
+          'settings:getProvenance',
+          undefined,
+        );
+        if (write === writeRevision.current) {
+          setProvenance(nextProvenance);
+          setError(null);
+        }
       } catch (err: unknown) {
-        setError(toAppError(err, 'failed to save setting'));
+        if (disposable && write === writeRevision.current) {
+          // A lost reply does not tell us whether the write committed. Read, never replay.
+          await load();
+        }
+        if (write === writeRevision.current) {
+          setError(toAppError(err, 'failed to save setting'));
+        }
         throw err;
       }
     },
-    [],
+    [disposable, load],
   );
 
   return { effective, provenance, issues, loading, error, set };

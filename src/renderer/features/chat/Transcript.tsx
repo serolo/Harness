@@ -22,6 +22,7 @@ import type { Project, Workspace } from '@shared/models';
 import type { JiraStatusColorRule } from '@shared/settings';
 import type { SlashCommand } from '@shared/slash';
 import type { RenderedTurn } from '@renderer/stores/chat';
+import { Button } from '@renderer/components/ui';
 import { TextMessage } from './TextMessage';
 import { ToolCard } from './ToolCard';
 import { FileEditChip } from './FileEditChip';
@@ -140,6 +141,9 @@ function resolveTurnFilePath(path: string, events: AgentEvent[]): string {
 }
 
 export interface TranscriptProps {
+  readOnly?: boolean;
+  /** Render offline test input without activating Markdown or command parsing. */
+  literalPrompts?: boolean;
   turns: RenderedTurn[];
   /** The workspace this transcript belongs to; threads into the limit-resume offer. */
   workspaceId?: string | null;
@@ -1174,6 +1178,7 @@ function renderEvents(
   slashCommands?: readonly SlashCommand[],
   harness?: HarnessId,
   responseTargetId?: string,
+  literalPrompts = false,
 ): React.JSX.Element[] {
   const rendered: React.JSX.Element[] = [];
   const toolResults = pairToolResults(events);
@@ -1324,6 +1329,13 @@ function renderEvents(
       segmentStart = index + 1;
       return;
     }
+    if (literalPrompts && event.kind === 'user_message') {
+      rendered.push(
+        <UserMessage key={`${keyPrefix}-${index}`} literal text={event.text} />,
+      );
+      segmentStart = index + 1;
+      return;
+    }
     const item = renderEvent(
       event,
       `${keyPrefix}-${index}`,
@@ -1348,6 +1360,8 @@ function renderEvents(
 }
 
 export function Transcript({
+  readOnly = false,
+  literalPrompts = false,
   turns,
   workspaceId,
   onOpenFile,
@@ -1446,7 +1460,7 @@ export function Transcript({
             onApprovePlan !== undefined &&
             onHandoffPlan !== undefined;
           const showsPlanContent =
-            showsPlanReady || (hasCompletedPlan && planPath);
+            !readOnly && (showsPlanReady || (hasCompletedPlan && planPath));
           const canFork =
             !hasCompletedPlan &&
             index === turns.length - 1 &&
@@ -1474,10 +1488,11 @@ export function Transcript({
                   index === turns.length - 1 && turn.status !== 'streaming'
                     ? onAnswerQuestion
                     : undefined,
-                  isBusy || turn.status === 'streaming',
+                  readOnly || isBusy || turn.status === 'streaming',
                   slashCommands,
                   turn.harness,
                   responseTargetId,
+                  literalPrompts,
                 )}
               </div>
               {showsPlanContent ? (
@@ -1507,7 +1522,20 @@ export function Transcript({
                   }}
                 />
               ) : null}
-              {!hasCompletedPlan &&
+              {readOnly && canFork && responseMarkdown !== '' && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={isBusy}
+                  data-testid="chat-fixture-fork"
+                  onClick={() => void onForkTurn?.(turn.turnId)}
+                >
+                  <GitFork className="h-4 w-4" aria-hidden />
+                  Fork
+                </Button>
+              )}
+              {!readOnly &&
+              !hasCompletedPlan &&
               turn.status !== 'streaming' &&
               responseMarkdown !== '' ? (
                 <TurnActions

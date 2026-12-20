@@ -1,0 +1,106 @@
+{
+  "schemaVersion": 1,
+  "catalogDigest": "247e76721bcd896971169546eabea7c377d45f07e5b53b08e01fbfe6757700b2",
+  "rows": [
+    {
+      "id": "clean.workspace",
+      "electron": "selected",
+      "tauri": "selected"
+    },
+    {
+      "id": "clean.files",
+      "electron": "readme",
+      "tauri": "readme"
+    },
+    {
+      "id": "clean.changes",
+      "electron": "clean",
+      "tauri": "clean"
+    },
+    {
+      "id": "clean.toolbar",
+      "electron": "browser-terminal",
+      "tauri": "terminal-only"
+    },
+    {
+      "id": "clean.github",
+      "electron": "disconnected",
+      "tauri": "reads-denied"
+    },
+    {
+      "id": "clean.project",
+      "electron": "menu-only",
+      "tauri": "registration-denied"
+    },
+    {
+      "id": "clean.branch",
+      "electron": "create-enabled",
+      "tauri": "create-enabled"
+    },
+    {
+      "id": "clean.location",
+      "electron": "both",
+      "tauri": "worktree-only"
+    },
+    {
+      "id": "clean.prs",
+      "electron": "offered",
+      "tauri": "absent"
+    },
+    {
+      "id": "clean.issues",
+      "electron": "offered",
+      "tauri": "absent"
+    },
+    {
+      "id": "clean.usage",
+      "electron": "loaded",
+      "tauri": "loaded"
+    },
+    {
+      "id": "clean.metrics",
+      "electron": "loaded",
+      "tauri": "loaded"
+    },
+    {
+      "id": "clean.agents",
+      "electron": "cli-and-key",
+      "tauri": "preferences-only"
+    },
+    {
+      "id": "clean.environment",
+      "electron": "editable",
+      "tauri": "restricted"
+    },
+    {
+      "id": "clean.integrations",
+      "electron": "managed",
+      "tauri": "restricted"
+    },
+    {
+      "id": "clean.theme",
+      "electron": "persisted-once",
+      "tauri": "persisted-once"
+    },
+    {
+      "id": "clean.chat",
+      "electron": "completed-reloaded",
+      "tauri": "composer-disabled"
+    },
+    {
+      "id": "changed.workspace",
+      "electron": "selected",
+      "tauri": "selected"
+    },
+    {
+      "id": "changed.files",
+      "electron": "readme",
+      "tauri": "readme"
+    },
+    {
+      "id": "changed.changes",
+      "electron": "modified",
+      "tauri": "modified"
+    }
+  ]
+}

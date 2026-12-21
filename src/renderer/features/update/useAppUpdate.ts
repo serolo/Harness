@@ -24,12 +24,21 @@ export function useAppUpdate(): AppUpdateController {
   const [open, setOpen] = useState(false);
   const [installing, setInstalling] = useState(false);
   const installingRef = useRef(false);
+  const promptedVersion = useRef<string | undefined>(undefined);
   const manualRef = useRef(false);
   const eventSequenceRef = useRef(0);
 
   const applyStatus = useCallback((next: UpdateStatus): void => {
     setStatus({ ...next });
     if (manualRef.current) {
+      setOpen(true);
+    }
+    if (
+      (next.state === 'available' || next.state === 'downloading') &&
+      next.version &&
+      promptedVersion.current !== next.version
+    ) {
+      promptedVersion.current = next.version;
       setOpen(true);
     }
     if (next.state === 'downloaded' && !automaticDownloadedModalShown) {
@@ -65,6 +74,12 @@ export function useAppUpdate(): AppUpdateController {
   const manualCheck = useCallback(async (): Promise<void> => {
     manualRef.current = true;
     setOpen(true);
+    if (
+      ['checking', 'available', 'downloading', 'downloaded'].includes(
+        status.state,
+      )
+    )
+      return;
     setStatus((current) => ({
       state: 'checking',
       ...(current.currentVersion === undefined
@@ -72,14 +87,16 @@ export function useAppUpdate(): AppUpdateController {
         : { currentVersion: current.currentVersion }),
     }));
     try {
-      applyStatus(await invoke('update:check', undefined));
+      const sequence = eventSequenceRef.current;
+      const result = await invoke('update:check', undefined);
+      if (sequence === eventSequenceRef.current) applyStatus(result);
     } catch {
       applyStatus({
         state: 'error',
         message: 'Unable to check for updates. Please try again later.',
       });
     }
-  }, [applyStatus]);
+  }, [applyStatus, status.state]);
 
   const close = useCallback((): void => {
     manualRef.current = false;

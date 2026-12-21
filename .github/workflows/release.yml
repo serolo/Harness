@@ -481,11 +481,19 @@ jobs:
               exit 1
             fi
           else
+            # Seed the human-reviewed draft with the changes shown in the updater.
+            previous="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$RELEASE_TAG^")"
+            notes="$RUNNER_TEMP/release-notes.md"
+            git log --no-merges --format='- %s' "$previous..$RELEASE_TAG" |
+              awk -v version="- ${RELEASE_TAG#v}" '$0 != version' > "$notes"
+            if ! test -s "$notes"; then
+              echo 'Maintenance release' > "$notes"
+            fi
             gh release create "$RELEASE_TAG" \
               --draft \
               --verify-tag \
               --title "Harness $RELEASE_TAG" \
-              --notes "Verified macOS arm64/x64 release candidates. Windows and Linux builds are temporarily disabled. Review before publishing."
+              --notes-file "$notes"
           fi
 
           release_assets=()

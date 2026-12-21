@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import type { UpdateStatus } from '@shared/ipc';
 import { Button, Dialog } from '@renderer/components/ui';
 
@@ -42,6 +43,7 @@ export function UpdateModal({
   onRetry,
   onInstall,
 }: UpdateModalProps): React.JSX.Element | null {
+  const heading = useId();
   if (!open) return null;
 
   const progress =
@@ -51,9 +53,23 @@ export function UpdateModal({
   const retryable = status.state === 'error';
   const downloaded = status.state === 'downloaded';
 
+  const downloading =
+    status.state === 'available' || status.state === 'downloading';
+  const updating = downloaded || downloading;
+  const title = installing
+    ? 'Updating Harness'
+    : downloaded
+      ? 'Your update is ready'
+      : downloading
+        ? 'A new version of Harness is available'
+        : 'Harness update';
+  const changes = status.releaseNotes?.split('\n').filter(Boolean) ?? [];
+
   return (
     <Dialog
-      title="Harness update"
+      dialogLabelledBy={heading}
+      width={updating && !installing ? 536 : 448}
+      contentClassName="overflow-y-auto p-5"
       onClose={installing ? () => {} : onClose}
       data-testid="update-modal"
       footer={
@@ -64,7 +80,7 @@ export function UpdateModal({
             </Button>
           ) : null}
           <Button onClick={onClose} disabled={installing}>
-            {downloaded ? 'Later' : 'Close'}
+            {downloaded ? 'Later' : downloading ? 'Hide' : 'Close'}
           </Button>
           {downloaded ? (
             <Button variant="primary" onClick={onInstall} disabled={installing}>
@@ -74,41 +90,85 @@ export function UpdateModal({
         </>
       }
     >
-      <div className="space-y-3 text-sm text-fg-2">
-        <p role={status.state === 'error' ? 'alert' : 'status'}>
-          {statusMessage(status, installing)}
-        </p>
-        {status.currentVersion || status.version ? (
-          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
-            {status.currentVersion ? (
-              <>
-                <dt className="text-fg-3">Current version</dt>
-                <dd className="text-fg-1">{status.currentVersion}</dd>
-              </>
-            ) : null}
-            {status.version ? (
-              <>
-                <dt className="text-fg-3">Available version</dt>
-                <dd className="text-fg-1">{status.version}</dd>
-              </>
-            ) : null}
-          </dl>
-        ) : null}
-        {progress !== undefined ? (
-          <div className="space-y-1">
-            <div className="flex justify-between text-xs text-fg-3">
-              <span>Download progress</span>
-              <span>{Math.round(progress)}%</span>
-            </div>
-            <progress
-              className="h-2 w-full accent-accent"
-              max={100}
-              value={progress}
-              aria-label="Update download progress"
-            />
-          </div>
-        ) : null}
+      <div className="flex items-center gap-3">
+        <img
+          className="size-16 shrink-0"
+          alt=""
+          src={new URL('../../../../build/icon.png', import.meta.url).href}
+        />
+        <div className="min-w-0">
+          <h2
+            id={heading}
+            className="text-[17px] font-semibold leading-tight text-fg-1"
+          >
+            {title}
+          </h2>
+          {updating && !installing && status.version ? (
+            <p className="mt-1 text-base text-fg-2">
+              Harness{' '}
+              <strong className="font-medium text-fg-1">
+                {status.version}
+              </strong>
+              {status.currentVersion && (
+                <>
+                  {' '}
+                  · Currently installed <span>{status.currentVersion}</span>
+                </>
+              )}
+            </p>
+          ) : (
+            <p
+              role={retryable ? 'alert' : 'status'}
+              className="mt-1 text-base text-fg-2"
+            >
+              {statusMessage(status, installing)}
+            </p>
+          )}
+        </div>
       </div>
+      {updating && !installing && changes.length > 0 && (
+        <section
+          aria-label="What’s new"
+          className="mt-4 rounded-3 border border-border-1 bg-surface-app px-4 py-3"
+        >
+          <h3 className="mb-2 text-base font-semibold text-fg-1">What’s new</h3>
+          <ul className="max-h-[32vh] list-disc space-y-1.5 overflow-y-auto pl-4 pr-1 text-base leading-normal text-fg-1 marker:text-accent [overflow-wrap:anywhere]">
+            {changes.map((change, index) => (
+              <li key={index}>{change}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {(downloading || installing || status.state === 'checking') && (
+        <div className="mt-4 space-y-2">
+          {downloading && (
+            <div className="flex items-center justify-between text-sm font-medium text-fg-2">
+              <span role="status">
+                {status.state === 'available'
+                  ? 'Starting download…'
+                  : 'Downloading update…'}
+              </span>
+              {progress !== undefined && (
+                <span className="tabular-nums text-fg-1">
+                  {Math.round(progress)}%
+                </span>
+              )}
+            </div>
+          )}
+          <progress
+            className="block h-2 w-full overflow-hidden rounded-full accent-blue-500 [&[value]]:appearance-none [&::-webkit-progress-bar]:bg-bg-4 [&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:bg-blue-500 [&::-webkit-progress-value]:transition-[width] motion-reduce:[&::-webkit-progress-value]:transition-none"
+            max={100}
+            value={progress}
+            aria-label={
+              installing
+                ? 'Restarting Harness'
+                : downloading
+                  ? 'Update download progress'
+                  : 'Checking for updates'
+            }
+          />
+        </div>
+      )}
     </Dialog>
   );
 }

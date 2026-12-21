@@ -57,6 +57,26 @@ afterEach(() => {
 });
 
 describe('UpdateModal', () => {
+  it('lists changes as text and keeps unknown progress indeterminate', () => {
+    render(
+      <UpdateModal
+        open
+        status={{
+          state: 'downloading',
+          version: '2.0',
+          releaseNotes: 'Better search\n<img src="invalid">',
+        }}
+        onClose={vi.fn()}
+        onInstall={vi.fn()}
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByRole('listitem')).toHaveLength(2);
+    expect(screen.getByText('<img src="invalid">')).toBeInTheDocument();
+    expect(screen.getByRole('progressbar')).not.toHaveAttribute('value');
+    expect(screen.getByRole('button', { name: 'Hide' })).toBeInTheDocument();
+  });
+
   it('renders versions and clamps progress at the UI boundary', () => {
     render(
       <UpdateModal
@@ -157,6 +177,27 @@ describe('UpdateModal', () => {
 });
 
 describe('useAppUpdate controller', () => {
+  it('opens for a background download and reopens without restarting it', async () => {
+    let listener: ((status: UpdateStatus) => void) | undefined;
+    ipc.onEvent.mockImplementation(
+      (_event: string, callback: (status: UpdateStatus) => void) => {
+        listener = callback;
+        return vi.fn();
+      },
+    );
+    ipc.invoke.mockResolvedValue({ state: 'idle' });
+    render(<ControllerHarness />);
+    const update = { version: '2.0', releaseNotes: 'Faster startup' };
+    act(() => listener?.({ ...update, state: 'available' }));
+    expect(await screen.findByText('Faster startup')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Hide' }));
+    act(() => listener?.({ ...update, state: 'downloading', percent: 45 }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(screen.getByTestId('manual-check'));
+    expect(screen.getByText('45%')).toBeInTheDocument();
+    expect(ipc.invoke).not.toHaveBeenCalledWith('update:check', undefined);
+  });
+
   it('subscribes before hydration, preserves a newer event, and auto-opens a download only once', async () => {
     const hydration = deferred<UpdateStatus>();
     let listener: ((status: UpdateStatus) => void) | undefined;

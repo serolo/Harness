@@ -27,3 +27,7 @@ This subsystem is the main-process trust boundary around `electron-updater`.
 - Every production release publishes one coherent updater set: `latest-mac.yml` plus macOS zip
   assets, `latest.yml` plus the signed Windows NSIS installer, and `latest-linux.yml` plus the Linux
   AppImage. Platform builders verify native-module architecture before the publisher can run.
+- The GitHub feed can contain HTML. Parse it offline into bounded plain text and
+  carry changes only for the matching version through download and completion.
+  Review the commit subjects in the draft before publication. The published
+  release body supplies the in-app change list.

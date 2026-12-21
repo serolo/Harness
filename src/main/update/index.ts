@@ -16,6 +16,7 @@
 // electron-updater and so dev/test never loads it. `src/main/index.ts` lazily imports the
 // real `autoUpdater` only when packaged + a feed is configured.
 
+import { releaseNotesOf } from './releaseNotes';
 import type { UpdateStatus } from '@shared/ipc';
 import { AppError } from '@shared/errors';
 
@@ -305,7 +306,11 @@ export class UpdateService {
       this.setStatus({ state: 'checking' });
     });
     updater.on('update-available', (info: unknown) => {
-      this.setStatus({ state: 'available', version: versionOf(info) });
+      this.setStatus({
+        state: 'available',
+        version: versionOf(info),
+        releaseNotes: releaseNotesOf(info),
+      });
     });
     updater.on('update-not-available', () => {
       this.setStatus({ state: 'not-available' });
@@ -315,11 +320,21 @@ export class UpdateService {
       this.setStatus({
         state: 'downloading',
         version: this.status.version,
+        releaseNotes: this.status.releaseNotes,
         ...(percent === undefined ? {} : { percent }),
       });
     });
     updater.on('update-downloaded', (info: unknown) => {
-      this.setStatus({ state: 'downloaded', version: versionOf(info) });
+      const version = versionOf(info) ?? this.status.version;
+      this.setStatus({
+        state: 'downloaded',
+        version,
+        releaseNotes:
+          releaseNotesOf(info) ??
+          (version === this.status.version
+            ? this.status.releaseNotes
+            : undefined),
+      });
     });
     updater.on('error', (err: unknown) => {
       this.log(`[update] updater error: ${technicalError(err)}`);

@@ -366,6 +366,50 @@ describe('UpdateService — supported path', () => {
     ]);
   });
 
+  it('keeps plain-text changes through progress and completion for the same version only', () => {
+    const updater = fakeUpdater();
+    const svc = supported(updater);
+    updater.emit('update-available', {
+      version: '2.0.0',
+      releaseNotes:
+        '<h2>What’s new</h2><ul><li>Faster <strong>startup</strong></li><li><a href="https://invalid/">Search</a> &amp; filters</li></ul><script>ignore()</script>',
+    });
+    const notes = 'Faster startup\nSearch & filters';
+    expect(svc.getStatus().releaseNotes).toBe(notes);
+    updater.emit('download-progress', { percent: 42 });
+    expect(svc.getStatus()).toMatchObject({ releaseNotes: notes, percent: 42 });
+    updater.emit('update-downloaded', { version: '2.0.0' });
+    expect(svc.getStatus().releaseNotes).toBe(notes);
+    updater.emit('update-downloaded', { version: '2.1.0' });
+    expect(svc.getStatus().releaseNotes).toBeUndefined();
+  });
+
+  it('selects the target changelog entry and limits untrusted notes', () => {
+    const updater = fakeUpdater();
+    const svc = supported(updater);
+    updater.emit('update-available', {
+      version: '3',
+      releaseNotes: [
+        { version: '2', note: 'Old' },
+        {
+          version: '3',
+          note: '- New\n- https://invalid/?token=test\n- Better',
+        },
+      ],
+    });
+    expect(svc.getStatus().releaseNotes).toBe('New\nBetter');
+    updater.emit('update-available', {
+      version: '4',
+      releaseNotes: 'x'.repeat(20000),
+    });
+    expect(svc.getStatus().releaseNotes).toHaveLength(6000);
+    updater.emit('update-available', {
+      version: '5',
+      releaseNotes: { html: 'ignored' },
+    });
+    expect(svc.getStatus().releaseNotes).toBeUndefined();
+  });
+
   it('normalizes progress, rejects invalid percentages, and preserves the target version', () => {
     const updater = fakeUpdater();
     const svc = supported(updater);

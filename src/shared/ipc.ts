@@ -1432,6 +1432,8 @@ export interface UpdateStatus {
   currentVersion?: string;
   /** Bounded download completion percentage (`0..100`). */
   percent?: number;
+  /** Bounded, newline-separated plain-text changes for the target version. */
+  releaseNotes?: string;
 }
 
 /**

@@ -23,6 +23,7 @@ import {
   app,
   BrowserWindow,
   Menu,
+  MenuItem,
   session,
   shell,
   type MenuItemConstructorOptions,
@@ -1001,6 +1002,8 @@ function createWindow(): BrowserWindow {
   });
 
   window.once('ready-to-show', () => {
+    const check = Menu.getApplicationMenu()?.getMenuItemById('checkForUpdates');
+    if (check) check.enabled = true;
     window.show();
   });
 
@@ -1150,7 +1153,20 @@ function buildAppMenu(actions: readonly ShortcutAction[]): Menu {
       ]),
     },
   ];
-  return Menu.buildFromTemplate(template);
+  const menu = Menu.buildFromTemplate(template);
+  if (process.platform === 'darwin') {
+    // Keep Electron's native application roles and insert just below About.
+    menu.items[0].submenu?.insert(
+      1,
+      new MenuItem({
+        id: 'checkForUpdates',
+        label: 'Check for Updates…',
+        enabled: false,
+        click: () => emitMenuAction('checkForUpdates'),
+      }),
+    );
+  }
+  return menu;
 }
 
 // --- Lifecycle -------------------------------------------------------------
@@ -1267,6 +1283,11 @@ if (!gotSingleInstanceLock) {
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') {
       app.quit();
+    } else {
+      // The update dialog is hosted by the renderer.
+      const check =
+        Menu.getApplicationMenu()?.getMenuItemById('checkForUpdates');
+      if (check) check.enabled = false;
     }
   });
 }

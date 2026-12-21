@@ -85,3 +85,25 @@ test('does not leak ipcRenderer or Node globals into the renderer', async () => 
     process: false,
   });
 });
+
+test('macOS application menu opens the update dialog below About', async () => {
+  test.skip(process.platform !== 'darwin', 'macOS application menu');
+  const page = await app.firstWindow();
+  await page.locator('#root > *').first().waitFor({ state: 'attached' });
+  const label = await app.evaluate(({ Menu, BrowserWindow }) => {
+    const menu = Menu.getApplicationMenu()?.items[0].submenu;
+    const item = menu?.items[1];
+    if (
+      menu?.items[0].role !== 'about' ||
+      item?.id !== 'checkForUpdates' ||
+      !item.enabled
+    )
+      return null;
+    item.click(item, BrowserWindow.getAllWindows()[0], {});
+    return item.label;
+  });
+  expect(label).toBe('Check for Updates…');
+  await expect(page.getByTestId('update-modal')).toContainText(
+    'Automatic updates are unavailable in this build',
+  );
+});

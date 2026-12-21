@@ -121,6 +121,11 @@ function installApi(
         return Promise.resolve([]);
       case 'chat:history':
         return Promise.resolve({ turns: [] });
+      case 'update:check':
+        return Promise.resolve({
+          state: 'not-available',
+          currentVersion: '1.0.0',
+        });
       case 'update:getStatus':
         return Promise.resolve({ state: 'idle', currentVersion: '1.0.0' });
       case 'diff:get':
@@ -1051,6 +1056,24 @@ describe('AppLayout terminal section', () => {
 });
 
 describe('AppLayout menu:action dispatch (Track H1)', () => {
+  it('checks for updates from the application menu and shows the result', async () => {
+    const { api, listeners } = installApi();
+    render(
+      <Providers>
+        <AppLayout />
+      </Providers>,
+    );
+    act(() => {
+      listeners['menu:action']?.forEach((cb) =>
+        cb({ actionId: 'checkForUpdates' }),
+      );
+    });
+    expect(
+      await screen.findByText('Harness is up to date.'),
+    ).toBeInTheDocument();
+    expect(api.invoke).toHaveBeenCalledWith('update:check', undefined);
+  });
+
   it('opens one update modal for repeated downloaded broadcasts', async () => {
     const { listeners } = installApi();
     render(

@@ -108,3 +108,6 @@
   disposable directory, and enforces time/output/schema/event bounds plus shutdown cleanup. Any tool,
   file, question, permission, or session event aborts it. It has no recorder, turn instrumentation,
   billing, knowledge, delegation, scheduler, meta-agent, Chrome, resume, attachment, or post-turn hook.
+- A terminal event frees the turn slot before persistence finishes. Track finalization
+  through the last workspace status write and drain pending writes in `quitAll()`.
+  Skip new background checkpoint and scheduler work once shutdown starts.

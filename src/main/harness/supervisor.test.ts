@@ -211,6 +211,27 @@ const baseOpts = {
 };
 
 describe('HarnessSupervisor turn lifecycle', () => {
+  it('drains writes for a completed stream before quitAll returns', async () => {
+    db = openDb(join(tmpDir, 'test.db'));
+    const h = await makeHarness(db, new MockHarness({ defaultDelayMs: 0 }));
+    const collected = collectSink();
+    const order: string[] = [];
+    const endTurn = h.recorder.endTurn.bind(h.recorder);
+    vi.spyOn(h.recorder, 'endTurn').mockImplementation(async (...args) => {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const result = await endTurn(...args);
+      order.push('saved');
+      return result;
+    });
+    await h.supervisor.startTurn(h.workspace.id, baseOpts, collected.sink);
+    await collected.done;
+    expect(h.supervisor.isActive(h.workspace.id)).toBe(false);
+    await h.supervisor.quitAll();
+    order.push('quit');
+    await waitForFinalized(h.recorder, h.workspace.id);
+    expect(order).toEqual(['saved', 'quit']);
+  });
+
   it('correlates and ends completed turn instrumentation exactly once', async () => {
     db = openDb(join(tmpDir, 'test.db'));
     const h = await makeHarness(db, new MockHarness({ defaultDelayMs: 0 }));
@@ -1036,6 +1057,7 @@ describe('HarnessSupervisor turn lifecycle', () => {
       sink,
     );
     await done;
+    await h.supervisor.quitAll();
 
     const turns = await h.recorder.history(h.workspace.id);
     expect(turns[0].events[0]?.event).toEqual({
@@ -1180,6 +1202,7 @@ describe('HarnessSupervisor turn lifecycle', () => {
 
     expect(Date.now() - started).toBeLessThan(2_000);
     expect(h.supervisor.isActive(h.workspace.id)).toBe(false);
+    await h.supervisor.quitAll();
   });
 
   it('idle watchdog stops a silent turn and clears busy with a bounded error', async () => {

@@ -179,6 +179,7 @@ export class HarnessSupervisor {
   private readonly pendingForceInterrupts = new Set<string>();
   private readonly finalizingByWorkspace = new Map<string, number>();
   private readonly startedTurnIds = new Map<string, string>();
+  private readonly pendingFinalizations = new Set<Promise<void>>();
   private shuttingDown = false;
   private workspaceClaimGuard:
     ((workspaceId: string, metaRunId?: string) => void) | undefined;
@@ -536,10 +537,7 @@ export class HarnessSupervisor {
         if (safeEvent.kind === 'turn_end' || safeEvent.kind === 'error') {
           // Restore the single-turn invariant immediately (before async finalize).
           this.registry.delete(registryKey);
-          this.beginFinalizing(workspaceId);
-          live.writeChain = live.writeChain
-            .then(() => this.finalize(workspaceId, live, safeEvent))
-            .catch((err) => this.logFinalizeError(workspaceId, err));
+          this.queueFinalization(workspaceId, live, safeEvent);
         } else {
           // Best-effort side-hook: persist the agent's current todo set. Fired inline
           // (synchronously) and guarded so a hook failure can never wedge the write chain
@@ -576,15 +574,10 @@ export class HarnessSupervisor {
         const current = this.registry.get(registryKey);
         if (current === live) {
           this.registry.delete(registryKey);
-          this.beginFinalizing(workspaceId);
-          live.writeChain = live.writeChain
-            .then(() =>
-              this.finalize(workspaceId, live, {
-                kind: 'error',
-                message: safeMessage,
-              }),
-            )
-            .catch((err) => this.logFinalizeError(workspaceId, err));
+          this.queueFinalization(workspaceId, live, {
+            kind: 'error',
+            message: safeMessage,
+          });
         }
         sink.error(new AppError('harness', safeMessage));
       },
@@ -824,6 +817,11 @@ export class HarnessSupervisor {
     this.starting.clear();
     this.pendingForceInterrupts.clear();
     this.startedTurnIds.clear();
+    // Completed streams leave the registry before their last SQLite writes finish.
+    await Promise.allSettled([
+      ...this.pendingFinalizations,
+      ...live.map((turn) => turn.writeChain),
+    ]);
     this.deps.instrumentation?.endAll('interrupted');
   }
 
@@ -903,6 +901,22 @@ export class HarnessSupervisor {
    * fire the attention event + notification. The registry entry is ALREADY removed by
    * the caller, so `isActive` is false throughout.
    */
+  private queueFinalization(
+    workspaceId: string,
+    live: LiveTurn,
+    terminal: AgentEvent,
+  ): void {
+    this.beginFinalizing(workspaceId);
+    const pending = live.writeChain
+      .then(() => this.finalize(workspaceId, live, terminal))
+      .catch((err) => this.logFinalizeError(workspaceId, err))
+      .finally(() => {
+        this.pendingFinalizations.delete(pending);
+      });
+    this.pendingFinalizations.add(pending);
+    live.writeChain = pending;
+  }
+
   private async finalize(
     workspaceId: string,
     live: LiveTurn,
@@ -980,7 +994,7 @@ export class HarnessSupervisor {
     // the finalize path — the hook does its own async work with its own error handling; the
     // supervisor only guards against a synchronous throw so the write chain never rejects.
     // The registry entry was already removed by the caller, so `isActive` stays false here.
-    if (this.deps.onTurnEnd) {
+    if (!this.shuttingDown && this.deps.onTurnEnd) {
       try {
         this.deps.onTurnEnd(workspaceId, live.turnId);
       } catch (err) {

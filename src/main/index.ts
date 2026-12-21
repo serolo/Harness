@@ -9,7 +9,7 @@ import type { KnowledgeExtractionEvent } from '@shared/harness';
 //   3. creates a HARDENED `BrowserWindow` (contextIsolation + nodeIntegration:false
 //      + sandbox + webSecurity + strict CSP) — README §7.6, NON-NEGOTIABLE;
 //   4. wires the `harness://` deep link (log-only for now — nav is Phase 5+);
-//   5. installs a `before-quit` teardown scaffold (no tree-kill yet — Phase 3).
+//   5. tears down services after all windows close on quit.
 //
 // SECURITY (README §7.6, get-it-right-once): the renderer reaches main ONLY through
 // the preload `window.api`. No Node integration, no `ipcRenderer`, no remote content.
@@ -30,6 +30,7 @@ import {
   type HeadersReceivedResponse,
 } from 'electron';
 
+import { registerShutdown } from './shutdown';
 import { openDb } from './db';
 import { reconcileProjectStorage } from './projectStorage';
 import { SettingsService } from './settings';
@@ -156,10 +157,7 @@ const WINDOW_DEFAULTS = {
 // electron-log is the process-wide logger; init it before anything else can fail.
 const logger = initLogging();
 
-/**
- * The assembled AppContext, held at module scope so the `before-quit` handler (which
- * is registered outside `whenReady`) can reach the harness supervisor for teardown.
- */
+// Only live contexts may handle focus refreshes or Dock activation.
 let appContext: AppContext | undefined;
 
 /**
@@ -373,7 +371,7 @@ async function createAppContext(): Promise<AppContext> {
   // Phase 6: hot-reload — re-merge on external edits to a settings layer file and
   // broadcast `settings:changed` so open renderers refetch. Handlers already read
   // `ctx.settings.get()` fresh, so this only refreshes the snapshot + notifies; an
-  // in-flight turn keeps the settings it snapshotted at start. Stopped in before-quit.
+  // in-flight turn keeps the settings it snapshotted at start. Stopped in will-quit.
   settings.watch(() => emit('settings:changed', {}));
 
   // ProcessRegistry is shared: the runner owns it (`.registry`) and PtyService registers
@@ -792,7 +790,7 @@ async function createAppContext(): Promise<AppContext> {
   // ENTIRELY through the supervisor (persistence/status/notifications come free), starts
   // every task with fresh provider context, and mirrors each fired turn's events to the
   // reserved `turn:event` broadcast. `start()`/`stop()` are wired in
-  // `whenReady`/`before-quit` below.
+  // `whenReady`/`will-quit` below.
   const tasks = new ScheduledTasksRepo(db);
   scheduler = new TaskScheduler({
     repo: tasks,
@@ -1007,8 +1005,7 @@ function createWindow(): BrowserWindow {
   });
 
   // Phase 5: on window focus, recompute merge-readiness checks for every workspace the
-  // renderer has fetched (spec §5.5). A stable module-level listener reference is used so
-  // it attaches once per window and the `before-quit` teardown can detach it cleanly.
+  // renderer has fetched (spec §5.5).
   window.on('focus', refreshChecksOnFocus);
 
   if (isDev) {
@@ -1028,7 +1025,7 @@ function createWindow(): BrowserWindow {
  * window focus (spec §5.5). The tracked-id set is owned by `src/main/ipc/register.ts`
  * (populated by `checks:get`); each refresh is best-effort — a failure (no GitHub
  * account, a network error) is logged, never thrown. A no-op before the AppContext is
- * assembled. A stable reference so it can be detached in `before-quit`.
+ * assembled.
  */
 function refreshChecksOnFocus(): void {
   const ctx = appContext;
@@ -1211,6 +1208,17 @@ if (!gotSingleInstanceLock) {
 
     const ctx = await createAppContext();
     appContext = ctx;
+    registerShutdown(
+      app,
+      async () => {
+        appContext = undefined;
+        await shutdown(ctx);
+      },
+      (err) =>
+        logger.error(
+          `[shutdown] teardown failed: ${sanitizeErrorMessage(err)}`,
+        ),
+    );
     registerIpc(ctx);
     logger.info('[startup] IPC registered');
 
@@ -1220,6 +1228,9 @@ if (!gotSingleInstanceLock) {
       );
       return [];
     });
+
+    // Quit can begin while startup recovery is awaiting I/O.
+    if (!appContext) return;
 
     // Phase 12: reconcile scheduled tasks at boot (overdue → missed), then start the tick
     // loop. Fire-and-forget; a failure is logged inside the service and never blocks boot.
@@ -1245,7 +1256,7 @@ if (!gotSingleInstanceLock) {
 
     // macOS: re-create a window when the dock icon is clicked with none open.
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
+      if (appContext && BrowserWindow.getAllWindows().length === 0) {
         createWindow();
       }
     });
@@ -1258,112 +1269,68 @@ if (!gotSingleInstanceLock) {
       app.quit();
     }
   });
+}
 
-  // Quit-teardown (README §7.4). Interrupt every live agent turn FIRST (SIGINT each
-  // child), THEN tree-kill the remaining process trees (run scripts + PTYs) via the
-  // shared ProcessRegistry. `app.quit()` runs in `finally` so a hung teardown (an
-  // unkillable tree — `treeKillEscalate` is hard-bounded) can never wedge shutdown.
-  app.on('before-quit', (event) => {
-    if (!appContext) return;
-    event.preventDefault();
-    const ctx = appContext;
-    appContext = undefined; // guard against re-entry when we call app.quit() again
-    // Phase 4: stop every diff status monitor so timers don't outlive the app.
+// Keep the database open while turns finalize and services flush their work.
+async function shutdown(ctx: AppContext): Promise<void> {
+  // Phase 4: stop every diff status monitor so timers don't outlive the app.
+  try {
+    ctx.diff.stopAll();
+  } catch (err) {
+    logger.error(`[shutdown] diff monitor teardown failed: ${String(err)}`);
+  }
+  // Phase 6: stop the settings hot-reload watcher (its own chokidar handle).
+  try {
+    ctx.settings.stopWatching();
+  } catch (err) {
+    logger.error(`[shutdown] settings watcher teardown failed: ${String(err)}`);
+  }
+  // Phase 6: detach auto-updater listeners (no-op on the descoped path).
+  try {
+    ctx.updater.dispose();
+  } catch (err) {
+    logger.error(`[shutdown] updater teardown failed: ${String(err)}`);
+  }
+  // Phase 12: stop the scheduler tick loop. In-flight scheduler turns are interrupted by
+  // the `harness.quitAll()` below; their stale `running` rows are fixed on next boot's
+  // reconcile.
+  try {
+    ctx.scheduler.stop();
+  } catch (err) {
+    logger.error(`[shutdown] scheduler teardown failed: ${String(err)}`);
+  }
+  async function stop(
+    name: string,
+    action: () => Promise<unknown>,
+  ): Promise<void> {
     try {
-      ctx.diff.stopAll();
-    } catch (err) {
-      logger.error(`[shutdown] diff monitor teardown failed: ${String(err)}`);
-    }
-    // Phase 6: stop the settings hot-reload watcher (its own chokidar handle).
-    try {
-      ctx.settings.stopWatching();
+      await action();
     } catch (err) {
       logger.error(
-        `[shutdown] settings watcher teardown failed: ${String(err)}`,
+        `[shutdown] ${name} teardown failed: ${sanitizeErrorMessage(err)}`,
       );
     }
-    // Phase 6: detach auto-updater listeners (no-op on the descoped path).
-    try {
-      ctx.updater.dispose();
-    } catch (err) {
-      logger.error(`[shutdown] updater teardown failed: ${String(err)}`);
-    }
-    // Phase 12: stop the scheduler tick loop. In-flight scheduler turns are interrupted by
-    // the `harness.quitAll()` below; their stale `running` rows are fixed on next boot's
-    // reconcile.
-    try {
-      ctx.scheduler.stop();
-    } catch (err) {
-      logger.error(`[shutdown] scheduler teardown failed: ${String(err)}`);
-    }
-    void ctx.agents
-      .stop()
-      .catch((err) =>
-        logger.error(
-          `[shutdown] agent registry teardown failed: ${String(err)}`,
-        ),
-      );
-    // Phase 5: detach the per-window focus-refresh listener so it can't fire (or retain
-    // the window) during/after teardown. Mirrors the diff-monitor teardown above.
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed()) {
-        win.removeListener('focus', refreshChecksOnFocus);
-      }
-    }
-    void ctx.workerDelegation
-      .shutdown()
-      .catch((err) =>
-        logger.error(
-          `[shutdown] worker delegation teardown failed: ${sanitizeErrorMessage(err)}`,
-        ),
-      )
-      .then(() => ctx.metaHarness.shutdown())
-      .catch((err) =>
-        logger.error(
-          `[shutdown] meta-harness teardown failed: ${sanitizeErrorMessage(err)}`,
-        ),
-      )
-      .then(() => ctx.harness.quitAll())
-      .catch((err) => logger.error(`[shutdown] quitAll failed: ${String(err)}`))
-      .then(() => ctx.process.registry.killAll())
-      .catch((err) =>
-        logger.error(`[shutdown] process teardown failed: ${String(err)}`),
-      )
-      .then(() => ctx.observability.shutdown())
-      .catch((err) =>
-        logger.error(
-          `[shutdown] observability teardown failed: ${sanitizeErrorMessage(err)}`,
-        ),
-      )
-      .then(() => ctx.usageCoach.shutdown())
-      .catch((err) =>
-        logger.error(
-          `[shutdown] usage coach teardown failed: ${sanitizeErrorMessage(err)}`,
-        ),
-      )
-      .then(() => ctx.telemetry.shutdown())
-      .catch((err) =>
-        logger.error(`[shutdown] telemetry teardown failed: ${String(err)}`),
-      )
-      .finally(() => {
-        logger.info('[shutdown] agents interrupted + process trees torn down');
-        const reset = consumeDevelopmentResetRequest();
-        void ctx.db
-          .destroy()
-          .catch((err) =>
-            logger.error(`[shutdown] database teardown failed: ${String(err)}`),
-          )
-          .then(async () => {
-            if (!reset) return;
-            const managedProjects = join(rootDirectory(), 'projects');
-            await session.defaultSession.clearStorageData();
-            await rm(managedProjects, { recursive: true, force: true });
-            await rm(app.getPath('userData'), { recursive: true, force: true });
-          })
-          .catch((err) =>
-            logger.error(`[shutdown] development reset failed: ${String(err)}`),
-          )
-          .finally(() => app.quit());
-      });
-  });
+  }
+
+  // Interrupt agent turns before killing the remaining PTYs and script processes.
+  await stop('agent registry', () => ctx.agents.stop());
+  await stop('worker delegation', () => ctx.workerDelegation.shutdown());
+  await stop('meta-harness', () => ctx.metaHarness.shutdown());
+  await stop('harness', () => ctx.harness.quitAll());
+  await stop('process', () => ctx.process.registry.killAll());
+  await stop('observability', () => ctx.observability.shutdown());
+  await stop('usage coach', () => ctx.usageCoach.shutdown());
+  await stop('telemetry', () => ctx.telemetry.shutdown());
+  logger.info('[shutdown] agents interrupted + process trees torn down');
+
+  const reset = consumeDevelopmentResetRequest();
+  await stop('database', () => ctx.db.destroy());
+  if (reset) {
+    await stop('development reset', async () => {
+      const managedProjects = join(rootDirectory(), 'projects');
+      await session.defaultSession.clearStorageData();
+      await rm(managedProjects, { recursive: true, force: true });
+      await rm(app.getPath('userData'), { recursive: true, force: true });
+    });
+  }
 }

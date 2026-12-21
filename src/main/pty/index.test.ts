@@ -3,6 +3,9 @@
 // the stream AND deregisters from the shared ProcessRegistry (no leaked PTY). Loads the
 // native `node-pty` module, so it runs under the Electron vitest harness.
 
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 
 import type { StreamSink } from '@shared/ipc';
@@ -38,6 +41,45 @@ async function until(pred: () => boolean, timeoutMs = 5000): Promise<void> {
 }
 
 describe('PtyService', () => {
+  it.runIf(process.platform === 'darwin')(
+    'loads the login profile only for default interactive macOS tabs',
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'harness-login-'));
+      const pty = new PtyService(new ProcessRegistry());
+      vi.stubEnv('SHELL', '/bin/zsh');
+      try {
+        writeFileSync(
+          join(dir, '.zprofile'),
+          'export PATH="/login-test/bin:$PATH"\n',
+        );
+        const options = { workspaceId: 'w', cwd: dir, env: { ZDOTDIR: dir } };
+        const probe =
+          'echo "login=$options[login] interactive=$options[interactive] first=$path[1]"';
+        const tab = collector();
+        const id = await pty.spawn(options, tab.sink);
+        pty.write(id, probe + '\rexit\r');
+        await until(tab.isEnded);
+        expect(tab.data()).toContain(
+          'login=on interactive=on first=/login-test/bin',
+        );
+
+        for (const override of [
+          { args: ['-i', '-c', probe] },
+          { actionCommand: probe },
+        ]) {
+          const job = collector();
+          await pty.spawn({ ...options, ...override }, job.sink);
+          await until(job.isEnded);
+          expect(job.data()).toContain('login=off interactive=on');
+        }
+      } finally {
+        pty.killAll();
+        vi.unstubAllEnvs();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.runIf(process.platform === 'win32')(
     'preserves quotes in Windows action commands',
     async () => {

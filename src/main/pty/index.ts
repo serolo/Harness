@@ -115,8 +115,6 @@ export class PtyService {
     const nodePty = await loadNodePty();
     options.signal?.throwIfAborted();
     const shell = options.shell ?? defaultTerminalShell();
-    // Interactive startup loads the user's normal terminal environment, but
-    // the action shell exits with the saved program.
     const command = options.actionCommand;
     const env = childProcessEnv(options.env);
     let args = options.args ?? [];
@@ -129,6 +127,13 @@ export class PtyService {
       } else {
         args = ['-i', '-c', command.replace(/\r\n?/g, '\n')];
       }
+    } else if (
+      process.platform === 'darwin' &&
+      options.shell === undefined &&
+      options.args === undefined
+    ) {
+      // Load macOS path_helper and the user's login profile for new tabs.
+      args = ['-l'];
     }
     const id = uuidv7();
 

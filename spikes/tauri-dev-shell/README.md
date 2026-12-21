@@ -86,8 +86,19 @@ that each tab shows its own reply. Try the reverse order with another
 new fork. You can also **Resume** an interrupted established fork
 while the new one replies.
 
-The limit is two active replies. Wait for one first message to finish
-before starting another first message. Recovering a missing session
+To try two first messages, fork twice from the same **Offline fork example**
+while idle. Type a different draft in each new child. Click **Send first
+message** in the first child, then switch to the second and click its
+button while the first reply is still streaming. Check that both show
+**Stop** and that each contains only its own message. After both finish,
+reload and check the two histories. Quit and try the reverse order in a
+new Development workspace.
+
+The workspace allows eight tabs, including the example, and two active replies. A third
+draft stays local until you send it after a slot opens. To try **Resume**
+while another first reply continues, finish a reply in a separate fork
+before creating the two pending children. Otherwise wait for the other
+first reply to finish. Recovering a missing session
 still requires an idle workspace. When a session
 is missing, the next explicit action can use a bounded excerpt of that
 child's visible messages. Reload keeps saved history and drops unsent drafts.
@@ -150,6 +161,11 @@ Check first Send alongside an ordinary reply with
 Check first Send alongside an established fork with
 `node scripts/tauri-dev-shell-ordinary-fork-first-established-parity.mjs` and
 `node scripts/tauri-dev-shell-ordinary-fork-first-established-smoke.mjs`.
+Check two independent first Sends with
+`node scripts/tauri-dev-shell-ordinary-fork-first-pair-parity.mjs` and
+`node scripts/tauri-dev-shell-ordinary-fork-first-pair-smoke.mjs`.
+The T49 and T54 private packages withhold the new reciprocal grant
+to test their original refusals. The T55 package uses normal issuance.
 Restore default staging after private verification.
 
 ## Read synthetic Usage and Workspace Metrics

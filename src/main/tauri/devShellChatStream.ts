@@ -25,7 +25,15 @@ import {
 } from './devShellOrdinaryForkPair';
 import { firstCompatible, pendingFirst } from './devShellOrdinaryForkFirst';
 import {
-  type ChildAdmission,
+  type FirstAdmission,
+  type FirstRead,
+  pinFirstRead,
+  firstPairSlot,
+  firstPeerValid,
+  pendingBesideFirst,
+} from './devShellOrdinaryForkFirstPair';
+import { claimBesideFirst } from './devShellOrdinaryForkFirstPairStore';
+import {
   firstEstablishedSlot,
   pendingBesideEstablished,
   establishedBesideFirst,
@@ -129,6 +137,9 @@ interface Job {
   establishedFrom?: string;
   firstSource?: string;
   claimed?: boolean;
+  firstRead?: FirstRead;
+  firstTitle?: string;
+  admissionPeer?: Job;
   provisionalChild?: string;
   admittedId?: string;
   ordinaryOwner?: string;
@@ -264,6 +275,7 @@ export class DevShellChatStream {
   private feed = 0;
   private readRevision = 0;
   private childRead = 0;
+  private firstRead?: FirstRead;
   private editing = false;
   private readonly sendable = new Set<string>();
   private readonly settled = new Map<string, Settlement>();
@@ -271,17 +283,28 @@ export class DevShellChatStream {
   private idleOnList = new Set<string>();
   private ordinaryTail = Promise.resolve();
   private commitSink?: CommitSink;
+  private receiptLost = false;
   // Keep the original owner while a longer sibling outlives this tab. A
   // provisional ID is valid only inside its own serialized insertion. A
   // rollback discards it with the job. The retained set is bounded by quota.
-  private readonly childAdmissions = new Map<string, ChildAdmission>();
+  private readonly childAdmissions = new Map<string, FirstAdmission>();
   private readonly admission = (turnId: string) =>
     this.childAdmissions.get(turnId) ??
     [...this.jobs.values()].find((job) => job.provisionalChild === turnId);
 
   bindOrdinaryCommits(sink: CommitSink) {
     requireStream(this.options.ordinary && !this.commitSink && !this.busy);
-    this.commitSink = sink;
+    this.commitSink = (id, receipt) => {
+      try {
+        sink(id, receipt);
+      } catch (error) {
+        // Database observation cannot repair missing delivery. Block new
+        // grants until restart. An already admitted sibling still owns its row.
+        this.receiptLost = true;
+        this.invalidateRead();
+        throw error;
+      }
+    };
   }
 
   // Publish inside the same serialization boundary as the committed row.
@@ -295,11 +318,13 @@ export class DevShellChatStream {
     if (!job.ordinaryOwner) return;
     if (kind === 'admit') {
       job.admittedId = turnId;
+      delete job.admissionPeer;
       if (job.firstSource || job.establishedFrom) {
         requireStream(job.provisionalChild === turnId);
         this.childAdmissions.set(turnId, {
           contextId: job.contextId,
           firstSource: job.firstSource,
+          firstRead: job.firstRead,
           establishedFrom: job.establishedFrom,
         });
         delete job.provisionalChild;
@@ -325,6 +350,7 @@ export class DevShellChatStream {
   }
 
   private invalidateRead() {
+    this.firstRead = undefined;
     this.sendable.clear();
     this.detachable.clear();
     this.viewed.clear();
@@ -346,6 +372,10 @@ export class DevShellChatStream {
 
   get busy() {
     return this.jobs.size !== 0;
+  }
+
+  private get admissionsComplete() {
+    return this.busy && [...this.jobs.values()].every((job) => job.admittedId);
   }
 
   get forkEnabled() {
@@ -377,8 +407,18 @@ export class DevShellChatStream {
           const { result, next } = await this.db
             .transaction()
             .execute(async (db) => {
-              await verify(this.options.ordinary ? db : undefined);
-              this.verifyOwner?.();
+              const checkOwnership = async () => {
+                try {
+                  await verify(this.options.ordinary ? db : undefined);
+                  this.verifyOwner?.();
+                } catch (error) {
+                  // A later successful checkout inspection cannot resume
+                  // public delivery after this launch lost its seal.
+                  if (this.options.ordinary && this.busy) this.retire();
+                  throw error;
+                }
+              };
+              await checkOwnership();
               const next = await streamSnapshot(
                 db,
                 false,
@@ -398,10 +438,7 @@ export class DevShellChatStream {
               }
               const ws = next[workspaceId];
               const baseline = expectedChanges && (await changeCount(db));
-              const result = await action(db, ws, async () => {
-                await verify(this.options.ordinary ? db : undefined);
-                this.verifyOwner?.();
-              });
+              const result = await action(db, ws, checkOwnership);
               if (ws.status !== this.snapshot[workspaceId].status) {
                 await new WorkspaceStatusManager(
                   new WorkspacesRepo(db),
@@ -423,8 +460,7 @@ export class DevShellChatStream {
                   ),
                 ),
               );
-              await verify(this.options.ordinary ? db : undefined);
-              this.verifyOwner?.();
+              await checkOwnership();
               if (expectedChanges && baseline !== undefined)
                 requireStream(
                   (await changeCount(db)) - baseline === expectedChanges(),
@@ -484,6 +520,7 @@ export class DevShellChatStream {
       let revision = 0;
       const readable = () =>
         !this.editing &&
+        !this.receiptLost &&
         [...this.jobs.values()].every((job) => job.ordinaryOwner === owner);
       const idle = new Set(
         this.snapshot[workspaceId]?.tabs
@@ -523,6 +560,11 @@ export class DevShellChatStream {
             return ws.tabs;
           }
           requireStream(this.options.ordinary || this.listed.has(workspaceId));
+          // A pending insertion still needs its attached peer's preimage.
+          // Withhold close on this serialized history read and drop the
+          // settlement so a later insertion cannot rearm the same close.
+          if (this.options.ordinary && broker && !this.admissionsComplete)
+            this.settled.clear();
           if (
             ws.status === 'needs_attention' &&
             (!this.options.ordinary || !this.busy)
@@ -567,8 +609,15 @@ export class DevShellChatStream {
               if (!idle.has(contextId) || this.jobs.has(contextId)) continue;
               this.sendable.add(contextId);
               const settlement = this.settled.get(contextId);
-              if (settlement) this.detachable.set(contextId, { ...settlement });
+              if (settlement && this.admissionsComplete)
+                this.detachable.set(contextId, { ...settlement });
             }
+            this.firstRead = pinFirstRead(
+              this.snapshot[workspaceId],
+              this.sendable,
+              [...this.jobs.values()],
+              revision,
+            );
           }
         }
       }
@@ -662,6 +711,7 @@ export class DevShellChatStream {
         operation.kind === 'close' &&
           typeof close.ordinaryCloseTurnId === 'string' &&
           settlement?.turnId === close.ordinaryCloseTurnId &&
+          this.admissionsComplete &&
           !this.jobs.has(operation.contextId),
       );
       this.settled.delete(operation.contextId);
@@ -1070,17 +1120,20 @@ export class DevShellChatStream {
     const established = lineage === 'established';
     const first = child?.intent === 'first';
     const scoped = !!bound || established || first;
-    // Keep the original peer reference through a possible terminal commit
-    // before the queued claim. No unrelated job can claim this slot.
-    const reservedPeer = [...this.jobs.values()][0];
-    const livePeer = () =>
-      [...this.jobs.values()].find((j) => j.contextId !== contextId);
+    const firstRead = first ? this.firstRead : undefined;
+    const owners = [...this.jobs.values()];
+    const [reservedPeer] = owners;
+    const job: Job = { workspaceId, contextId, streamId, phase: 'reserved' };
+    if (this.options.ordinary) job.admissionPeer = reservedPeer;
     const continuation = (ws: StreamWorkspace) => {
       if (!child || !lineage) return null;
       if (established) {
-        const peer = livePeer() ?? reservedPeer;
+        const peer = job.admissionPeer;
         if (peer?.firstSource)
-          return establishedBesideFirst(ws, child, prompt, peer, feedOwner);
+          return (
+            peer.firstRead?.established &&
+            establishedBesideFirst(ws, child, prompt, peer, feedOwner)
+          );
         return forkPairInput(ws, child, prompt, peer, feedOwner);
       }
       return childLineage(ws, contextId) === 'missing'
@@ -1116,16 +1169,20 @@ export class DevShellChatStream {
           !provider &&
           input.sessionId === null &&
           !this.editing &&
+          !this.receiptLost &&
           // Only direct, isolated fixture owners omit the production feed
           // guard. They keep their idle-only single-use read compatibility.
           (child || bound || !this.verifyFeed) &&
-          (firstEstablishedSlot(
-            [...this.jobs.values()],
-            contextId,
-            feedOwner,
-            first,
-            established,
-          ) ||
+          // A still-pending reservation can acquire its first peer only once.
+          !reservedPeer?.admissionPeer &&
+          ((first && firstPairSlot(owners, child, firstRead, feedOwner)) ||
+            firstEstablishedSlot(
+              owners,
+              contextId,
+              feedOwner,
+              first,
+              established,
+            ) ||
             (firstCompatible(
               !!reservedPeer?.childOwner,
               !!reservedPeer?.firstSource,
@@ -1133,7 +1190,7 @@ export class DevShellChatStream {
               first,
             ) &&
               forkPairSlot(
-                [...this.jobs.values()],
+                owners,
                 contextId,
                 scoped ? feedOwner : undefined,
                 established,
@@ -1144,15 +1201,40 @@ export class DevShellChatStream {
       if (bound || child) requireStream(capacity(ws));
       if (child) {
         requireStream(
-          child.contextId === contextId &&
+          (!first ||
+            (firstRead?.revision === child.revision &&
+              firstRead.source.id === child.sourceTurnId &&
+              isDeepStrictEqual(
+                firstRead.source,
+                ws.turns[firstRead.source.idx],
+              ) &&
+              firstRead.pending.some(
+                (tab) =>
+                  tab.id === contextId &&
+                  isDeepStrictEqual(
+                    tab,
+                    ws.tabs.find((t) => t.id === contextId),
+                  ),
+              ) &&
+              (!reservedPeer?.establishedFrom || firstRead.established))) &&
+            child.contextId === contextId &&
             child.generation === this.generation &&
             child.feed === this.feed &&
             child.revision === this.readRevision &&
             child.revision === this.childRead &&
             (child.intent === 'first'
-              ? reservedPeer?.establishedFrom
-                ? pendingBesideEstablished(ws, child, reservedPeer, feedOwner)
-                : pendingFirst(ws, child, reservedPeer, feedOwner)
+              ? reservedPeer?.firstSource
+                ? firstRead &&
+                  pendingBesideFirst(
+                    ws,
+                    child,
+                    reservedPeer,
+                    firstRead,
+                    feedOwner,
+                  )
+                : reservedPeer?.establishedFrom
+                  ? pendingBesideEstablished(ws, child, reservedPeer, feedOwner)
+                  : pendingFirst(ws, child, reservedPeer, feedOwner)
               : continuation(ws)),
         );
       } else {
@@ -1220,11 +1302,19 @@ export class DevShellChatStream {
       if (!scoped || this.busy) this.sendable.clear();
       else this.sendable.delete(contextId);
     }
-    const job: Job = { workspaceId, contextId, streamId, phase };
+    // Link both directions before either transaction can resume. A peer
+    // which wins the terminal race stays pinned until this insertion.
+    if (this.options.ordinary && reservedPeer && !reservedPeer.admittedId)
+      reservedPeer.admissionPeer = job;
+    job.firstRead = firstRead;
     if (provider || scoped) job.pendingPrompt = prompt;
     if (scoped) job.ordinaryOwner = feedOwner;
     if (child) job.childOwner = feedOwner;
-    if (first && child.sourceTurnId) job.firstSource = child.sourceTurnId;
+    if (first && child.sourceTurnId) {
+      job.firstSource = child.sourceTurnId;
+      job.firstTitle =
+        tab.label === 'Untitled' ? ordinaryChatTitle(prompt) : tab.label;
+    }
     if (established && child?.expectedLatestTurnId)
       job.establishedFrom = child.expectedLatestTurnId;
     this.jobs.set(contextId, job);
@@ -1243,6 +1333,8 @@ export class DevShellChatStream {
           (scoped || child.revision === this.readRevision) &&
           this.jobs.get(contextId) === job &&
           job.phase === 'reserved' &&
+          (job.admittedId ||
+            (!this.receiptLost && capacity(this.snapshot[workspaceId]))) &&
           !signal.aborted &&
           isDeepStrictEqual(
             child,
@@ -1252,8 +1344,8 @@ export class DevShellChatStream {
       );
     };
     try {
-      // A intentionally stands alone. B cannot reconstruct a winner after a
-      // crash or cancellation, even when no user turn has been saved yet.
+      // Each claim stands alone. A crash or cancellation after this commit
+      // cannot restore a seed, even when no user turn has been saved yet.
       let winner: ForkInput | undefined;
       if (first) {
         const sourceTurnId = job.firstSource;
@@ -1280,17 +1372,28 @@ export class DevShellChatStream {
                   tab,
                 ),
             );
-            const peer = livePeer() ?? reservedPeer;
-            const selected = peer?.establishedFrom
-              ? await claimBesideEstablished(
-                  db,
-                  ws,
-                  child,
-                  prompt,
-                  peer,
-                  feedOwner,
-                )
-              : await claimFirst(db, ws, child, prompt, peer, feedOwner);
+            const peer = job.admissionPeer;
+            const selected =
+              peer?.firstSource && firstRead
+                ? await claimBesideFirst(
+                    db,
+                    ws,
+                    child,
+                    prompt,
+                    peer,
+                    firstRead,
+                    feedOwner,
+                  )
+                : peer?.establishedFrom
+                  ? await claimBesideEstablished(
+                      db,
+                      ws,
+                      child,
+                      prompt,
+                      peer,
+                      feedOwner,
+                    )
+                  : await claimFirst(db, ws, child, prompt, peer, feedOwner);
             await this.options.streamBarrier?.('child-during-claim');
             return selected;
           },
@@ -1308,7 +1411,7 @@ export class DevShellChatStream {
         await this.options.streamBarrier?.('child-after-claim');
         checkChild();
       }
-      // B inserts the literal turn, the user event and working status.
+      // A separate transaction inserts the literal turn, user event and status.
       let admissionWrites = 3;
       const claimed =
         intent?.intent === 'first' && provider
@@ -1357,11 +1460,18 @@ export class DevShellChatStream {
           if (child) {
             checkChild();
             if (child.intent === 'first') {
-              const peer = livePeer() ?? reservedPeer;
+              const peer = job.admissionPeer;
               requireStream(
                 job.claimed &&
                   (!peer?.childOwner ||
-                    establishedPeerValid(ws, peer, contextId, feedOwner)) &&
+                    (peer.firstSource && firstRead
+                      ? firstPeerValid(ws, child, peer, firstRead, feedOwner)
+                      : establishedPeerValid(
+                          ws,
+                          peer,
+                          contextId,
+                          feedOwner,
+                        ))) &&
                   winner &&
                   isDeepStrictEqual(
                     ws.tabs.find((t) => t.id === contextId),

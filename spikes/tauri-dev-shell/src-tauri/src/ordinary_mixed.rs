@@ -34,6 +34,13 @@ impl ChildGrant {
         });
         if self.paired {
             action["paired"] = json!(true);
+        } else if self.first_read.is_some() {
+            let permission = if self.first_with_established {
+                "firstWithFirstAndEstablished"
+            } else {
+                "firstWithFirst"
+            };
+            action[permission] = json!(true);
         } else if self.first_with_established {
             action["firstWithEstablished"] = json!(true);
         } else if self.ordinary_only {

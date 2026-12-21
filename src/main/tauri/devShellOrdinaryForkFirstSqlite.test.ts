@@ -522,7 +522,7 @@ describe('ordinary and fork first Send in disposable SQLite', () => {
     await advance(100);
     await sibling.done;
     const current = await load();
-    await conflict(start(current, another, 'first'));
+    await conflict(start(view, another, 'first'));
     expect(
       (await rows()).tabs.find((t) => t.id === another)?.fork_session,
     ).toBe(1);
@@ -778,7 +778,7 @@ describe('ordinary and fork first Send in disposable SQLite', () => {
       );
       expect(statuses()).toEqual(['working']);
       const current = await load();
-      if (role === 'ordinary') await conflict(start(current, next, 'first'));
+      if (role === 'ordinary') await conflict(start(confirmed, next, 'first'));
       const replacement =
         role === 'ordinary'
           ? start(current, extra, 'ordinary')

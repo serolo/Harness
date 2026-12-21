@@ -4849,6 +4849,494 @@ describe('ordinary example and pending fork grants', () => {
         ordinarySendTokens: [ordinary],
       };
       const plain = { ...arg, contextId: idA, prompt: 'Other message' };
+      describe('two independent fork first Sends', () => {
+        const b = { ...child, id: id(22), position: 3 };
+        const c = { ...child, id: id(23), position: 4 };
+        const narrow = [child, b].map(({ id }, i) => ({
+          ...grant,
+          contextId: id,
+          token: String(i + 5).repeat(32),
+          firstWithFirst: true,
+        }));
+        const wide = [b, c].map(({ id }, i) => ({
+          ...grant,
+          contextId: id,
+          token: String(i + 5).repeat(32),
+          firstWithFirstAndEstablished: true,
+        }));
+        const available = {
+          ...initial,
+          ordinarySendTokens: [ordinary],
+          ordinaryChildTokens: narrow,
+        };
+        const full = { ...ready, ordinaryChildTokens: [...paired, ...wide] };
+        const tabs = [...pending, b];
+        const more = [...executed, b, c];
+        function ids() {
+          vi.mocked(crypto.randomUUID)
+            .mockReturnValueOnce('00000000-0000-4000-8000-000000000007')
+            .mockReturnValueOnce('00000000-0000-4000-8000-000000000008');
+        }
+
+        it.each([
+          [true, true],
+          [true, false],
+          [false, true],
+          [false, false],
+        ])(
+          'reserves distinct one-use siblings synchronously, reverse %s, also established %s',
+          async (reverse, broad) => {
+            const { client, read } = await open();
+            const history = broad
+              ? await read(full, more)
+              : await read(available, tabs);
+            expect(history).toStrictEqual({
+              turns: broad ? [source, interrupted] : [source],
+            });
+            for (const { contextId } of broad ? wide : narrow) {
+              expect(
+                client.ordinaryChildFirstWithFirstFor(
+                  history,
+                  contextId,
+                  'first',
+                ),
+              ).toBe(!broad);
+              expect(
+                client.ordinaryChildFirstWithFirstAndEstablishedFor(
+                  history,
+                  contextId,
+                  'first',
+                ),
+              ).toBe(broad);
+              expect(
+                client.ordinaryChildFirstWithEstablishedFor(
+                  history,
+                  contextId,
+                  'first',
+                ),
+              ).toBe(false);
+              expect(
+                client.ordinaryChildOrdinaryOnlyFor(
+                  history,
+                  contextId,
+                  'first',
+                ),
+              ).toBe(false);
+            }
+            const grants = broad ? wide : narrow;
+            const order = reverse ? [...grants].reverse() : grants;
+            const actions = order.map(({ contextId }) => {
+              const start = client.ordinaryChildFor(
+                history,
+                contextId,
+                'first',
+              )!;
+              expect(
+                client.ordinaryChildFor(
+                  structuredClone(history),
+                  contextId,
+                  'first',
+                ),
+              ).toBeUndefined();
+              expect(
+                client.ordinaryChildFor(history, contextId, 'send'),
+              ).toBeUndefined();
+              return () => start({ ...arg, contextId }, vi.fn());
+            });
+            const third = client.ordinarySendFor(history, idA)!;
+            const edit = client.ordinaryEditFor(history)!;
+            const established = client.ordinaryChildFor(
+              history,
+              child.id,
+              'send',
+            );
+            ids();
+            const one = actions[0]();
+            expect(
+              client.ordinaryChildFor(history, order[0].contextId, 'first'),
+            ).toBeUndefined();
+            expect(
+              client.ordinaryChildFor(history, order[1].contextId, 'first'),
+            ).toBeDefined();
+            const done = Promise.allSettled([one, actions[1]()]);
+            for (const action of actions)
+              await expect(action()).rejects.toBeDefined();
+            if (broad)
+              await expect(established!(arg, vi.fn())).rejects.toBeDefined();
+            await expect(third(plain, vi.fn())).rejects.toBeDefined();
+            await expect(
+              edit('chat:contexts:close', { contextId: idA }),
+            ).rejects.toBeDefined();
+            await vi.waitFor(() =>
+              expect(mocks.invoke).toHaveBeenCalledTimes(2),
+            );
+            const requests = mocks.invoke.mock.calls.map(
+              ([, data]) => data.request,
+            );
+            expect(requests).toStrictEqual(
+              order.map(({ contextId, token }) => ({
+                channel: 'turn:start',
+                id: expect.any(String),
+                arg: { ...arg, contextId },
+                ordinaryChildToken: token,
+              })),
+            );
+            expect(requests[0].id).not.toBe(requests[1].id);
+            mocks.channelHandlers[2]({ t: 'end' });
+            await expect(actions[1]()).rejects.toBeDefined();
+            mocks.channelHandlers[1]({ t: 'end' });
+            expect((await done).map((r) => r.status)).toEqual([
+              'fulfilled',
+              'fulfilled',
+            ]);
+          },
+        );
+
+        it.each([false, true])(
+          'rejects forged, mixed, nonliteral and unscoped permissions, combined %s',
+          async (broad) => {
+            const { read } = await open();
+            const members = broad ? more : tabs;
+            const envelope = broad ? full : available;
+            const [a, peer] = broad ? wide : narrow;
+            const field = broad
+              ? 'firstWithFirstAndEstablished'
+              : 'firstWithFirst';
+            const other = broad
+              ? 'firstWithFirst'
+              : 'firstWithFirstAndEstablished';
+            const base = { ...grant, contextId: a.contextId, token: a.token };
+            const siblings = broad ? [...paired, peer] : [peer];
+            const get = vi.fn(() => true);
+            for (const binding of [
+              ...[false, null, undefined, 1, 'true'].map((v) => ({
+                ...base,
+                [field]: v,
+              })),
+              ...['paired', 'ordinaryOnly', 'firstWithEstablished', other].map(
+                (k) => ({ ...a, [k]: true }),
+              ),
+              { ...a, intent: 'send' },
+              { ...a, expectedLatestTurnId: source.id },
+              { ...a, token: peer.token },
+              { ...a, token: ordinary.token },
+              { ...a, contextId: peer.contextId },
+              Object.assign(Object.create({ [field]: true }), base),
+              Object.defineProperty({ ...base }, field, {
+                get,
+                enumerable: true,
+              }),
+              Object.defineProperty({ ...base }, field, {
+                value: true,
+                enumerable: false,
+              }),
+            ])
+              await expect(
+                read(
+                  { ...envelope, ordinaryChildTokens: [...siblings, binding] },
+                  members,
+                ),
+              ).rejects.toBeDefined();
+            expect(get).not.toHaveBeenCalled();
+            await expect(
+              read(
+                {
+                  ...envelope,
+                  ordinaryChildTokens: [
+                    ...siblings,
+                    a,
+                    { ...a, token: '8'.repeat(32) },
+                  ],
+                },
+                members,
+              ),
+            ).rejects.toBeDefined();
+            await expect(
+              read(
+                {
+                  ...(broad ? continuation : initial),
+                  ordinaryChildTokens: envelope.ordinaryChildTokens,
+                },
+                members,
+              ),
+            ).rejects.toBeDefined();
+            await expect(
+              read(
+                {
+                  ...ready,
+                  ordinaryChildTokens: [
+                    { ...send, [field]: true },
+                    { ...resume, [field]: true },
+                  ],
+                },
+                executed,
+              ),
+            ).rejects.toBeDefined();
+          },
+        );
+
+        it('requires a reciprocal eligible first grant at idle and an independently paired established grant for combined authority', async () => {
+          const { read } = await open();
+          await expect(
+            read({ ...available, ordinaryChildTokens: [narrow[0]] }, pending),
+          ).rejects.toBeDefined();
+          await expect(
+            read(
+              {
+                ...available,
+                ordinaryChildTokens: [
+                  narrow[0],
+                  { ...grant, contextId: b.id, ordinaryOnly: true },
+                ],
+              },
+              tabs,
+            ),
+          ).rejects.toBeDefined();
+          await expect(
+            read({ ...available, ordinaryChildTokens: wide }, [
+              first,
+              example,
+              { ...b, position: 2 },
+              { ...c, position: 3 },
+            ]),
+          ).rejects.toBeDefined();
+        });
+
+        it.each([
+          [true, true],
+          [true, false],
+          [false, true],
+          [false, false],
+        ])(
+          'retains the wide grant alongside a separately authorized peer, first starts first %s, established %s',
+          async (firstStartsFirst, established) => {
+            const { client, read } = await open();
+            const history = await read(full, more);
+            const claim = client.ordinaryChildFor(history, b.id, 'first')!;
+            const peer = established
+              ? client.ordinaryChildFor(history, child.id, 'resume')!
+              : client.ordinarySendFor(history, idA)!;
+            const first = () => claim({ ...arg, contextId: b.id }, vi.fn());
+            const second = () =>
+              peer(
+                established ? { ...arg, prompt: RESUME_PROMPT } : plain,
+                vi.fn(),
+              );
+            ids();
+            const done = Promise.allSettled(
+              firstStartsFirst ? [first(), second()] : [second(), first()],
+            );
+            await vi.waitFor(() =>
+              expect(mocks.invoke).toHaveBeenCalledTimes(2),
+            );
+            const requests = mocks.invoke.mock.calls.map(
+              ([, data]) => data.request,
+            );
+            expect(requests[firstStartsFirst ? 0 : 1].ordinaryChildToken).toBe(
+              wide[0].token,
+            );
+            expect(requests[firstStartsFirst ? 1 : 0]).toMatchObject(
+              established
+                ? {
+                    ordinaryChildToken: resume.token,
+                    resumeSourceTurnId: interrupted.id,
+                  }
+                : { ordinarySendToken: ordinary.token },
+            );
+            mocks.channelHandlers[1]({ t: 'end' });
+            mocks.channelHandlers[2]({ t: 'end' });
+            expect((await done).map((r) => r.status)).toEqual([
+              'fulfilled',
+              'fulfilled',
+            ]);
+          },
+        );
+
+        it('revokes each subscription on page exit, rejects forged inputs and never reuses a superseded callback', async () => {
+          const { client, read } = await open();
+          const prior = await read(available, tabs);
+          const stale = client.ordinaryChildFor(prior, child.id, 'first')!;
+          const current = await read(available, tabs);
+          await expect(stale(arg, vi.fn())).rejects.toBeDefined();
+          const start = client.ordinaryChildFor(current, child.id, 'first')!;
+          for (const field of [
+            { firstWithFirst: true },
+            { firstWithFirstAndEstablished: true },
+            { contextId: b.id },
+            { sessionId: source.sessionId },
+          ]) {
+            await expect(
+              start({ ...arg, ...field }, vi.fn()),
+            ).rejects.toBeDefined();
+          }
+          expect(mocks.invoke).not.toHaveBeenCalled();
+          ids();
+          const deliver = vi.fn();
+          const second = client.ordinaryChildFor(current, b.id, 'first')!;
+          const done = Promise.allSettled([
+            start(arg, deliver),
+            second({ ...arg, contextId: b.id }, deliver),
+          ]);
+          await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(2));
+          const started = mocks.invoke.mock.calls.map(
+            ([, data]) => data.request.id,
+          );
+          window.dispatchEvent(new Event('pagehide'));
+          for (const channel of [1, 2])
+            mocks.channelHandlers[channel]({
+              t: 'chunk',
+              chunk: { kind: 'event', event: { kind: 'text', delta: 'late' } },
+            });
+          expect((await done).map((r) => r.status)).toEqual([
+            'rejected',
+            'rejected',
+          ]);
+          expect(deliver).not.toHaveBeenCalled();
+          expect(
+            mocks.invoke.mock.calls
+              .filter(([cmd]) => cmd === DEV_SHELL_BRIDGE_COMMANDS.streamCancel)
+              .map(([, data]) => data.request.id),
+          ).toEqual([...started, '00000000-0000-4000-8000-000000000006']);
+          await expect(start(arg, deliver)).rejects.toBeDefined();
+          await expect(
+            second({ ...arg, contextId: b.id }, deliver),
+          ).rejects.toBeDefined();
+        });
+
+        it('retires B’s live-read callback on A’s release until a new confirmed read', async () => {
+          const { client, read } = await open();
+          const before = await read(available, tabs);
+          ids();
+          const first = client.ordinaryChildFor(before, child.id, 'first')!(
+            arg,
+            vi.fn(),
+          );
+          await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledOnce());
+          const members = [...executed, b];
+          const live = await read(
+            {
+              turns: [
+                source,
+                { ...interrupted, status: 'streaming', endedAt: null },
+              ],
+              ordinaryScopeToken: seeded.ordinaryScopeToken,
+              ordinarySendTokens: [ordinary],
+              ordinaryClearTokens: [],
+              ordinaryResumeTokens: [],
+              ordinaryChildTokens: [{ ...narrow[1], token: '9'.repeat(32) }],
+            },
+            members,
+          );
+          const stale = client.ordinaryChildFor(live, b.id, 'first')!;
+          expect(stale).toBeTypeOf('function');
+          mocks.channelHandlers[1]({ t: 'end' });
+          await first;
+          const candidate = { ...arg, contextId: b.id };
+          expect(client.ordinaryChildFor(live, b.id, 'first')).toBeUndefined();
+          await expect(stale(candidate, vi.fn())).rejects.toMatchObject({
+            code: 'conflict',
+          });
+          expect(mocks.invoke).not.toHaveBeenCalled();
+          const permit = {
+            ...grant,
+            contextId: b.id,
+            firstWithEstablished: true,
+            token: '8'.repeat(32),
+          };
+          const confirmed = await read(
+            { ...ready, ordinaryChildTokens: [...paired, permit] },
+            members,
+          );
+          const next = client.ordinaryChildFor(confirmed, b.id, 'first')!(
+            candidate,
+            vi.fn(),
+          );
+          await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledOnce());
+          expect(mocks.invoke.mock.calls[0][1].request).toMatchObject({
+            arg: candidate,
+            ordinaryChildToken: permit.token,
+          });
+          mocks.channelHandlers[2]({ t: 'end' });
+          await next;
+        });
+
+        it('rejects a colliding request ID without cancelling or redirecting the first stream', async () => {
+          const { client, read } = await open();
+          const history = await read(available, tabs);
+          const a = client.ordinaryChildFor(history, child.id, 'first')!;
+          const second = client.ordinaryChildFor(history, b.id, 'first')!;
+          const collision = '00000000-0000-4000-8000-000000000007';
+          vi.mocked(crypto.randomUUID)
+            .mockReturnValueOnce(collision)
+            .mockReturnValueOnce(collision);
+          const deliver = vi.fn(),
+            rejected = vi.fn();
+          const done = Promise.allSettled([
+            a(arg, deliver),
+            second({ ...arg, contextId: b.id }, rejected),
+          ]);
+          await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledOnce());
+          expect(mocks.invoke.mock.calls[0]).toMatchObject([
+            DEV_SHELL_BRIDGE_COMMANDS.streamStart,
+            {
+              request: {
+                id: collision,
+                arg,
+                ordinaryChildToken: narrow[0].token,
+              },
+            },
+          ]);
+          const chunk = {
+            kind: 'event',
+            event: { kind: 'text', delta: 'Only A' },
+          };
+          mocks.channelHandlers[1]({ t: 'chunk', chunk });
+          mocks.channelHandlers[1]({ t: 'end' });
+          expect(await done).toMatchObject([
+            { status: 'fulfilled' },
+            { status: 'rejected', reason: { code: 'conflict' } },
+          ]);
+          expect(deliver).toHaveBeenCalledExactlyOnceWith(chunk);
+          expect(rejected).not.toHaveBeenCalled();
+          expect(mocks.invoke).toHaveBeenCalledOnce();
+        });
+
+        it('uses only a fresh sibling action from a live read without reviving incompatible callbacks', async () => {
+          const { client, read } = await open();
+          const before = await read(available, tabs);
+          const stale = client.ordinaryChildFor(before, b.id, 'first')!;
+          const fresh = { ...narrow[1], token: '9'.repeat(32) };
+          const live = await read(
+            {
+              turns: [source],
+              ordinaryScopeToken: seeded.ordinaryScopeToken,
+              ordinarySendTokens: [ordinary],
+              ordinaryClearTokens: [],
+              ordinaryResumeTokens: [],
+              ordinaryChildTokens: [fresh],
+            },
+            tabs,
+          );
+          const candidate = { ...arg, contextId: b.id };
+          await expect(stale(candidate, vi.fn())).rejects.toBeDefined();
+          expect(client.ordinaryEditFor(live)).toBeUndefined();
+          expect(
+            client.ordinaryChildFor(live, child.id, 'first'),
+          ).toBeUndefined();
+          const callback = client.ordinaryChildFor(live, b.id, 'first')!;
+          const third = client.ordinarySendFor(live, idA)!;
+          const job = callback(candidate, vi.fn());
+          await expect(third(plain, vi.fn())).rejects.toBeDefined();
+          await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledOnce());
+          expect(mocks.invoke.mock.calls[0][1].request.ordinaryChildToken).toBe(
+            fresh.token,
+          );
+          mocks.channelHandlers[1]({ t: 'end' });
+          await job;
+          await expect(callback(candidate, vi.fn())).rejects.toBeDefined();
+        });
+      });
+
       describe('first Send beside an established child', () => {
         const branch = { ...child, id: id(22), position: 3 };
         const permit = {

@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { verifyProvenance } from './tauri-dev-shell-ordinary-fork-first-established-provenance.mjs';
+import { verifyProvenance } from './tauri-dev-shell-ordinary-fork-first-pair-provenance.mjs';
 import { describe, expect, it } from 'vitest';
 import { compareIndependent } from '../spikes/tauri-dev-shell/ordinary-concurrency-rs/independent.mjs';
 import { samples } from '../spikes/tauri-dev-shell/ordinary-concurrency-rs/fixtures.mjs';

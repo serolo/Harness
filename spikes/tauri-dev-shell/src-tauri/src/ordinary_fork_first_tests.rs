@@ -102,6 +102,25 @@ mod ordinary_fork_first {
                 raw["ordinaryRevision"] = json!(3);
                 raw["ordinaryChildRevision"] = json!(3);
                 let read = refresh(&mut ledger, SCOPE, tabs, raw).unwrap();
+                if !established {
+                    // Exercise the earlier ordinary-only authority against two
+                    // eligible siblings. Restrict one side at a time so that
+                    // unilateral firstWithFirst never authorizes the pair.
+                    let (mut old, _) = pending();
+                    let mut legacy = old.ready.take().unwrap().children.pop().unwrap();
+                    assert_eq!(legacy.wire()["ordinaryOnly"], true);
+                    let grant = ledger
+                        .ready
+                        .as_mut()
+                        .unwrap()
+                        .children
+                        .iter_mut()
+                        .find(|g| g.context == CHILD)
+                        .unwrap();
+                    legacy.key.clone_from(&grant.key);
+                    legacy.revision = grant.revision;
+                    *grant = legacy;
+                }
                 let key = |ctx: &str| {
                     read["ordinaryChildTokens"]
                         .as_array()

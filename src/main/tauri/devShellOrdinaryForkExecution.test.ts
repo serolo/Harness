@@ -448,7 +448,7 @@ describe('ordinary offline fork execution', () => {
       expect(chat.busy).toBe(false);
     },
   );
-  it('serializes competing child, ordinary, edit, clear and close against one job at eight tabs', async () => {
+  it('allows two fresh first Sends at eight tabs and rejects stale starts, edits and a ninth tab', async () => {
     const { chat, arg, auth, normal, child, turn } = await pending();
     await chat.edit('chat:contexts:rename', {
       contextId: child.id,
@@ -458,8 +458,13 @@ describe('ordinary offline fork execution', () => {
       await load(chat, true);
       await chat.fork({ workspaceId, turnId: turn.id }, owner);
     }
+    const stale = await load(chat, true);
+    await expect(
+      chat.fork({ workspaceId, turnId: turn.id }, owner),
+    ).rejects.toMatchObject({ code: 'conflict' });
     const { tabs, history } = await load(chat, true);
     expect(tabs).toHaveLength(8);
+    expect(tabs).toEqual(stale.tabs);
     const sibling = tabs[7];
     const first = { ...auth, revision: history.ordinaryChildRevision };
     const second = { ...first, contextId: sibling.id };
@@ -469,7 +474,12 @@ describe('ordinary offline fork execution', () => {
     const target = { contextId: child.id };
     for (const result of await Promise.allSettled([
       send(chat, arg, first, 2),
-      send(chat, other, second, 3),
+      send(
+        chat,
+        other,
+        { ...second, revision: stale.history.ordinaryChildRevision },
+        3,
+      ),
       send(chat, { ...arg, contextId: normal.id }, undefined, 4),
       chat.clear('chat:clear', workspace),
       chat.edit('chat:contexts:close', target),
@@ -482,24 +492,42 @@ describe('ordinary offline fork execution', () => {
     expect(refreshed.tabs[7]).toEqual(sibling);
     await expect(send(chat, other, second, 5)).rejects.toThrow();
     const fresh = await load(chat, true);
-    await complete(
+    const revision = fresh.history.ordinaryChildRevision;
+    const third = tabs[6];
+    const pair = Promise.allSettled([
+      send(chat, other, { ...second, revision }, 6),
       send(
         chat,
-        other,
-        { ...second, revision: fresh.history.ordinaryChildRevision },
-        6,
+        { ...arg, contextId: third.id },
+        { ...first, contextId: third.id, revision },
+        7,
       ),
-    );
+    ]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(
+      (await rows()).turns.slice(2).map((t) => [t.context_id, t.status]),
+    ).toEqual([
+      [sibling.id, 'streaming'],
+      [third.id, 'streaming'],
+    ]);
+    await vi.advanceTimersByTimeAsync(10000);
+    expect((await pair).map((r) => r.status)).toEqual([
+      'fulfilled',
+      'fulfilled',
+    ]);
     const saved = await load(chat, true);
+    expect(saved.tabs).toHaveLength(8);
     expect(saved.history.turns.map((t) => t.sessionId)).toEqual([
       turn.sessionId,
       marker(child.id),
       marker(sibling.id),
+      marker(third.id),
     ]);
     expect(saved.history.turns.slice(0, 2)).toEqual(refreshed.history.turns);
     expect(claim.mock.calls).toEqual([
       [child.id, workspaceId],
       [sibling.id, workspaceId],
+      [third.id, workspaceId],
     ]);
   });
   it('interrupts, forces a Resume, completes a fresh Resume and continues after source loss with no sibling history', async () => {

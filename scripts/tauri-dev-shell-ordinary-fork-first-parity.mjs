@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync, spawnSync } from 'node:child_process';
-import { verifyProvenance } from './tauri-dev-shell-ordinary-fork-first-established-provenance.mjs';
+import { verifyProvenance } from './tauri-dev-shell-ordinary-fork-first-pair-provenance.mjs';
 import { createHash } from 'node:crypto';
 import {
   copyFileSync,

@@ -14,6 +14,8 @@ import {
   ordinaryChildFor,
   ordinaryChildOrdinaryOnlyFor,
   ordinaryChildFirstWithEstablishedFor,
+  ordinaryChildFirstWithFirstFor,
+  ordinaryChildFirstWithFirstAndEstablishedFor,
   ordinaryChildPairedFor,
   type ChildStart,
 } from '@renderer/ipc/ordinaryChatForkExecution';
@@ -185,9 +187,28 @@ interface ChildAction {
 
 // Keep the role chosen at dispatch through terminal verification. A captured
 // session or a spent seed cannot turn the first job into a continuation.
-type PeerRole = 'ordinary' | 'first' | 'firstWithEstablished' | 'established';
+type PeerRole =
+  | 'ordinary'
+  | 'first'
+  | 'firstWithEstablished'
+  | 'firstWithFirst'
+  | 'firstWithFirstAndEstablished'
+  | 'established';
+
+function permitsFirst(role?: PeerRole) {
+  return role === 'firstWithFirst' || role === 'firstWithFirstAndEstablished';
+}
+function permitsEstablished(role?: PeerRole) {
+  return (
+    role === 'established' ||
+    role === 'firstWithEstablished' ||
+    role === 'firstWithFirstAndEstablished'
+  );
+}
 function isFirst(role?: PeerRole) {
-  return role === 'first' || role === 'firstWithEstablished';
+  return (
+    role === 'first' || role === 'firstWithEstablished' || permitsFirst(role)
+  );
 }
 function childRole(
   history: ChatHistory,
@@ -197,11 +218,18 @@ function childRole(
 ): PeerRole | undefined {
   if (pending) {
     if (resuming) return undefined;
+    const permissions: PeerRole[] = [];
     if (ordinaryChildFirstWithEstablishedFor(history, contextId, 'first'))
-      return 'firstWithEstablished';
-    return ordinaryChildOrdinaryOnlyFor(history, contextId, 'first')
-      ? 'first'
-      : undefined;
+      permissions.push('firstWithEstablished');
+    if (ordinaryChildFirstWithFirstFor(history, contextId, 'first'))
+      permissions.push('firstWithFirst');
+    if (
+      ordinaryChildFirstWithFirstAndEstablishedFor(history, contextId, 'first')
+    )
+      permissions.push('firstWithFirstAndEstablished');
+    if (ordinaryChildOrdinaryOnlyFor(history, contextId, 'first'))
+      permissions.push('first');
+    return permissions.length === 1 ? permissions[0] : undefined;
   }
   return ordinaryChildPairedFor(
     history,
@@ -212,8 +240,29 @@ function childRole(
     : undefined;
 }
 
+// Freeze the eligible pending peers before spending this job's grant.
+// A later read may remove a peer, but can never introduce a new one.
+function firstPeers(
+  history: ChatHistory,
+  tabs: ChatContextRecord[],
+  owner: string,
+) {
+  return new Set(
+    tabs
+      .filter(
+        (t) =>
+          t.id !== owner &&
+          t.forkSession &&
+          permitsFirst(childRole(history, t.id, true, false)) &&
+          ordinaryChildFor(history, t.id, 'first'),
+      )
+      .map((t) => t.id),
+  );
+}
+
 function compatible(
-  running: { role?: PeerRole; phase: Phase },
+  running: { role?: PeerRole; phase: Phase; firstPeers?: ReadonlySet<string> },
+  contextId: string,
   incoming?: PeerRole,
 ) {
   return (
@@ -222,9 +271,11 @@ function compatible(
     !!incoming &&
     (running.role === 'ordinary' ||
       incoming === 'ordinary' ||
-      (running.role === 'established' &&
-        (incoming === 'established' || incoming === 'firstWithEstablished')) ||
-      (running.role === 'firstWithEstablished' && incoming === 'established'))
+      (running.role === 'established' && permitsEstablished(incoming)) ||
+      (incoming === 'established' && permitsEstablished(running.role)) ||
+      (permitsFirst(running.role) &&
+        permitsFirst(incoming) &&
+        running.firstPeers?.has(contextId) === true))
   );
 }
 
@@ -295,6 +346,7 @@ interface Send {
   witnessedId?: string;
   base?: ChatHistory;
   role?: PeerRole;
+  firstPeers?: ReadonlySet<string>;
   // An ordinary peer can be observed after its insertion but before its
   // public frame while the first owner is being confirmed.
   alongsideFirst?: boolean;
@@ -349,6 +401,7 @@ function advanceHistory(
 interface Preview {
   resuming: boolean;
   role?: PeerRole;
+  firstPeers?: ReadonlySet<string>;
   turn: RenderedTurn;
   owner: string;
   phase: Phase;
@@ -370,6 +423,7 @@ function project(send: Send): Preview {
     phase,
     resuming: send.resuming,
     role: send.role,
+    firstPeers: send.firstPeers,
   };
 }
 
@@ -617,7 +671,9 @@ export function useFixtureChatStream(
       jobs.size >= 2 ||
       (ordinary &&
         (confirmation.current ||
-          [...jobs.values()].some((job) => !compatible(job, role)))) ||
+          [...jobs.values()].some(
+            (job) => !compatible(job, contextId, role),
+          ))) ||
       (ordinary &&
         (fork ||
           !history ||
@@ -636,6 +692,10 @@ export function useFixtureChatStream(
       original: history,
       base: history && structuredClone(history),
       role,
+      firstPeers:
+        permitsFirst(role) && child && history
+          ? firstPeers(history, child.view.records, contextId)
+          : undefined,
       child:
         child && history
           ? {
@@ -687,7 +747,9 @@ export function useFixtureChatStream(
             ? send.witnessedId !== chunk.turnId
             : send.base?.turns.some((t) => t.id === chunk.turnId)) ||
             [...jobs.values()].some(
-              (j) => j !== send && j.reply.turnId === chunk.turnId,
+              (j) =>
+                j !== send &&
+                (j.reply.turnId ?? j.witnessedId) === chunk.turnId,
             ))
         )
           throw new Error('Reused offline turn identity');
@@ -977,7 +1039,7 @@ export function useFixtureChatStream(
         (draftOnly ||
           editing ||
           previews.length >= 2 ||
-          previews.some((p) => !compatible(p, role)) ||
+          previews.some((p) => !compatible(p, contextId, role)) ||
           (!child && scopedOrdinarySends() && !scopedStart));
       // A competing child or a full workspace temporarily suppresses
       // the first-message action without orphaning the pending seed.

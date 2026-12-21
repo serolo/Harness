@@ -16,8 +16,12 @@
   child needs its own paired action on the exact read, even when both
   forks came from the same example. A separate first-message grant can
   coexist with an ordinary Send or Resume. With a verified established
-  peer it requires firstWithEstablished plus that peer’s paired action.
-  Never upgrade ordinaryOnly or combine two first actions. Keep the first
+  peer it requires firstWithEstablished or firstWithFirstAndEstablished
+  plus that peer’s paired action. Two first actions require reciprocal
+  firstWithFirst or firstWithFirstAndEstablished grants pinned to the
+  same siblings. Never infer eligibility from a shared example or a
+  captured session. A refresh cannot widen a running job’s permission.
+  Retire sibling callbacks on release and read again. Keep the first
   role through settlement. Verify a sibling’s spent seed separately from
   its inserted message and title. Advance surviving tabs and history
   together on coherent readback. Missing-session recovery stays exclusive.

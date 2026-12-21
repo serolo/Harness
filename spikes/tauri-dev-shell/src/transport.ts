@@ -896,17 +896,56 @@ function readClearBindings(
   return grants;
 }
 
-type ChildActions = Map<
-  ChildIntent,
-  {
-    token: string;
-    source?: string;
-    paired: boolean;
-    ordinaryOnly: boolean;
-    firstWithEstablished: boolean;
-  }
->;
+const childPermissions = [
+  'paired',
+  'ordinaryOnly',
+  'firstWithEstablished',
+  'firstWithFirst',
+  'firstWithFirstAndEstablished',
+] as const;
+interface ChildBinding {
+  token: string;
+  source?: string;
+  paired: boolean;
+  ordinaryOnly: boolean;
+  firstWithEstablished: boolean;
+  firstWithFirst: boolean;
+  firstWithFirstAndEstablished: boolean;
+}
+type ChildActions = Map<ChildIntent, ChildBinding>;
 type ChildBindings = Map<string, ChildActions>;
+
+function permitsFirst(peer?: ChildBinding) {
+  return !!(peer?.firstWithFirst || peer?.firstWithFirstAndEstablished);
+}
+function permitsEstablished(peer?: ChildBinding) {
+  return !!(peer?.firstWithEstablished || peer?.firstWithFirstAndEstablished);
+}
+
+// Extend the older grant rotation without treating ordinaryOnly or
+// firstWithEstablished as permission to spend another first action.
+function retainFirstPeers(
+  children: ChildBindings,
+  original: ChildBindings,
+  context: string,
+  child?: ChildBinding,
+) {
+  if (child?.firstWithFirst) children.clear();
+  for (const [id, grants] of original) {
+    const first = grants.get('first');
+    if (id === context || !first) continue;
+    if (
+      (first.firstWithFirstAndEstablished &&
+        (!child ||
+          child.paired ||
+          child.firstWithFirst ||
+          child.firstWithFirstAndEstablished)) ||
+      (first.firstWithFirst &&
+        (!child || child.firstWithFirst || child.firstWithFirstAndEstablished))
+    )
+      children.set(id, grants);
+  }
+}
 
 // Derive first-message and Resume eligibility from this exact read. Once a
 // child is running on its own session its public turns are deliberately
@@ -932,9 +971,7 @@ function readChildBindings(
         'intent',
         'expectedLatestTurnId',
         'token',
-        'paired',
-        'ordinaryOnly',
-        'firstWithEstablished',
+        ...childPermissions,
       ]) ||
       !['contextId', 'intent', 'expectedLatestTurnId', 'token'].every((key) =>
         Object.hasOwn(item as object, key),
@@ -945,13 +982,11 @@ function readChildBindings(
       string,
       unknown
     >;
-    const paired = Object.getOwnPropertyDescriptor(item, 'paired');
-    const ordinaryOnly = Object.getOwnPropertyDescriptor(item, 'ordinaryOnly');
-    const firstWithEstablished = Object.getOwnPropertyDescriptor(
-      item,
-      'firstWithEstablished',
+    // ordinaryFields accepted only own enumerable data properties. Exactly
+    // one positive permission can qualify this action for a shared slot.
+    const permission = childPermissions.find((key) =>
+      Object.hasOwn(item as object, key),
     );
-    const permission = paired || ordinaryOnly || firstWithEstablished;
     const tab = tabs.find((t) => t.id === contextId);
     const latest = turns.filter((t) => t.contextId === contextId).at(-1);
     if (
@@ -959,8 +994,8 @@ function readChildBindings(
       Object.keys(item as object).length !== (permission ? 5 : 4) ||
       (permission &&
         (!scoped ||
-          permission.value !== true ||
-          (intent === 'first' ? !!paired : !paired))) ||
+          Object.getOwnPropertyDescriptor(item, permission)?.value !== true ||
+          (intent === 'first') === (permission === 'paired'))) ||
       (live && !permission) ||
       !chatUuid(contextId) ||
       resumes.has(contextId) ||
@@ -984,9 +1019,12 @@ function readChildBindings(
     if (grants.has(intent)) throw unavailableCapability();
     grants.set(intent, {
       token,
-      paired: !!paired,
-      ordinaryOnly: !!ordinaryOnly,
-      firstWithEstablished: !!firstWithEstablished,
+      paired: permission === 'paired',
+      ordinaryOnly: permission === 'ordinaryOnly',
+      firstWithEstablished: permission === 'firstWithEstablished',
+      firstWithFirst: permission === 'firstWithFirst',
+      firstWithFirstAndEstablished:
+        permission === 'firstWithFirstAndEstablished',
       source: intent === 'resume' ? latest?.id : undefined,
     });
     result.set(contextId, grants);
@@ -997,10 +1035,16 @@ function readChildBindings(
   const pairedSibling = [...result.values()].some(
     (actions) => actions.get('send')?.paired,
   );
+  const firstSiblings = [...result.values()].filter((actions) =>
+    permitsFirst(actions.get('first')),
+  );
   for (const tab of tabs) {
     const grants = result.get(tab.id);
     if (tab.forkSession) {
-      if (!live && grants?.get('first')?.firstWithEstablished && !pairedSibling)
+      const permission = grants?.get('first');
+      if (!live && permitsEstablished(permission) && !pairedSibling)
+        throw unavailableCapability();
+      if (!live && permitsFirst(permission) && firstSiblings.length < 2)
         throw unavailableCapability();
       if (!live && !!source !== !!grants?.has('first'))
         throw unavailableCapability();
@@ -1111,8 +1155,19 @@ class TauriRendererTransport
   // Only history identity carries continuity across an intervening stream.
   // Keep the scope private and independent of the one-use edit key.
   private readonly ordinaryScopes = new WeakMap<ChatHistory, string>();
+  // A refresh can grant a different pending child only if this owner's
+  // original read authorized it. Keep identities private through capture.
+  private readonly firstOwners = new Map<
+    string,
+    {
+      binding: ChildBinding;
+      members: ReadonlyMap<string, string>;
+    }
+  >();
+  private readonly scopedStreams = new Set<string>();
   private ordinaryRead?: {
     history: ChatHistory;
+    firstMembers: ReadonlyMap<string, string>;
     ids: Set<string>;
     editToken?: string;
     draftOnly: Set<string>;
@@ -2649,8 +2704,34 @@ class TauriRendererTransport
     if (ids?.size && ids.size <= 8 && [...ids].every(chatUuid)) {
       if (ordinaryToken(scopeToken) && (live || ordinaryToken(editToken)))
         this.ordinaryScopes.set(history, scopeToken);
+      // The running peer may have spent its seed, so compare its stable
+      // membership against its original grant rather than projected handles.
+      const firstMembers = new Map<string, string>();
+      if (scoped && source && tabs) {
+        for (const tab of tabs) {
+          if (
+            permitsFirst(children.get(tab.id)?.get('first')) ||
+            (live && this.firstOwners.has(tab.id))
+          ) {
+            firstMembers.set(
+              tab.id,
+              JSON.stringify([
+                scopeToken,
+                source.id,
+                source.contextId,
+                source.sessionId,
+                tab.workspaceId,
+                tab.id,
+                tab.position,
+                tab.createdAt,
+              ]),
+            );
+          }
+        }
+      }
       this.ordinaryRead = {
         history,
+        firstMembers,
         ids,
         clears,
         resumes,
@@ -2914,20 +2995,58 @@ class TauriRendererTransport
     };
   }
 
+  private childAction(contextId: string, intent: ChildIntent) {
+    const read = this.ordinaryRead;
+    const action = read?.children.get(contextId)?.get(intent);
+    if (!read || !action || this.firstOwners.size >= 2) return undefined;
+    for (const [peer, owner] of this.firstOwners) {
+      if (peer === contextId || action.token === owner.binding.token)
+        return undefined;
+      if (intent !== 'first') {
+        if (!action.paired || !permitsEstablished(owner.binding))
+          return undefined;
+        continue;
+      }
+      // Both the original and current permissions must include these
+      // same two contexts on the same feed and example, in either order.
+      if (
+        !permitsFirst(action) ||
+        !permitsFirst(owner.binding) ||
+        ![peer, contextId].every(
+          (id) =>
+            owner.members.has(id) &&
+            owner.members.get(id) === read.firstMembers.get(id),
+        )
+      )
+        return undefined;
+    }
+    return action;
+  }
+
+  private childPermission(
+    history: ChatHistory,
+    contextId: string,
+    intent: ChildIntent,
+  ) {
+    const read = this.ordinaryRead;
+    if (
+      this.disposableWorkspaceReview &&
+      !this.disposableFixtureChat &&
+      read?.sends &&
+      read.history === history &&
+      read.occupied < 2
+    )
+      return this.childAction(contextId, intent);
+    return undefined;
+  }
+
   ordinaryChildOrdinaryOnlyFor(
     history: ChatHistory,
     contextId: string,
     intent: ChildIntent,
   ): boolean {
-    const read = this.ordinaryRead;
     return (
-      intent === 'first' &&
-      !!this.disposableWorkspaceReview &&
-      !this.disposableFixtureChat &&
-      !!read?.sends &&
-      read.history === history &&
-      read.occupied < 2 &&
-      read.children.get(contextId)?.get(intent)?.ordinaryOnly === true
+      this.childPermission(history, contextId, intent)?.ordinaryOnly === true
     );
   }
 
@@ -2936,15 +3055,30 @@ class TauriRendererTransport
     contextId: string,
     intent: ChildIntent,
   ): boolean {
-    const read = this.ordinaryRead;
     return (
-      intent === 'first' &&
-      !!this.disposableWorkspaceReview &&
-      !this.disposableFixtureChat &&
-      !!read?.sends &&
-      read.history === history &&
-      read.occupied < 2 &&
-      read.children.get(contextId)?.get(intent)?.firstWithEstablished === true
+      this.childPermission(history, contextId, intent)?.firstWithEstablished ===
+      true
+    );
+  }
+
+  ordinaryChildFirstWithFirstFor(
+    history: ChatHistory,
+    contextId: string,
+    intent: ChildIntent,
+  ): boolean {
+    return (
+      this.childPermission(history, contextId, intent)?.firstWithFirst === true
+    );
+  }
+
+  ordinaryChildFirstWithFirstAndEstablishedFor(
+    history: ChatHistory,
+    contextId: string,
+    intent: ChildIntent,
+  ): boolean {
+    return (
+      this.childPermission(history, contextId, intent)
+        ?.firstWithFirstAndEstablished === true
     );
   }
 
@@ -2953,15 +3087,7 @@ class TauriRendererTransport
     contextId: string,
     intent: ChildIntent,
   ): boolean {
-    const read = this.ordinaryRead;
-    return (
-      !!this.disposableWorkspaceReview &&
-      !this.disposableFixtureChat &&
-      !!read?.sends &&
-      read.history === history &&
-      read.occupied < 2 &&
-      read.children.get(contextId)?.get(intent)?.paired === true
-    );
+    return this.childPermission(history, contextId, intent)?.paired === true;
   }
 
   ordinaryChildFor(
@@ -2977,13 +3103,13 @@ class TauriRendererTransport
       this.disposableFixtureChat
     )
       return undefined;
-    const binding = read.children.get(contextId)?.get(intent);
+    const binding = this.childAction(contextId, intent);
     if (!binding) return undefined;
     return async (arg, onChunk, opts) => {
       this.requireActive();
       if (
         this.ordinaryRead?.history !== history ||
-        this.ordinaryRead.children.get(contextId)?.get(intent) !== binding ||
+        this.childAction(contextId, intent) !== binding ||
         !this.disposableWorkspaceReview ||
         !chatStreamRequest(arg, true, intent === 'resume') ||
         arg.workspaceId !== REVIEW_WORKSPACE ||
@@ -2992,26 +3118,46 @@ class TauriRendererTransport
         !ordinaryArray(arg.attachments, 0)
       )
         throw unavailableCapability();
-      return this.startStreamAfterEventBarrier(
-        'turn:start',
-        {
-          workspaceId: REVIEW_WORKSPACE,
-          contextId,
-          sessionId: null,
-          attachments: [],
-          prompt: arg.prompt,
-        },
-        onChunk,
-        opts?.signal,
-        binding.source,
-        undefined,
-        undefined,
-        binding.token,
-      ).catch((failure: unknown) => {
-        if (this.ordinaryRead?.history === history)
-          this.ordinaryRead = undefined;
-        throw failure;
-      });
+      if (intent === 'first')
+        this.firstOwners.set(contextId, {
+          binding,
+          members: read.firstMembers,
+        });
+      try {
+        await this.startStreamAfterEventBarrier(
+          'turn:start',
+          {
+            workspaceId: REVIEW_WORKSPACE,
+            contextId,
+            sessionId: null,
+            attachments: [],
+            prompt: arg.prompt,
+          },
+          onChunk,
+          opts?.signal,
+          binding.source,
+          undefined,
+          undefined,
+          binding.token,
+        );
+      } finally {
+        if (this.firstOwners.get(contextId)?.binding === binding)
+          this.firstOwners.delete(contextId);
+        // A live read during the stream can carry new sibling grants.
+        // Retire those starts on release too, leaving any in-flight
+        // confirmation able to check its scope and exact close binding.
+        const current = this.ordinaryRead;
+        if (current?.history === history) this.ordinaryRead = undefined;
+        else if (
+          intent === 'first' &&
+          current?.occupied &&
+          current.firstMembers.has(contextId)
+        ) {
+          current.children.clear();
+          current.sends?.clear();
+          current.resumes.clear();
+        }
+      }
     };
   }
 
@@ -3178,7 +3324,11 @@ class TauriRendererTransport
         ? actions?.get('resume')
         : (actions?.get('send') ?? actions?.get('first'));
       const shared =
-        child?.paired || child?.ordinaryOnly || child?.firstWithEstablished;
+        child &&
+        (child.paired ||
+          child.ordinaryOnly ||
+          permitsEstablished(child) ||
+          permitsFirst(child));
       scoped = !!read?.sends && (ordinaryChildToken === undefined || !!shared);
       if (scoped && read?.sends) {
         if (
@@ -3239,6 +3389,15 @@ class TauriRendererTransport
               this.ordinaryRead.children.set(id, grants);
           }
         }
+        // The pinned T52–54 rotations above decide all legacy actions.
+        // Apply only the additional permission held on this exact read.
+        if (this.ordinaryRead)
+          retainFirstPeers(
+            this.ordinaryRead.children,
+            read.children,
+            context,
+            child,
+          );
       } else {
         this.ordinaryRead = undefined;
         this.chatReadTicket = undefined;
@@ -3310,6 +3469,11 @@ class TauriRendererTransport
       throw new DOMException('stream aborted', 'AbortError');
     }
     const id = globalThis.crypto.randomUUID();
+    // An ID collision must never allow one cancellation to reach its peer.
+    if (scoped) {
+      if (this.scopedStreams.has(id)) throw unavailableCapability();
+      this.scopedStreams.add(id);
+    }
 
     return new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -3445,6 +3609,8 @@ class TauriRendererTransport
             );
         },
       );
+    }).finally(() => {
+      if (scoped) this.scopedStreams.delete(id);
     });
   }
 

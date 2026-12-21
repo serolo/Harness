@@ -92,6 +92,8 @@ export default defineConfig({
             'scripts/tauri-dev-shell-ordinary-fork-first-smoke.test.ts',
             'scripts/tauri-dev-shell-ordinary-fork-first-established-parity.test.ts',
             'scripts/tauri-dev-shell-ordinary-fork-first-established-smoke.test.ts',
+            'scripts/tauri-dev-shell-ordinary-fork-first-pair-parity.test.ts',
+            'scripts/tauri-dev-shell-ordinary-fork-first-pair-smoke.test.ts',
             'scripts/tauri-dev-shell-chat-stream-parity.test.ts',
             'scripts/tauri-dev-shell-chat-fork-stream-smoke.test.ts',
             'scripts/tauri-dev-shell-chat-resume-smoke.test.ts',

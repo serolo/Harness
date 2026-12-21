@@ -108,9 +108,17 @@ Tauri 05 remains **NO-GO** for production promotion.
   general edit grants. Allow up to two jobs in distinct tabs. Each must
   be an ordinary job, verified child continuation or authorized first
   Send. A first Send can share with an ordinary job. Sharing with an
-  established continuation in either order requires the positive
-  firstWithEstablished grant and that continuation’s own paired action.
-  Never widen ordinaryOnly during a refresh. Bind the established
+  established continuation requires firstWithEstablished or
+  firstWithFirstAndEstablished and the continuation’s paired action.
+  Two pending children need reciprocal firstWithFirst or
+  firstWithFirstAndEstablished authority. Use exactly one positive
+  permission per action. Pin the original pending rows and visible
+  source before spending either grant. Each child claims only its own
+  seed. Match the complete winner before committing. Never replace a
+  reserved peer or upgrade permissions on refresh. Require a fresh read
+  after release. If either job still lacks a verified insertion when
+  confirming an active close, discard the close. A later insertion
+  cannot revive it. Bind the established
   predecessor and the first job’s original source separately. Keep
   evidence for each inserted turn when a long-running stream outlives
   multiple siblings. Never infer ownership from a detached row alone.

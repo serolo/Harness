@@ -20,6 +20,16 @@ interface ChildTransport extends OrdinaryChatTransport {
     contextId: string,
     intent: ChildIntent,
   ): boolean;
+  ordinaryChildFirstWithFirstFor?(
+    history: ChatHistory,
+    contextId: string,
+    intent: ChildIntent,
+  ): boolean;
+  ordinaryChildFirstWithFirstAndEstablishedFor?(
+    history: ChatHistory,
+    contextId: string,
+    intent: ChildIntent,
+  ): boolean;
   ordinaryChildPairedFor?(
     history: ChatHistory,
     contextId: string,
@@ -61,6 +71,40 @@ export function ordinaryChildFirstWithEstablishedFor(
     !!transport.disposableWorkspaceReview &&
     !transport.disposableFixtureChat &&
     transport.ordinaryChildFirstWithEstablishedFor?.(
+      history,
+      contextId,
+      intent,
+    ) === true
+  );
+}
+
+// Neither a legacy grant nor a projected pending tab qualifies a sibling.
+export function ordinaryChildFirstWithFirstFor(
+  history: ChatHistory,
+  contextId: string,
+  intent: ChildIntent,
+): boolean {
+  const transport: ChildTransport = getRendererTransport();
+  return (
+    intent === 'first' &&
+    !!transport.disposableWorkspaceReview &&
+    !transport.disposableFixtureChat &&
+    transport.ordinaryChildFirstWithFirstFor?.(history, contextId, intent) ===
+      true
+  );
+}
+
+export function ordinaryChildFirstWithFirstAndEstablishedFor(
+  history: ChatHistory,
+  contextId: string,
+  intent: ChildIntent,
+): boolean {
+  const transport: ChildTransport = getRendererTransport();
+  return (
+    intent === 'first' &&
+    !!transport.disposableWorkspaceReview &&
+    !transport.disposableFixtureChat &&
+    transport.ordinaryChildFirstWithFirstAndEstablishedFor?.(
       history,
       contextId,
       intent,

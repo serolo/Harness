@@ -186,8 +186,14 @@ Tauri 54 allows **Send first message** to run beside a different
 fork’s established Send or explicit Resume in either order. Both can
 come from the same offline example. Each needs its own verified action
 and session identity. A first message keeps its role until settlement,
-even after its session is saved. A second first message and missing-session
-recovery must wait. Verify overlap and one-time seed use directly with
+even after its session is saved. T54 excludes two simultaneous first Sends.
+
+The Tauri 55 development candidate allows two distinct pending children
+of the same visible example to send their first messages in either order.
+Each requires its own reciprocal authorization, irreversible seed claim,
+turn and session. A claim alone cannot start working status or rename a tab.
+Recovery never replays a spent seed. Missing-session recovery stays exclusive.
+The two-job and eight-tab limits remain. Verify overlap and one-time seed use directly with
 the [Development walkthrough](../spikes/tauri-dev-shell/README.md#try-offline-chat-in-development)
 and the packaged proof. The T44 comparison still covers one chat.
 

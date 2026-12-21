@@ -256,6 +256,29 @@ mod ordinary_fork_first_established {
             all
         };
         let read = refresh(&mut ledger, SCOPE, with_extra(false), history(4, true, &[])).unwrap();
+        // The original T54 grant does not include EXTRA. Even with a
+        // matching token and revision, a refresh cannot widen that grant.
+        let (mut old, _) = setup(true);
+        let mut legacy = old
+            .ready
+            .take()
+            .unwrap()
+            .children
+            .into_iter()
+            .find(|g| g.context == PENDING)
+            .unwrap();
+        assert_eq!(legacy.wire()["firstWithEstablished"], true);
+        let grant = ledger
+            .ready
+            .as_mut()
+            .unwrap()
+            .children
+            .iter_mut()
+            .find(|g| g.context == PENDING)
+            .unwrap();
+        legacy.key.clone_from(&grant.key);
+        legacy.revision = grant.revision;
+        *grant = legacy;
         reserve(&mut ledger, &read, PENDING, false);
         let stale = key(&read, EXTRA, "first");
         assert!(ledger

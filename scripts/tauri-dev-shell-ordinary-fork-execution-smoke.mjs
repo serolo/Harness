@@ -252,6 +252,11 @@ async function instrument(dir) {
   const tools = join(dir, 'scripts/tauri-workflow');
   const read = (path) => readFile(path, 'utf8');
   const edit = async (path, fn) => writeFile(path, fn(await read(path)));
+  // Keep the eight-tab T49 denial under the original first-send grant.
+  // Only this private package omits the new reciprocal permission.
+  await edit(join(source, 'ordinary_chat.rs'), (s) =>
+    replace(s, 'saved.pin_first_pairs(&mut ready, &runs);', ''),
+  );
   await edit(join(tools, 'tauri.mjs'), (s) => {
     s = replace(
       s,

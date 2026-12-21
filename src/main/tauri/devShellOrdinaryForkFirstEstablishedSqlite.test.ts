@@ -504,7 +504,7 @@ describe('established fork and first Send in disposable SQLite', () => {
     },
   );
 
-  it('keeps F exclusive against another first request when E has retired after F capture', async () => {
+  it('rejects a stale first request when E has retired after F capture', async () => {
     const { child, established, target } = await seed();
     const another = (await chat.fork(target, 'main:1')).id;
     const view = await load();
@@ -522,8 +522,8 @@ describe('established fork and first Send in disposable SQLite', () => {
       status: 'streaming',
       session_id: expect.stringMatching(/^child49-/),
     });
-    const fresh = await load();
-    await conflict(start(fresh, another, 'first'));
+    await load();
+    await conflict(start(view, another, 'first'));
     expect(await observed()).toEqual(before);
     expect(claim).toHaveBeenCalledExactlyOnceWith(child, workspaceId);
     await finish(f);
@@ -706,7 +706,7 @@ describe('established fork and first Send in disposable SQLite', () => {
         [established, 'interrupted'],
         [child, 'streaming'],
       ]);
-      await conflict(start(fresh, other, 'first'));
+      await conflict(start(view, other, 'first'));
       await conflict(start(view, established, 'child', { resume: true }));
       const resumed = start(fresh, established, 'child', { resume: true });
       a.stop(true);
@@ -1113,7 +1113,7 @@ describe('established fork and first Send in disposable SQLite', () => {
       expect(statuses()).toEqual(['working']);
       const current = await load();
       if (role.includes('established'))
-        await conflict(start(current, next, 'first'));
+        await conflict(start(confirmed, next, 'first'));
       const replacement = role.includes('established')
         ? start(current, extra, 'ordinary')
         : start(current, next, 'first');

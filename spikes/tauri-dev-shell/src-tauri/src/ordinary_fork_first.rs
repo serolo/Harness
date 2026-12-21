@@ -14,7 +14,7 @@ pub(super) fn first_compatible(
 }
 
 impl Snapshot {
-    fn pending_source(&self, context: &str) -> Option<&Example> {
+    pub(super) fn pending_source(&self, context: &str) -> Option<&Example> {
         let source = self.example.as_ref()?;
         let tab = self.tabs.iter().find(|t| t["id"] == context)?;
         (source.child(tab)
@@ -69,6 +69,10 @@ impl Ledger {
         if run.start.claimed
             || run.start.admitted
             || run
+                .first_read
+                .as_ref()
+                .is_some_and(|read| !read.pins(&self.saved, context))
+            || run
                 .first_pair_source
                 .as_deref()
                 .is_some_and(|id| id != source)
@@ -94,7 +98,10 @@ impl Ledger {
         else {
             return false;
         };
-        if !run.start.claimed || run.start.observed.as_deref() != Some(turn) || run.capture_received
+        if !run.claim_received
+            || !run.start.claimed
+            || run.start.observed.as_deref() != Some(turn)
+            || run.capture_received
         {
             return false;
         }

@@ -6,6 +6,8 @@ mod concurrency;
 mod fork_first;
 #[path = "ordinary_fork_first_established.rs"]
 mod fork_first_established;
+#[path = "ordinary_fork_first_pair.rs"]
+mod fork_first_pair;
 #[path = "ordinary_fork_pair.rs"]
 mod fork_pair;
 #[path = "ordinary_mixed.rs"]
@@ -47,6 +49,7 @@ struct ChildGrant {
     paired: bool,
     ordinary_only: bool,
     first_with_established: bool,
+    first_read: Option<fork_first_pair::FirstRead>,
 }
 
 fn child_marker(context: &str) -> String {
@@ -205,7 +208,7 @@ fn owner_tag(context: &str) -> String {
     format!("{:x}", Sha256::digest(context))
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Example {
     turn_id: String,
     owner: String,
@@ -1124,8 +1127,12 @@ impl Ledger {
             .filter(|run| run.active_on_list)
             .map(|run| run.start.context.clone())
             .collect::<Vec<_>>();
+        // A reserved peer still needs its original sibling attached until
+        // insertion. Let an early confirmation expire with the released run.
+        let can_detach = runs.iter().all(Run::verified_insertion);
         for run in &runs {
-            if !run.active_on_list
+            if can_detach
+                && !run.active_on_list
                 && run.released
                 && run.scope == scope
                 && run.start.ended_with_error.is_some()
@@ -1180,6 +1187,7 @@ impl Ledger {
                     paired,
                     ordinary_only,
                     first_with_established: false,
+                    first_read: None,
                 });
                 Some(())
             };
@@ -1220,6 +1228,7 @@ impl Ledger {
                 }
             }
         }
+        saved.pin_first_pairs(&mut ready, &runs);
         saved.authorize_children(&mut ready, &runs);
         // Private preconditions stay out of Node, the frozen reply and the
         // raw proof. Legacy single-context Resume keeps its original shape.
@@ -1471,7 +1480,8 @@ impl Ledger {
             if grant.first_with_established {
                 run.first_pair_source = parent.map(str::to_owned);
             }
-            self.reserve_with_established(run);
+            run.first_read.clone_from(&grant.first_read);
+            self.reserve_with_first_pair(run);
             return Some(precondition);
         }
         self.change = Some(Transition::Start(Start {
@@ -1590,6 +1600,7 @@ mod tests {
     include!("ordinary_fork_pair_tests.rs");
     include!("ordinary_fork_first_tests.rs");
     include!("ordinary_fork_first_established_tests.rs");
+    include!("ordinary_fork_first_pair_tests.rs");
     const TAB: &str = "00000000-0000-7000-8000-000000000001";
     const SCOPE: Scope = (1, 1);
 

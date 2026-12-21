@@ -38,9 +38,10 @@ import { chatSamples } from './devShellChatFixture';
 import { reserveChildHandles } from './devShellOrdinaryMixed';
 import { firstOverlap } from './devShellOrdinaryForkFirst';
 import {
-  type ChildAdmission,
-  retainedChildOverlap,
-} from './devShellOrdinaryForkFirstEstablished';
+  type FirstAdmission,
+  retainedFirstPair,
+} from './devShellOrdinaryForkFirstPair';
+import { retainedChildOverlap } from './devShellOrdinaryForkFirstEstablished';
 
 const PRIMARY = 'dev-workspace';
 const EMPTY = 'dev-empty';
@@ -201,7 +202,7 @@ export interface StreamWorkspace {
 }
 export type StreamSnapshot = Record<string, StreamWorkspace>;
 
-type Admission = (turnId: string) => ChildAdmission | undefined;
+type Admission = (turnId: string) => FirstAdmission | undefined;
 
 export function ordinarySnapshot(
   db: AppDatabase,
@@ -527,6 +528,14 @@ export async function streamSnapshot(
               first?.firstSource ? first.contextId : undefined,
               recovering,
             ) ||
+              retainedFirstPair(
+                turns,
+                members,
+                cleared,
+                turn,
+                admission,
+                recovering,
+              ) ||
               retainedChildOverlap(
                 turns,
                 members,

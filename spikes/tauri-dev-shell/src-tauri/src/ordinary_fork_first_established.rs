@@ -51,6 +51,9 @@ impl Snapshot {
             return false;
         }
         let first = grant.intent == "first";
+        if first && peer.start.first {
+            return self.first_peer(peer, grant);
+        }
         if fork_first::first_compatible(peer.start.child, peer.start.first, true, first) {
             return true;
         }

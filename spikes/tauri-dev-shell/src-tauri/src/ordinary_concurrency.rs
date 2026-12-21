@@ -36,6 +36,7 @@ pub(super) struct Run {
     pub predecessor: Option<String>,
     // Granted at reservation only. Later reads may never upgrade a first.
     pub first_pair_source: Option<String>,
+    pub first_read: Option<fork_first_pair::FirstRead>,
     binding: Value,
     require_receipts: bool,
     commit_index: Option<u64>,
@@ -76,6 +77,7 @@ impl Run {
             "generation":scope.1,"feed":scope.0,"revision":revision}),
             predecessor: latest,
             first_pair_source: None,
+            first_read: None,
             require_receipts: false,
             commit_index: None,
             settled: false,
@@ -114,6 +116,13 @@ impl Run {
             || self.settled
             || self.terminal.is_some()
             || self.start.ended_with_error.is_some()
+    }
+
+    // A verified history prefix pins the row to its owner. A bound stream
+    // also needs the insertion receipt for that exact SQLite index.
+    pub(super) fn verified_insertion(&self) -> bool {
+        self.prefix
+            .is_some_and(|(idx, _, _)| !self.require_receipts || self.commit_index == Some(idx))
     }
 
     fn digest(turn: &Value, length: usize, before_capture: bool) -> Option<[u8; 32]> {

@@ -1,0 +1,922 @@
+{
+  "live": {
+    "package-lock.json": "28a29c1cb54a0ca8ea7dc4e16f1768ffc7333b4e443d43d1b571dd4a450bbfc9",
+    "package.json": "cc69409032abc48de18568ad09ef904c036970fd9cddecabef31fa4627532916",
+    "scripts/tauri-dev-shell-git-staging-gate.mjs": "c1f1ba258a36d179cf4b2c1afc0fe1de0811859b5833a7869ff9ea5bf61b77bd",
+    "scripts/tauri-dev-shell-offline-github-smoke.mjs": "33b7bb45ac9d0b17a93e996c5387f534314ebf7e79e24eb9757daf6710a8c7e3",
+    "scripts/tauri-dev-shell-offline-integrations-parity.mjs": "9ac13af11dabe04896a693f3621377683a5cb58f514cc3bc4330ff4f762691bd",
+    "scripts/tauri-dev-shell-ordinary-concurrency-parity.mjs": "659877aa756e2d3ee780f0e952838815c292ac2628c154d853f9fee6d0e17d86",
+    "scripts/tauri-dev-shell-ordinary-concurrency-parity.test.ts": "ae76d542540b71e02b0e1a1e2d08f900636e5f9d7499884a20ba173c299058ea",
+    "scripts/tauri-dev-shell-ordinary-concurrency-provenance.mjs": "5cd59ba879af4bf1b6ed14e8b38b29f424629fe76564fe22eec0331c3e4e356b",
+    "scripts/tauri-dev-shell-ordinary-fork-execution-parity.mjs": "0cc29387b4c745b6e1b0af2be5bbb31f4a8a4fec127e7d04bbeee43dac5199cd",
+    "scripts/tauri-dev-shell-ordinary-fork-execution-parity.test.ts": "3ab13bfcbd80e881e696a15920e9587e4beea8c8ed2304ee77a3ffecbc7dbf1b",
+    "scripts/tauri-dev-shell-ordinary-fork-execution-smoke.mjs": "bd0f979a2f372f73d6fe632ab12d9b0bd2aadcb31b4e3e5c252140905b5f5745",
+    "scripts/tauri-dev-shell-ordinary-fork-first-established-parity.mjs": "952c6db38677789efca34a2b54c94ebbb25669d73ad2810392ebe9afdb9098ea",
+    "scripts/tauri-dev-shell-ordinary-fork-first-established-parity.test.ts": "3f54058bc54d0012b4efbdaafa91dc60a32add769578d573d203db2259d8bf05",
+    "scripts/tauri-dev-shell-ordinary-fork-first-established-probe.cjs": "8e7c3f6b3bf9e85f132a2fed937f20352f386a589246ba325c358e5d053aa2d3",
+    "scripts/tauri-dev-shell-ordinary-fork-first-established-provenance.mjs": "8e4a3ed24b38ad4d7c1d1a8e49fe742d00040c1da948c21673580830b3caf699",
+    "scripts/tauri-dev-shell-ordinary-fork-first-established-smoke.mjs": "b11d6334a08181292a388cc5ed23de58debf324b92f75579bd059bdd74608350",
+    "scripts/tauri-dev-shell-ordinary-fork-first-established-smoke.test.ts": "6fa4af5e6e7a94d63eb07d6ea013ac0522195197ab31e397d8493e9816479b10",
+    "scripts/tauri-dev-shell-ordinary-fork-first-pair-parity.mjs": "96c348695a35676159b438b41becc4e7519e402bfb3af360d9285c2120eca6dc",
+    "scripts/tauri-dev-shell-ordinary-fork-first-pair-parity.test.ts": "b047e7a444aa07de1d85a1b4918ef94c79d1d15dd61880b6c182abe26087b7a6",
+    "scripts/tauri-dev-shell-ordinary-fork-first-pair-probe.cjs": "f01718d0c8aef76b074379fff24ce6dcddb88a971988d05f8d7ffb887d599564",
+    "scripts/tauri-dev-shell-ordinary-fork-first-pair-smoke.mjs": "43d57c2d519e49eb367c720bfdde9113f238c036ba54c44ee4f05764a0296e20",
+    "scripts/tauri-dev-shell-ordinary-fork-first-pair-smoke.test.ts": "e651f0ad0bd1310ef0c4f9588c2d00cc7085d353cad90507b5dd1bd2991133aa",
+    "scripts/tauri-dev-shell-ordinary-fork-first-parity.mjs": "d3430e135b3f9ad963b82e98d0d5789218e102b719ef655b5e3d2671a622c930",
+    "scripts/tauri-dev-shell-ordinary-fork-first-parity.test.ts": "0b79ba82220c88d050ca07123f853fa8e2028db439ba3a85b8d38ffda3a21839",
+    "scripts/tauri-dev-shell-ordinary-fork-first-probe.cjs": "e102ccdd0ca8c41c2f94cccf6f2db2eef73df6727125add8607a7b464dbc6b5e",
+    "scripts/tauri-dev-shell-ordinary-fork-first-provenance.mjs": "a8cdcb57f24d8fb07d11373ae91e83909fe4e5c7412159071700c788b9ecd236",
+    "scripts/tauri-dev-shell-ordinary-fork-first-smoke.mjs": "baeeaab987da1c3bd7f0e1411555f0140036f26f295e22330236979c0b3f5cc9",
+    "scripts/tauri-dev-shell-ordinary-fork-first-smoke.test.ts": "c9ad615252750fd9f1831435459d59cb6ebc5e92f561b4b2c0b33fcca3ad4387",
+    "scripts/tauri-dev-shell-ordinary-fork-pair-parity.mjs": "be921319b5aa8c279169c94d343ef873d6b3a828e743bc9677b81db595e4f620",
+    "scripts/tauri-dev-shell-ordinary-fork-pair-parity.test.ts": "2f658f82dfa256923d68d5f995b6237c0fd0c0fdc065083e95d3757958fdfff6",
+    "scripts/tauri-dev-shell-ordinary-fork-pair-provenance.mjs": "ad55c731d09e36e3affef09440c25d48c245cce7eb70b31896ef35f4e8951564",
+    "scripts/tauri-dev-shell-ordinary-mixed-parity.mjs": "ccfa3180072743a670c4de888f9ac7feab8ecc5a6de160ab866d9ac80fe34d8a",
+    "scripts/tauri-dev-shell-ordinary-mixed-parity.test.ts": "de4158ebc5f24e76fccda4f4e8065ce3fe952204d81364548c8b914942fda414",
+    "scripts/tauri-dev-shell-ordinary-mixed-provenance.mjs": "0204e64f9e560a7a7008b528198fff13e7c298395f5ea4a74c885afbe86d520f",
+    "scripts/tauri-dev-shell-ordinary-mixed-smoke.test.ts": "a74a92efd0d56acae0f978edd3158bc9b0350e943a634b972d07649d8c4b93b9",
+    "scripts/tauri-dev-shell-stage.mjs": "96643867d634e2b393b346ff4d014ce0bcb5ec1b36366d534d939d72d90ac38c",
+    "scripts/tauri-dev-shell.mjs": "6ad7f87a18c23a417dd2d1397166b23392be320b90f8ae362b9b3b7c2e6cb273",
+    "scripts/tauri-workflow/ordinary-fork-execution.js": "e5e5560ad775a35d9c46ebe3b88ac82c373008ff3b218b0b24295e0dacdc787e",
+    "scripts/tauri-workflow/ordinary-fork-execution.rs": "012d0df3dcf5d1e2a0e8b9c215a22805465aa59b60227189b0f3007f6514ee94",
+    "scripts/tauri-workflow/ordinary-fork-first-established-trace.test.rs": "70c2e5b5b3d8338eaf8909ff356c5ca110924f8a698851fcf65237b172c3c3aa",
+    "scripts/tauri-workflow/ordinary-fork-first-established.js": "a1a584524880323cd44d4fcfc03f6010fc1a2990ddc7fc1109ca543b6e31c969",
+    "scripts/tauri-workflow/ordinary-fork-first-established.rs": "856a0bc4a4bb8e0ce9818752c1670f2c1cc9710598a492769d11bd7d72be5873",
+    "scripts/tauri-workflow/ordinary-fork-first-pair-trace.test.rs": "0fb3e7788cb1bbee15be9a3c8e6c3839b30dfdd91d813b9f8e0e0cda844d56c7",
+    "scripts/tauri-workflow/ordinary-fork-first-pair.js": "7eb8da308d39e82bbd5c85d2960a8ae03fec2305ba867748072985ee28a9ee31",
+    "scripts/tauri-workflow/ordinary-fork-first-pair.rs": "6b3d555f2197696ddf681c55f1969ee3a0ee6cbfdd78db2a693d5ae65ef799e2",
+    "scripts/tauri-workflow/ordinary-fork-first-trace.test.rs": "409f96df4cc235d68214d1e04e820b8628b3b82b5110a5eb6bd3e21fbecef97a",
+    "scripts/tauri-workflow/ordinary-fork-first.js": "aa98bd85358e49870eb9229da5775d4f092017b9ffc1de901c3427b1083497fb",
+    "scripts/tauri-workflow/ordinary-fork-first.rs": "92d24c8808fb46676fc372007f1240e27bcb313981083e753d8d1bdf0ec61da2",
+    "scripts/tauri-workflow/ordinary-mixed.js": "0bba0286db93a6582e8b311d0ad738552a6b5d230222529b00d330227ea4a4e7",
+    "scripts/tauri-workflow/ordinary-mixed.rs": "b0c38405cb47e67f02cfbe6bd2c88c4df8731c6c2c6e0a5d349ea340c442fb53",
+    "scripts/tauri-workflow/tauri.mjs": "d78c05bb254db9e14f91188d2bb44246604b9b1ee6c7f353c29a8ee79fb52861",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/Cargo.lock": "61e53b5a322bd7d1233cb9c34ab4b6af4e1f30c8f2b4e9541284b855f3d6b822",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/Cargo.toml": "225c7672868d3fa110e64ba6ca167a95269df4051d2aef6a284543fba0d3fd13",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/build.rs": "fcbd1ff3f627a7553fa1704dc6f558998daff8bc256015c37aace62cc49ce584",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/fixtures.mjs": "1c7d5c0739a0b2295f98c11d332c2b2a6117e5de6cbfb2520b9d900a5b5fed9b",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/independent.mjs": "e25732a38270ff1c60ec0e3643f8b3abd4fd867a191631ed4485ca719724c744",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/index.cjs": "534593987bab4360d1368cc9f23005aa2fa266275ef2fc569073e541c543339b",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/provenance.json": "ea9d698850448cd348e9422c3b4bb74b3251e90b1c62e12021808184e43fc7e4",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/replay.ts": "b3c236f57ac119b4ca437d25e8c0bb6f2dc80d031437fa890846b1bc2fb64a31",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/src/lib.rs": "329fd263a78b227d1a3e02895c255f83321a9bf6d791f94f65633036da8cf969",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/src/port.rs": "791692ee2a5615bdc41e1283805f0c01d5c977378efb28a3c40bd29884b69ccc",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/traces.json": "bf586f4440de53a6c1304359c658cda6cf52bbb3601aa2ed20b0e3e1fe468340",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/traces.rs": "c67c5d5d68513bfb81e9e6e3ba849c314f905c99fe4f86cfdc0f75e9e0a88ea8",
+    "spikes/tauri-dev-shell/ordinary-concurrency-rs/traces.ts": "67d251b00a1e8fd3ec8d6b6d88a0c9c3e7897712aa7aad2804aba160bd210aed",
+    "spikes/tauri-dev-shell/ordinary-fork-execution-rs/Cargo.lock": "61e53b5a322bd7d1233cb9c34ab4b6af4e1f30c8f2b4e9541284b855f3d6b822",
+    "spikes/tauri-dev-shell/ordinary-fork-execution-rs/Cargo.toml": "9bc55cce7e06103669c3e3f621d78846de629add0aea784d1e105a7c4e6299c5",
+    "spikes/tauri-dev-shell/ordinary-fork-execution-rs/build.rs": "fcbd1ff3f627a7553fa1704dc6f558998daff8bc256015c37aace62cc49ce584",
+    "spikes/tauri-dev-shell/ordinary-fork-execution-rs/fixtures.mjs": "aa37864ca4373775a4fbcdaef2f7cb44407dfebe8a230102239062746ad978b8",
+    "spikes/tauri-dev-shell/ordinary-fork-execution-rs/independent.mjs": "de02936a7657db3d0e61736a5512f27d68b9799b91674aba9703d88b92bbc339",
+    "spikes/tauri-dev-shell/ordinary-fork-execution-rs/index.cjs": "534593987bab4360d1368cc9f23005aa2fa266275ef2fc569073e541c543339b",
+    "spikes/tauri-dev-shell/ordinary-fork-execution-rs/replay.ts": "c695e86326fca4067069982672b71199637e83918ead75447b2aaa5ba5a95faa",
+    "spikes/tauri-dev-shell/ordinary-fork-execution-rs/src/lib.rs": "329fd263a78b227d1a3e02895c255f83321a9bf6d791f94f65633036da8cf969",
+    "spikes/tauri-dev-shell/ordinary-fork-execution-rs/src/port.rs": "cda279c4279f2c03286e7a5263aef84bcda8b125fe2aa2204aa3773864893c2b",
+    "spikes/tauri-dev-shell/ordinary-fork-first-established-rs/Cargo.lock": "61e53b5a322bd7d1233cb9c34ab4b6af4e1f30c8f2b4e9541284b855f3d6b822",
+    "spikes/tauri-dev-shell/ordinary-fork-first-established-rs/Cargo.toml": "7545651088627510c53e30452627ea2ec6c2f92c11f25e4f1b28870d11d9a2f9",
+    "spikes/tauri-dev-shell/ordinary-fork-first-established-rs/build.rs": "fcbd1ff3f627a7553fa1704dc6f558998daff8bc256015c37aace62cc49ce584",
+    "spikes/tauri-dev-shell/ordinary-fork-first-established-rs/fixtures.mjs": "15fc648bad9a917280e3694db3748604d0278c6d002a11b94f5ec1e3395236ec",
+    "spikes/tauri-dev-shell/ordinary-fork-first-established-rs/independent.mjs": "f7c34b7b1a41c823cb0ba327f9366cb951cc424b3179e47e4cf16db30a5eb85f",
+    "spikes/tauri-dev-shell/ordinary-fork-first-established-rs/index.cjs": "534593987bab4360d1368cc9f23005aa2fa266275ef2fc569073e541c543339b",
+    "spikes/tauri-dev-shell/ordinary-fork-first-established-rs/provenance.json": "eaaa2e0eeb84b3bd8a40f41871ccfdb4578b30b931839b0ca4a841076d147e84",
+    "spikes/tauri-dev-shell/ordinary-fork-first-established-rs/race.rs": "6936bf7563283494c021906386f62fdeef4a7c6d8e804ba2eddcd00387fa000d",
+    "spikes/tauri-dev-shell/ordinary-fork-first-established-rs/race.ts": "3b19b15e569725c51d00f26ff41cc93ac3fc03c9ee0e00af055308deb46574fa",
+    "spikes/tauri-dev-shell/ordinary-fork-first-established-rs/replay.ts": "96aa7143516c1239c8698223ce689bad7bb0e1a93f45caa0b124d382d191fb5d",
+    "spikes/tauri-dev-shell/ordinary-fork-first-established-rs/src/lib.rs": "329fd263a78b227d1a3e02895c255f83321a9bf6d791f94f65633036da8cf969",
+    "spikes/tauri-dev-shell/ordinary-fork-first-established-rs/src/port.rs": "f571735947665626a570173460a597f802b1f24c62fbafd908652a5f63222b7b",
+    "spikes/tauri-dev-shell/ordinary-fork-first-established-rs/traces.mjs": "b8003c134a2070ca6870855d6b731fa694a3b1b5507b29c273e8001d1a75dc0d",
+    "spikes/tauri-dev-shell/ordinary-fork-first-established-rs/traces.rs": "b02f3bf5640dec9fedf13a9c3fd6d621796dfbdfa731920028cb865652728de0",
+    "spikes/tauri-dev-shell/ordinary-fork-first-established-rs/traces.ts": "6c85f38a490d622d50abcea75508232900126d46ef6c1c0375f3856c53fde218",
+    "spikes/tauri-dev-shell/ordinary-fork-first-pair-rs/Cargo.lock": "61e53b5a322bd7d1233cb9c34ab4b6af4e1f30c8f2b4e9541284b855f3d6b822",
+    "spikes/tauri-dev-shell/ordinary-fork-first-pair-rs/Cargo.toml": "b41a7afb00f99377b60de8b0b93b48201186110991648153fbe102d472b672cb",
+    "spikes/tauri-dev-shell/ordinary-fork-first-pair-rs/build.rs": "fcbd1ff3f627a7553fa1704dc6f558998daff8bc256015c37aace62cc49ce584",
+    "spikes/tauri-dev-shell/ordinary-fork-first-pair-rs/fixtures.mjs": "8c29d39ff6f739e26a88b8e9e5dfeb8de05b82e6f195ce61f55a14f7df865687",
+    "spikes/tauri-dev-shell/ordinary-fork-first-pair-rs/independent.mjs": "9fdc5031cb37fab32faf4f1276ebbc0d38acac2abe3f0c4be2da2facd7b06a41",
+    "spikes/tauri-dev-shell/ordinary-fork-first-pair-rs/index.cjs": "534593987bab4360d1368cc9f23005aa2fa266275ef2fc569073e541c543339b",
+    "spikes/tauri-dev-shell/ordinary-fork-first-pair-rs/race.rs": "899d03498418a2267fb7083cd0a5561cc36c5bf5ffe2e5704c96a98853cd03fd",
+    "spikes/tauri-dev-shell/ordinary-fork-first-pair-rs/race.ts": "555f2feb71596197e1e6cfabe9da6a8fd4022f2d885ecaeb103309fd53a847ee",
+    "spikes/tauri-dev-shell/ordinary-fork-first-pair-rs/replay.ts": "86be0e3c272afa49fb2e9395a42780468999b474d6b526e16d171cd67ea518d6",
+    "spikes/tauri-dev-shell/ordinary-fork-first-pair-rs/src/lib.rs": "7efc2f743e5a89b86b94f066b4343aaeb0bdd6f42c8fb92e68f18c5314593150",
+    "spikes/tauri-dev-shell/ordinary-fork-first-pair-rs/src/native.rs": "ea053b0ba50ff5f7546eb06e67f272375bad0c4038d2659582f0fce9885b6acb",
+    "spikes/tauri-dev-shell/ordinary-fork-first-pair-rs/src/port.rs": "2077622f6053ce982539fe421c5abdd53ede1b5a8c8e7d5b2c06f626f5eb88b7",
+    "spikes/tauri-dev-shell/ordinary-fork-first-pair-rs/src/tests.rs": "09d71b57b634b3556372218eb3eced8c187e0962f18337437784097fe485e8fe",
+    "spikes/tauri-dev-shell/ordinary-fork-first-pair-rs/traces.mjs": "bf94c280b0238a50c92aa4d0ae67c0189a057112c89df27036b7de8015719361",
+    "spikes/tauri-dev-shell/ordinary-fork-first-pair-rs/traces.rs": "05198c21183db66d9897cc2422a7e5be62b4dd490145c5be64588f6d5513c87d",
+    "spikes/tauri-dev-shell/ordinary-fork-first-pair-rs/traces.ts": "eb8f1b33dead2e406b2769fbe4dcb2aa6ca359498b2238afedbd00746c4deef3",
+    "spikes/tauri-dev-shell/ordinary-fork-first-rs/Cargo.lock": "61e53b5a322bd7d1233cb9c34ab4b6af4e1f30c8f2b4e9541284b855f3d6b822",
+    "spikes/tauri-dev-shell/ordinary-fork-first-rs/Cargo.toml": "ab649543572d91a4fd0244bf4c0d0d845a2ee07eb18450a8ed21e90bf93216e8",
+    "spikes/tauri-dev-shell/ordinary-fork-first-rs/build.rs": "fcbd1ff3f627a7553fa1704dc6f558998daff8bc256015c37aace62cc49ce584",
+    "spikes/tauri-dev-shell/ordinary-fork-first-rs/fixtures.mjs": "aed7198229713ea0d52bde2f59813d412baf3f74547ba2902498b878b5f589a4",
+    "spikes/tauri-dev-shell/ordinary-fork-first-rs/independent.mjs": "56712d4833ad6e0e3a2fbb513fdb13d89a99a1ef100edb90382960175058b949",
+    "spikes/tauri-dev-shell/ordinary-fork-first-rs/index.cjs": "534593987bab4360d1368cc9f23005aa2fa266275ef2fc569073e541c543339b",
+    "spikes/tauri-dev-shell/ordinary-fork-first-rs/provenance.json": "cc10299d31a1b828f7d750e7e91d0ba8d137a8585aa3230c9fb50d31acc0682d",
+    "spikes/tauri-dev-shell/ordinary-fork-first-rs/race.rs": "00a965ec4786849590ce1ce694e71f8e2ceb495d05d05ba5982673ef8021b87a",
+    "spikes/tauri-dev-shell/ordinary-fork-first-rs/race.ts": "79116cb4084d825c066584366cd95dd5a24c26e5c00193658061109734f9f7e9",
+    "spikes/tauri-dev-shell/ordinary-fork-first-rs/replay.ts": "57acfbf90c229057ead5c9d63b1e1d3c420eeca27b1ebd437776967f7b54cff6",
+    "spikes/tauri-dev-shell/ordinary-fork-first-rs/src/lib.rs": "329fd263a78b227d1a3e02895c255f83321a9bf6d791f94f65633036da8cf969",
+    "spikes/tauri-dev-shell/ordinary-fork-first-rs/src/port.rs": "3b387ee447b0c9db81e83e646b34fffe3c80ea78709404cbef366687c86ef16d",
+    "spikes/tauri-dev-shell/ordinary-fork-first-rs/traces.mjs": "e40272bf86223dd35b83dec29173ba3cf4d504b46d6670396656d64e2191370a",
+    "spikes/tauri-dev-shell/ordinary-fork-first-rs/traces.rs": "3357c7f52b98cc6b90dd0091aa600ec711bbc79b26e2c94153021547760ba565",
+    "spikes/tauri-dev-shell/ordinary-fork-first-rs/traces.ts": "5928416ef4314cbca6b427d1f1b5f2a0c5eda22ac533c83e102be6f511cd7771",
+    "spikes/tauri-dev-shell/ordinary-fork-pair-rs/Cargo.lock": "61e53b5a322bd7d1233cb9c34ab4b6af4e1f30c8f2b4e9541284b855f3d6b822",
+    "spikes/tauri-dev-shell/ordinary-fork-pair-rs/Cargo.toml": "c12337855edc116ad5320b0f231b720ccc5e4047b4ca710cd69ffacfe080708e",
+    "spikes/tauri-dev-shell/ordinary-fork-pair-rs/build.rs": "fcbd1ff3f627a7553fa1704dc6f558998daff8bc256015c37aace62cc49ce584",
+    "spikes/tauri-dev-shell/ordinary-fork-pair-rs/fixtures.mjs": "01781d89122fd81b0333a35ca7ea6b785e569f0b501b6543f38c021e9e392154",
+    "spikes/tauri-dev-shell/ordinary-fork-pair-rs/independent.mjs": "7433e210785123c77c18d5126e197674aa08c1ee4ae353ece9d4cb8d2165f38c",
+    "spikes/tauri-dev-shell/ordinary-fork-pair-rs/index.cjs": "534593987bab4360d1368cc9f23005aa2fa266275ef2fc569073e541c543339b",
+    "spikes/tauri-dev-shell/ordinary-fork-pair-rs/provenance.json": "0a2829955bca2934d88c31f14fba68af7a171064df9c89377c176a0ea5af6dd7",
+    "spikes/tauri-dev-shell/ordinary-fork-pair-rs/race.rs": "ae4505e408f5070543d4d8ee7e25ce5474009c11710818d28ed397b10ba87b5d",
+    "spikes/tauri-dev-shell/ordinary-fork-pair-rs/race.ts": "a49a1e0088bb8266048a6963058bb92a19c40c03ef8e317b4767fbd504f3bfc2",
+    "spikes/tauri-dev-shell/ordinary-fork-pair-rs/replay.ts": "52722fcc9daf4d68c42262daf5c7abfe8569aa4e370c10ece19b98395055d357",
+    "spikes/tauri-dev-shell/ordinary-fork-pair-rs/src/lib.rs": "329fd263a78b227d1a3e02895c255f83321a9bf6d791f94f65633036da8cf969",
+    "spikes/tauri-dev-shell/ordinary-fork-pair-rs/src/port.rs": "1310bf179240d24b22320bf4479d7458bcca4327c521f993583227fde8f9e6f0",
+    "spikes/tauri-dev-shell/ordinary-fork-pair-rs/traces.mjs": "b8003c134a2070ca6870855d6b731fa694a3b1b5507b29c273e8001d1a75dc0d",
+    "spikes/tauri-dev-shell/ordinary-fork-pair-rs/traces.rs": "29621244942730b25e135098565cdf33b2520c3d29b1e96dabfa8f55c7fdd675",
+    "spikes/tauri-dev-shell/ordinary-fork-pair-rs/traces.ts": "6c053a9de72d782084fc802fdae3de7ce64da2b7b6c4eabc5851f715913a714e",
+    "spikes/tauri-dev-shell/ordinary-mixed-rs/Cargo.lock": "61e53b5a322bd7d1233cb9c34ab4b6af4e1f30c8f2b4e9541284b855f3d6b822",
+    "spikes/tauri-dev-shell/ordinary-mixed-rs/Cargo.toml": "e1caa8b307e76dc98af43cf45b376ed1cec5a789f21bf07f0fa92bb40c81e525",
+    "spikes/tauri-dev-shell/ordinary-mixed-rs/build.rs": "fcbd1ff3f627a7553fa1704dc6f558998daff8bc256015c37aace62cc49ce584",
+    "spikes/tauri-dev-shell/ordinary-mixed-rs/fixtures.mjs": "f40eda8437c5ceb5f441ccb2ecc4fbc84d5024c0c831566c486a426b28292e6e",
+    "spikes/tauri-dev-shell/ordinary-mixed-rs/independent.mjs": "68d416adc9fb429fd878807db60cb76ef50b9e15c498ef3fe513f27e22edcc56",
+    "spikes/tauri-dev-shell/ordinary-mixed-rs/index.cjs": "534593987bab4360d1368cc9f23005aa2fa266275ef2fc569073e541c543339b",
+    "spikes/tauri-dev-shell/ordinary-mixed-rs/provenance.json": "f7719b41a4538b0a5d6868295048ecd16a6604706a7126c78a128ed9fdf32432",
+    "spikes/tauri-dev-shell/ordinary-mixed-rs/replay.ts": "dcf0ba8fbcab93e3661a0510e1855180db3609b6eaca4a2fa151073155940f0b",
+    "spikes/tauri-dev-shell/ordinary-mixed-rs/src/lib.rs": "329fd263a78b227d1a3e02895c255f83321a9bf6d791f94f65633036da8cf969",
+    "spikes/tauri-dev-shell/ordinary-mixed-rs/src/port.rs": "f8ef338f3a2277a43b74e5525d8f450ba5da5843ab8470f647217744f9806566",
+    "spikes/tauri-dev-shell/ordinary-mixed-rs/traces.mjs": "e40272bf86223dd35b83dec29173ba3cf4d504b46d6670396656d64e2191370a",
+    "spikes/tauri-dev-shell/ordinary-mixed-rs/traces.rs": "bd84d1aa17c72a767a25b903800ef10b574ce33bf66a67f3b8b3482f9e55eff0",
+    "spikes/tauri-dev-shell/ordinary-mixed-rs/traces.ts": "5928416ef4314cbca6b427d1f1b5f2a0c5eda22ac533c83e102be6f511cd7771",
+    "spikes/tauri-dev-shell/src-tauri/Cargo.lock": "060ad929454702bf5945f1caa5400dadd707c730cd17fabf1796cd6c6a42e16f",
+    "spikes/tauri-dev-shell/src-tauri/Cargo.toml": "d55ad8ab3aaf9e83e5fa3f56737acdf2450b7b6a0a618929418e7e9850c54e60",
+    "spikes/tauri-dev-shell/src-tauri/capabilities/main.json": "a05320611f41c446e19c6dc6bceb3702a3e35a3f491bdcd23e60e07351a56ce2",
+    "spikes/tauri-dev-shell/src-tauri/src/broker.rs": "e7151af786e6e448291b5c9dab06719efe4b136e4b9b4991ad184978cc26c514",
+    "spikes/tauri-dev-shell/src-tauri/src/chat_stream.rs": "1ef236cbc861efac292e14bc1732d2647b11ba3de643d61ab7591587816edd32",
+    "spikes/tauri-dev-shell/src-tauri/src/ordinary_chat.rs": "5b1b7079a73b1ef77d3980a38b6f1e459fac35c6e357a55d37f293771f0ca01a",
+    "spikes/tauri-dev-shell/src-tauri/src/ordinary_chat_revoke_tests.rs": "33a1cda4e5eb4cfb2c0705a5fbb8904ebb13acf98c55919a4c3bba8ccd7668af",
+    "spikes/tauri-dev-shell/src-tauri/src/ordinary_concurrency.rs": "569a5dff1e0083b393f488233228f50cde82d1a6f4d7063477d231acf60353f6",
+    "spikes/tauri-dev-shell/src-tauri/src/ordinary_fork_first.rs": "119c1e3e20e655fd0a7749164f222afe67ec4176ec7322774663bdc18939c1fb",
+    "spikes/tauri-dev-shell/src-tauri/src/ordinary_fork_first_established.rs": "6042f5e268ec6f700b105a8a702da0db2395611d9ecdd56d58131fba5e9db899",
+    "spikes/tauri-dev-shell/src-tauri/src/ordinary_fork_first_established_tests.rs": "9328e021df55edfd67ac9714f49bba409f64bfa358cd201e1b54e2777db6d893",
+    "spikes/tauri-dev-shell/src-tauri/src/ordinary_fork_first_pair.rs": "ca590cd5f447be86df294a436357ad582c9d843b60da503bf98145e45e694df9",
+    "spikes/tauri-dev-shell/src-tauri/src/ordinary_fork_first_pair_tests.rs": "addcf17fcff1da4f6a5273c44f7656f645f900d5c6293690574e786aa49b3167",
+    "spikes/tauri-dev-shell/src-tauri/src/ordinary_fork_first_tests.rs": "9bbf71057688a94b8b58a9f5f864cd3b64810d9a09cd55964ded12905d623a5f",
+    "spikes/tauri-dev-shell/src-tauri/src/ordinary_fork_pair.rs": "4112ac5cd8411b64c3c76a557a144d162790b9005e2a1fd5edae4498d3c896df",
+    "spikes/tauri-dev-shell/src-tauri/src/ordinary_fork_pair_tests.rs": "ca46bc46642051a93d747594d55e2ab8cb4a4f62b2cef30549dcdc267342d07d",
+    "spikes/tauri-dev-shell/src-tauri/src/ordinary_mixed.rs": "050654ecfecb64674aacdacb09e6a80777e245bb578b88b263eddcbfa45cf1c6",
+    "spikes/tauri-dev-shell/src-tauri/src/ordinary_mixed_tests.rs": "bdb7c525d59fd0c159ad59a963eca15b5d681c7e0f6ca6b165dfdd902b52f474",
+    "spikes/tauri-dev-shell/src-tauri/src/supervisor.rs": "6b4da5612227cf74e3fe574c305709b70bb8f5017f34f9acfc6000dddfc95544",
+    "spikes/tauri-dev-shell/src-tauri/src/workflow_comparison.js": "b2e6e8581c16d8767eebbfcf8adb9cfa369c5cee20aaa3e07af49cba4a77c861",
+    "spikes/tauri-dev-shell/src-tauri/src/workflow_comparison.rs": "818709601bb525edc3aa24b86543906207f914d77ac4ddd4ae4fa7b53cf20031",
+    "spikes/tauri-dev-shell/src-tauri/tauri.conf.json": "e9f5e2ef5c5d5cb5d085fba95e0ea6e4842c8469d4c8dc44420d41ffbd36e27b",
+    "spikes/tauri-dev-shell/src/transport.test.ts": "33c6abb57487f8010a8961422c5c4ecf68db934b842a5f9d1b8e3b042bdff9c2",
+    "spikes/tauri-dev-shell/src/transport.ts": "a7bf60d7d9b98cc18a49159b4fb48a7b1d9dfac90141baf1d126df90b8e5c959",
+    "src/main/db/repos/chatContexts.ts": "d8c706112b5189f246c850263fec4fc0cd5dbc8aa2922f3f77dbc9e8ae7b64e4",
+    "src/main/db/repos/turns.ts": "28892b28a5d2f3e4fb0e87d3b29ae2aa9dc5b82ef5aef1763ce4b88dcd414b05",
+    "src/main/harness/supervisor.forkFirst.test.ts": "49918faf3cb8fc90ad077aca5c174431e899c171af8e26a6e330bd9370c86882",
+    "src/main/harness/supervisor.forkFirstEstablished.test.ts": "01682ea23c45221641eb6072514de16b972f03263fc03c783415e5dccf6c678b",
+    "src/main/harness/supervisor.forkFirstPair.test.ts": "6c37e2ca466b7a1982c676e668027685cbb984cbdde0270a959ffbf4540181c8",
+    "src/main/harness/supervisor.forkPair.test.ts": "81705b0e70932c5b2fb2b7a57803a78ac74d169342c741b47dddb83ec5662ee6",
+    "src/main/harness/supervisor.mixed.test.ts": "4d91e98c6bb5eb2382fd3d55cad9ce8d6e1c3951af13d42297f65fecb13ca8c3",
+    "src/main/harness/supervisor.test.ts": "9d6f28eb7a34235748da46dc26b596f59586c6c39553914a0a825471f56d9a42",
+    "src/main/harness/supervisor.ts": "dc9adc64e0358616d1ee67205c775441dd1ccfdb0f6cfcdfe6ba51b213e50d1e",
+    "src/main/ipc/register.ts": "e5de9d44f2f06590f2ab52b2129976bf80e2924802235efd0f9cefbe715c6f51",
+    "src/main/tauri/devShellChatEditPolicy.ts": "4070cb68edd47352b143ae91c126e8ac207ff94b26bdcf54b321518d6901004b",
+    "src/main/tauri/devShellChatForkStore.ts": "098a29969099d93526dda4db5317d8f2782ff571dd39578b0198c4df2cc37fd5",
+    "src/main/tauri/devShellChatResume.ts": "91287705cf31208863b923012837b0c5e106ec30589eba0fe55f6f41477aabcf",
+    "src/main/tauri/devShellChatStream.ts": "aa1ace7a58436cf9f46f4dd7404a9deafa65b2c6003b6d48c1183a73a0c4dd56",
+    "src/main/tauri/devShellChatStreamState.ts": "8b1e7c3c1f3212a26a9d628c1599bc75ce14743310894bb7d6c1126048f25f18",
+    "src/main/tauri/devShellChatStreamStore.ts": "5c15d22eb79403e95869b684b3b63a1220ae432546dad04aed63d72bda64de63",
+    "src/main/tauri/devShellOrdinaryChat.ts": "32a41424dcbbb2480285934db3e6b54c75c72f85cd307a18685f15e081660b80",
+    "src/main/tauri/devShellOrdinaryClear.ts": "111f898ec5476d7a02c3d571a0ea1b348692e85fe78803503398cd26d670c000",
+    "src/main/tauri/devShellOrdinaryConcurrency.ts": "17bd4b7710daea0a094245bc992b74dd74b19cd6e45f848fa763495cb13b9036",
+    "src/main/tauri/devShellOrdinaryConcurrencyStore.test.ts": "53d528805a53169d409020347cea001c68c98f10e47c8beb57b82d2ebd133f0e",
+    "src/main/tauri/devShellOrdinaryFork.ts": "c53af3a0237e38634119b7dd4f9f4609ab4c75af5d0f507cf37e001afb3b01e3",
+    "src/main/tauri/devShellOrdinaryForkExecution.test.ts": "b45484a59fdcbbd01449d50e420dadd416381fe90c17644ddeec65c29eb91602",
+    "src/main/tauri/devShellOrdinaryForkExecution.ts": "0e86c0f002019b93a979c151267e73336b2475b1e4dcaa0eb0c266cae5726efc",
+    "src/main/tauri/devShellOrdinaryForkExecutionStore.ts": "1858e14774ca56e2df74ebfb89eb10b80647e28785fb1447bc0fd026a9750166",
+    "src/main/tauri/devShellOrdinaryForkFirst.test.ts": "72f2aea3c979c7999cc4baf808b48d8d0c42f10792cb1ec0e6b031d03446a1bc",
+    "src/main/tauri/devShellOrdinaryForkFirst.ts": "74e6be207c7b3525d5bd5b1947da06d2d1b087de6621621f9eb7937b0cbe6708",
+    "src/main/tauri/devShellOrdinaryForkFirstEstablished.test.ts": "c59a657dbdfff189cf4902b821fe0865ae0619ea65f8aa504685d03673e4bd2e",
+    "src/main/tauri/devShellOrdinaryForkFirstEstablished.ts": "24754723789b6c8b84c19898d6ed264cd17193c512a1056da90788fbc6df616e",
+    "src/main/tauri/devShellOrdinaryForkFirstEstablishedSqlite.test.ts": "7013294267507e2b32a23fecfef8fcaa7872cff6c854d95f2276d778c142978c",
+    "src/main/tauri/devShellOrdinaryForkFirstEstablishedStore.ts": "bbd02cb9d5b9d5451033644d0b439daff968f1d760aae29288dfee0045eda69a",
+    "src/main/tauri/devShellOrdinaryForkFirstPair.test.ts": "235b95cc137a22434cf3a9b0396cb370a4bfd8134c909306f3e6bac4f46c4138",
+    "src/main/tauri/devShellOrdinaryForkFirstPair.ts": "1224b143beab27924b448f999c66efbcd54896ea8584e066e593753a46d71109",
+    "src/main/tauri/devShellOrdinaryForkFirstPairSqlite.test.ts": "9e2b0ee049da3a5c6c92fec03d1ba9b692b10987a25e9c1f860023f8caf8cf8a",
+    "src/main/tauri/devShellOrdinaryForkFirstPairStore.ts": "c29ca715243b26134025c6ba32fe6c2822ca276d89e6a75a5adee5959ac3b5a1",
+    "src/main/tauri/devShellOrdinaryForkFirstSqlite.test.ts": "fd9b63447e3a764c03b3fcf30d32f7adf797267e066aa5e69fd40e7591f932f6",
+    "src/main/tauri/devShellOrdinaryForkFirstStore.ts": "799fe71399f55c4a6bebd84147b1621425eae31888d98fd2b363903f53e8905e",
+    "src/main/tauri/devShellOrdinaryForkPair.test.ts": "aabb97bbc05e363a9b672ef06d9ebc97b9ff83fb715dc68ad56fa99b79f78a59",
+    "src/main/tauri/devShellOrdinaryForkPair.ts": "5b7c7b12f847463a1bf3c0e6e4c5c66b4c13cca1a863980f18d7152f0f23b552",
+    "src/main/tauri/devShellOrdinaryForkPairSqlite.test.ts": "fe61ac9c8e2445e85bdfc6c6ac4f76e9dbb0498cca83469f16a32d08e79d3265",
+    "src/main/tauri/devShellOrdinaryMixed.test.ts": "e83b38e81403640a07eeb59518438991faa7c420cd842a0b48ac459cb18b2eb3",
+    "src/main/tauri/devShellOrdinaryMixed.ts": "8b6663ddf732983e326ccd726aa807f262e58ba43dcd7edbdcb174a083e949ae",
+    "src/main/tauri/devShellOrdinaryMixedSqlite.test.ts": "66d7d1e18cb79a1561c9df757071a23cf35460982d69bd2ca92a4d6e182563e0",
+    "src/main/tauri/devShellOrdinaryMixedStore.ts": "0c75e228346fea015f0cd914d1417abee1b27eec86353dc9157cdc8cbdc1f162",
+    "src/main/tauri/devShellOrdinaryTabs.ts": "d084a392064028cd26630ab084a0273f93d9d7138ffbf370183d321ff3b7d88d",
+    "src/main/tauri/devShellSidecar.test.ts": "32effd8c5edbbb14ca55f1766d4886b2bad25a61ee2ea1fcae78e69852e4b486",
+    "src/main/tauri/devShellSidecar.ts": "54a439f0034c2c92ef82636485550c2317a92808677a37bd09256dca37dbf8b4",
+    "src/renderer/features/chat/ChatPanel.ordinaryForkFirst.test.tsx": "cc42de3f0efb5f8e9d97b620288b6eea45dc506e5ed7c05fb37ff1b36ec23d81",
+    "src/renderer/features/chat/ChatPanel.ordinaryForkFirstEstablished.test.tsx": "0654ffc725276b6651f07db8aa4b351e6f4677cfb1d6298fe6ba02faed731cba",
+    "src/renderer/features/chat/ChatPanel.ordinaryForkFirstPair.test.tsx": "fc0393b3f2e72a0dc7edf5eea625912caa1bb0136f56b16110f287bb4d536872",
+    "src/renderer/features/chat/ChatPanel.ordinaryForkPair.test.tsx": "3f2e63e1d3da91dea85c5d64cce65e7fa8049691a9361113e995296b3fd69bc3",
+    "src/renderer/features/chat/ChatPanel.ordinaryMixed.test.tsx": "2d333a9e3937f9cb664f756e434ffd890bf0540df00808d8f6f3a5faa45bc460",
+    "src/renderer/features/chat/ChatPanel.tsx": "a0be64a534a638709bd0cc9bbe8d2c35b2e2a0500361db2f0a35e85ba6bbd9e9",
+    "src/renderer/features/chat/FixtureChatComposer.tsx": "e4abb785fa23c3febcfb4e1737b62d92195aab154836f1c185c599837bae0280",
+    "src/renderer/features/chat/fixtureChatStreamReducer.ts": "da91d9cff16f4f291969c06e4ae5e28b83c2d93e07a06d57c7ce4c30399ed5be",
+    "src/renderer/features/chat/useFixtureChatStream.ts": "0e6d854b3ad65eed1b97c64807ddaa7d4f954a8cf2c2c028d3ddb3bd193432d0",
+    "src/renderer/ipc/ordinaryChatConcurrency.ts": "f442d9d9a26549d3a15600aec340862e733338b7d2237cb466c4ffa40b20c326",
+    "src/renderer/ipc/ordinaryChatForkExecution.ts": "917e42e4b9d1f8a115af93244745f9f21960d4a8e2e30c21039b9b70f12d434e",
+    "src/renderer/ipc/ordinaryChatForkFirst.test.ts": "0ed0355d5fda26167d91a22e39bf96a70f3d3a555480c59869bc0d828c4b6d20",
+    "src/renderer/ipc/ordinaryChatForkFirstEstablished.test.ts": "9ca0c2b3432a3912d09eccb6b4c077f49db57724e236b24cdb3f4b5d97b9a7c6",
+    "src/renderer/ipc/ordinaryChatForkFirstPair.test.ts": "e41b3a4c712b92a2774f401f9ff781b36c2586c504bd83ca2a77d51f14c19648",
+    "src/renderer/ipc/ordinaryChatForkPair.test.ts": "47ee06f6c6a6c3ba6c2f265a8ad01f6b10da77e0e6a5e0db8d89e1b1d870a7e9",
+    "src/shared/ipc.ts": "0d5645c863a5d3395289acb1fdb63db4031efa70939f02fb6b747b8526291313",
+    "src/shared/sessionRecovery.ts": "75731ddce2dfbdff1eddfc1066d625d52b7d7cffd301271eb140e862e787f7ab",
+    "vitest.config.ts": "4e83063840051b77812631fdf1ee59e87e11c5f1b3980ec439bf472b5c574736"
+  },
+  "reverse": {
+    "scripts/tauri-dev-shell-ordinary-concurrency-parity.mjs": {
+      "original": "c0706080b2b1fa1e1911aa3ae236aefa304f3a2acbf3b3ddf672d832db3f0a81",
+      "edits": [
+        [
+          2,
+          1,
+          [
+            "import { verifyProvenance } from './tauri-dev-shell-ordinary-fork-first-established-provenance.mjs';"
+          ]
+        ]
+      ]
+    },
+    "scripts/tauri-dev-shell-ordinary-concurrency-parity.test.ts": {
+      "original": "9eea988ebaae8d0378358bd0170bd10a62a2dfe1bc637e5d7f70b742ba891608",
+      "edits": [
+        [
+          1,
+          1,
+          [
+            "import { verifyProvenance } from './tauri-dev-shell-ordinary-fork-first-established-provenance.mjs';"
+          ]
+        ]
+      ]
+    },
+    "scripts/tauri-dev-shell-ordinary-fork-execution-parity.mjs": {
+      "original": "7680849fbe2adafc0c18575476ff4823fe25202eb11e9fc9bb5fed9e4c5d1c71",
+      "edits": [
+        [
+          2,
+          1,
+          [
+            "import { verifyProvenance } from './tauri-dev-shell-ordinary-fork-first-established-provenance.mjs';"
+          ]
+        ]
+      ]
+    },
+    "scripts/tauri-dev-shell-ordinary-fork-first-established-parity.mjs": {
+      "original": "4c51aee6e150ca66513bca679125335c53373db9fa7d746464838c8163bcc742",
+      "edits": [
+        [
+          2,
+          1,
+          [
+            "import { verifyProvenance } from './tauri-dev-shell-ordinary-fork-first-established-provenance.mjs';"
+          ]
+        ]
+      ]
+    },
+    "scripts/tauri-dev-shell-ordinary-fork-first-established-parity.test.ts": {
+      "original": "0bc2653fd0944827afd95008f773f96ce80e4400a5dcaff18001edd985a52ccc",
+      "edits": [
+        [
+          3,
+          1,
+          [
+            "import { verifyProvenance } from './tauri-dev-shell-ordinary-fork-first-established-provenance.mjs';"
+          ]
+        ]
+      ]
+    },
+    "scripts/tauri-dev-shell-ordinary-fork-first-established-smoke.mjs": {
+      "original": "60354a6c166d83a74cac613f8d3bcb1629dbd0b5a26a52ecb530ec621525cf54",
+      "edits": [[211, 6, []]]
+    },
+    "scripts/tauri-dev-shell-ordinary-fork-first-parity.mjs": {
+      "original": "bc22311595abd1385c4e8ae779049dae7cf26a334a3110d237b4c2e9ded241e0",
+      "edits": [
+        [
+          2,
+          1,
+          [
+            "import { verifyProvenance } from './tauri-dev-shell-ordinary-fork-first-established-provenance.mjs';"
+          ]
+        ]
+      ]
+    },
+    "scripts/tauri-dev-shell-ordinary-fork-first-parity.test.ts": {
+      "original": "a943049497b4dcea1eca14ebba6eb59561459652bfdbe733ea2dd7a00afa54ab",
+      "edits": [
+        [
+          3,
+          1,
+          [
+            "import { verifyProvenance } from './tauri-dev-shell-ordinary-fork-first-established-provenance.mjs';"
+          ]
+        ]
+      ]
+    },
+    "scripts/tauri-dev-shell-ordinary-fork-pair-parity.mjs": {
+      "original": "35cce6e41380191eee1f73b09b892318c3243deb37724f4da3877e3f916c0240",
+      "edits": [
+        [
+          2,
+          1,
+          [
+            "import { verifyProvenance } from './tauri-dev-shell-ordinary-fork-first-established-provenance.mjs';"
+          ]
+        ]
+      ]
+    },
+    "scripts/tauri-dev-shell-ordinary-fork-pair-parity.test.ts": {
+      "original": "653a40e2c8404099bf421276b79bb472bcde18705399316da1299c1ecc7b83a9",
+      "edits": [
+        [
+          3,
+          1,
+          [
+            "import { verifyProvenance } from './tauri-dev-shell-ordinary-fork-first-established-provenance.mjs';"
+          ]
+        ]
+      ]
+    },
+    "scripts/tauri-dev-shell-ordinary-mixed-parity.mjs": {
+      "original": "508a55312c866bb8a0a612b69c2a584308bf3b92f2a2639a411b5d64c3caed28",
+      "edits": [
+        [
+          2,
+          1,
+          [
+            "import { verifyProvenance } from './tauri-dev-shell-ordinary-fork-first-established-provenance.mjs';"
+          ]
+        ]
+      ]
+    },
+    "scripts/tauri-dev-shell-ordinary-mixed-parity.test.ts": {
+      "original": "d4eb44988dc3493ca3b9cef3c29d8e62a08de772c1eb311c2c4c3cefa672f4db",
+      "edits": [
+        [
+          2,
+          1,
+          [
+            "import { verifyProvenance } from './tauri-dev-shell-ordinary-fork-first-established-provenance.mjs';"
+          ]
+        ]
+      ]
+    },
+    "spikes/tauri-dev-shell/src-tauri/src/ordinary_chat.rs": {
+      "original": "9a822bd6b0f018ecc3be428323745ccb835b9a4bf4cb07a6a66b867acfd3dc7f",
+      "edits": [
+        [1602, 1, []],
+        [1482, 2, ["            self.reserve_with_established(run);"]],
+        [1230, 1, []],
+        [1189, 1, []],
+        [1133, 2, ["            if !run.active_on_list"]],
+        [1129, 3, []],
+        [210, 1, ["#[derive(Clone)]"]],
+        [51, 1, []],
+        [8, 2, []]
+      ]
+    },
+    "spikes/tauri-dev-shell/src-tauri/src/ordinary_concurrency.rs": {
+      "original": "e2f8719898ad3e9a397018c1eb66437583618e30cc3682fd7bbc6114f5a77c55",
+      "edits": [
+        [118, 7, []],
+        [79, 1, []],
+        [38, 1, []]
+      ]
+    },
+    "spikes/tauri-dev-shell/src-tauri/src/ordinary_fork_first.rs": {
+      "original": "1615970e128bac7ace0ed7593120dbb408754aff56c764f570e2e8c4945af690",
+      "edits": [
+        [
+          100,
+          4,
+          [
+            "        if !run.start.claimed || run.start.observed.as_deref() != Some(turn) || run.capture_received"
+          ]
+        ],
+        [71, 4, []],
+        [
+          16,
+          1,
+          ["    fn pending_source(&self, context: &str) -> Option<&Example> {"]
+        ]
+      ]
+    },
+    "spikes/tauri-dev-shell/src-tauri/src/ordinary_fork_first_established.rs": {
+      "original": "c65963e724da45bd8cc9fdf4fa63896af1d8c98f45401b47fcd3e398ea4d1c74",
+      "edits": [[53, 3, []]]
+    },
+    "spikes/tauri-dev-shell/src-tauri/src/ordinary_fork_first_established_tests.rs": {
+      "original": "c50f955d835339f878623ec1efce66f4034a9a379ffdfc658ccb737a8d59fe30",
+      "edits": [[258, 23, []]]
+    },
+    "spikes/tauri-dev-shell/src-tauri/src/ordinary_fork_first_tests.rs": {
+      "original": "2515fc0b5a94909bd2edf1da7a8440651d0029f91b3207bc2f3397df157f58c3",
+      "edits": [[104, 19, []]]
+    },
+    "spikes/tauri-dev-shell/src-tauri/src/ordinary_mixed.rs": {
+      "original": "ba327a212980c5bb5692722a6fe26dacb3bfc34ceda72275231ae8420100b91c",
+      "edits": [[36, 7, []]]
+    },
+    "spikes/tauri-dev-shell/src/transport.test.ts": {
+      "original": "868cc021c1ca2247ab447b2737c4ada469bdd7cbc9b0ba2a30a1a68747da951e",
+      "edits": [[4851, 488, []]]
+    },
+    "spikes/tauri-dev-shell/src/transport.ts": {
+      "original": "48ecba11df46ed45a58d0ea5a700bf94919e17b4e096da565cfe13e4156b70c0",
+      "edits": [
+        [3611, 2, []],
+        [3471, 5, []],
+        [3391, 9, []],
+        [
+          3326,
+          5,
+          [
+            "        child?.paired || child?.ordinaryOnly || child?.firstWithEstablished;"
+          ]
+        ],
+        [
+          3120,
+          40,
+          [
+            "      return this.startStreamAfterEventBarrier(",
+            "        'turn:start',",
+            "        {",
+            "          workspaceId: REVIEW_WORKSPACE,",
+            "          contextId,",
+            "          sessionId: null,",
+            "          attachments: [],",
+            "          prompt: arg.prompt,",
+            "        },",
+            "        onChunk,",
+            "        opts?.signal,",
+            "        binding.source,",
+            "        undefined,",
+            "        undefined,",
+            "        binding.token,",
+            "      ).catch((failure: unknown) => {",
+            "        if (this.ordinaryRead?.history === history)",
+            "          this.ordinaryRead = undefined;",
+            "        throw failure;",
+            "      });"
+          ]
+        ],
+        [
+          3111,
+          1,
+          [
+            "        this.ordinaryRead.children.get(contextId)?.get(intent) !== binding ||"
+          ]
+        ],
+        [
+          3105,
+          1,
+          ["    const binding = read.children.get(contextId)?.get(intent);"]
+        ],
+        [
+          3089,
+          1,
+          [
+            "    const read = this.ordinaryRead;",
+            "    return (",
+            "      !!this.disposableWorkspaceReview &&",
+            "      !this.disposableFixtureChat &&",
+            "      !!read?.sends &&",
+            "      read.history === history &&",
+            "      read.occupied < 2 &&",
+            "      read.children.get(contextId)?.get(intent)?.paired === true",
+            "    );"
+          ]
+        ],
+        [
+          3058,
+          23,
+          [
+            "      intent === 'first' &&",
+            "      !!this.disposableWorkspaceReview &&",
+            "      !this.disposableFixtureChat &&",
+            "      !!read?.sends &&",
+            "      read.history === history &&",
+            "      read.occupied < 2 &&",
+            "      read.children.get(contextId)?.get(intent)?.firstWithEstablished === true"
+          ]
+        ],
+        [3057, 0, ["    const read = this.ordinaryRead;"]],
+        [
+          3048,
+          1,
+          [
+            "      intent === 'first' &&",
+            "      !!this.disposableWorkspaceReview &&",
+            "      !this.disposableFixtureChat &&",
+            "      !!read?.sends &&",
+            "      read.history === history &&",
+            "      read.occupied < 2 &&",
+            "      read.children.get(contextId)?.get(intent)?.ordinaryOnly === true"
+          ]
+        ],
+        [3047, 0, ["    const read = this.ordinaryRead;"]],
+        [2997, 45, []],
+        [2733, 1, []],
+        [2706, 25, []],
+        [1169, 1, []],
+        [1157, 10, []],
+        [
+          1043,
+          4,
+          [
+            "      if (!live && grants?.get('first')?.firstWithEstablished && !pairedSibling)"
+          ]
+        ],
+        [1037, 3, []],
+        [
+          1021,
+          6,
+          [
+            "      paired: !!paired,",
+            "      ordinaryOnly: !!ordinaryOnly,",
+            "      firstWithEstablished: !!firstWithEstablished,"
+          ]
+        ],
+        [
+          996,
+          2,
+          [
+            "          permission.value !== true ||",
+            "          (intent === 'first' ? !!paired : !paired))) ||"
+          ]
+        ],
+        [
+          989,
+          0,
+          [
+            "    const permission = paired || ordinaryOnly || firstWithEstablished;"
+          ]
+        ],
+        [
+          984,
+          4,
+          [
+            "    const paired = Object.getOwnPropertyDescriptor(item, 'paired');",
+            "    const ordinaryOnly = Object.getOwnPropertyDescriptor(item, 'ordinaryOnly');",
+            "    const firstWithEstablished = Object.getOwnPropertyDescriptor(",
+            "      item,",
+            "      'firstWithEstablished',"
+          ]
+        ],
+        [
+          973,
+          1,
+          [
+            "        'paired',",
+            "        'ordinaryOnly',",
+            "        'firstWithEstablished',"
+          ]
+        ],
+        [916, 32, []],
+        [
+          898,
+          17,
+          [
+            "type ChildActions = Map<",
+            "  ChildIntent,",
+            "  {",
+            "    token: string;",
+            "    source?: string;",
+            "    paired: boolean;",
+            "    ordinaryOnly: boolean;",
+            "    firstWithEstablished: boolean;",
+            "  }",
+            ">;"
+          ]
+        ]
+      ]
+    },
+    "src/main/tauri/devShellChatStream.ts": {
+      "original": "6f336c3ab7e7628f4a1cbf455ef4d6954928d0a0c62a39b582f9cb9064442985",
+      "edits": [
+        [
+          1466,
+          8,
+          [
+            "                    establishedPeerValid(ws, peer, contextId, feedOwner)) &&"
+          ]
+        ],
+        [1462, 1, ["              const peer = livePeer() ?? reservedPeer;"]],
+        [
+          1413,
+          1,
+          [
+            "      // B inserts the literal turn, the user event and working status."
+          ]
+        ],
+        [
+          1374,
+          22,
+          [
+            "            const peer = livePeer() ?? reservedPeer;",
+            "            const selected = peer?.establishedFrom",
+            "              ? await claimBesideEstablished(",
+            "                  db,",
+            "                  ws,",
+            "                  child,",
+            "                  prompt,",
+            "                  peer,",
+            "                  feedOwner,",
+            "                )",
+            "              : await claimFirst(db, ws, child, prompt, peer, feedOwner);"
+          ]
+        ],
+        [
+          1346,
+          2,
+          [
+            "      // A intentionally stands alone. B cannot reconstruct a winner after a",
+            "      // crash or cancellation, even when no user turn has been saved yet."
+          ]
+        ],
+        [1335, 2, []],
+        [
+          1312,
+          5,
+          [
+            "    if (first && child.sourceTurnId) job.firstSource = child.sourceTurnId;"
+          ]
+        ],
+        [
+          1304,
+          5,
+          ["    const job: Job = { workspaceId, contextId, streamId, phase };"]
+        ],
+        [
+          1225,
+          12,
+          [
+            "              ? reservedPeer?.establishedFrom",
+            "                ? pendingBesideEstablished(ws, child, reservedPeer, feedOwner)",
+            "                : pendingFirst(ws, child, reservedPeer, feedOwner)"
+          ]
+        ],
+        [1203, 17, ["          child.contextId === contextId &&"]],
+        [1192, 1, ["                [...this.jobs.values()],"]],
+        [
+          1175,
+          10,
+          [
+            "          (firstEstablishedSlot(",
+            "            [...this.jobs.values()],",
+            "            contextId,",
+            "            feedOwner,",
+            "            first,",
+            "            established,",
+            "          ) ||"
+          ]
+        ],
+        [1171, 1, []],
+        [
+          1132,
+          4,
+          [
+            "          return establishedBesideFirst(ws, child, prompt, peer, feedOwner);"
+          ]
+        ],
+        [1130, 1, ["        const peer = livePeer() ?? reservedPeer;"]],
+        [
+          1122,
+          5,
+          [
+            "    // Keep the original peer reference through a possible terminal commit",
+            "    // before the queued claim. No unrelated job can claim this slot.",
+            "    const reservedPeer = [...this.jobs.values()][0];",
+            "    const livePeer = () =>",
+            "      [...this.jobs.values()].find((j) => j.contextId !== contextId);"
+          ]
+        ],
+        [713, 1, []],
+        [614, 6, []],
+        [
+          611,
+          2,
+          [
+            "              if (settlement) this.detachable.set(contextId, { ...settlement });"
+          ]
+        ],
+        [562, 5, []],
+        [522, 1, []],
+        [
+          462,
+          1,
+          [
+            "              await verify(this.options.ordinary ? db : undefined);",
+            "              this.verifyOwner?.();"
+          ]
+        ],
+        [
+          440,
+          1,
+          [
+            "              const result = await action(db, ws, async () => {",
+            "                await verify(this.options.ordinary ? db : undefined);",
+            "                this.verifyOwner?.();",
+            "              });"
+          ]
+        ],
+        [
+          409,
+          12,
+          [
+            "              await verify(this.options.ordinary ? db : undefined);",
+            "              this.verifyOwner?.();"
+          ]
+        ],
+        [374, 4, []],
+        [352, 1, []],
+        [326, 1, []],
+        [320, 1, []],
+        [296, 11, ["    this.commitSink = sink;"]],
+        [
+          289,
+          1,
+          [
+            "  private readonly childAdmissions = new Map<string, ChildAdmission>();"
+          ]
+        ],
+        [285, 1, []],
+        [277, 1, []],
+        [139, 3, []],
+        [27, 9, ["  type ChildAdmission,"]]
+      ]
+    },
+    "src/main/tauri/devShellChatStreamStore.ts": {
+      "original": "1e0aa15057f3baf3755f7906d03b31d5f7f8a55b2c179b5df3659620dd67795a",
+      "edits": [
+        [530, 8, []],
+        [
+          204,
+          1,
+          ["type Admission = (turnId: string) => ChildAdmission | undefined;"]
+        ],
+        [
+          40,
+          4,
+          [
+            "  type ChildAdmission,",
+            "  retainedChildOverlap,",
+            "} from './devShellOrdinaryForkFirstEstablished';"
+          ]
+        ]
+      ]
+    },
+    "src/main/tauri/devShellOrdinaryForkFirstEstablishedSqlite.test.ts": {
+      "original": "dc6f44881e4dca04523bbb36a22b1f6b3e772afbc2fb557dd7dddc0c153629e1",
+      "edits": [
+        [1115, 1, ["        await conflict(start(current, next, 'first'));"]],
+        [708, 1, ["      await conflict(start(fresh, other, 'first'));"]],
+        [
+          524,
+          2,
+          [
+            "    const fresh = await load();",
+            "    await conflict(start(fresh, another, 'first'));"
+          ]
+        ],
+        [
+          506,
+          1,
+          [
+            "  it('keeps F exclusive against another first request when E has retired after F capture', async () => {"
+          ]
+        ]
+      ]
+    },
+    "src/main/tauri/devShellOrdinaryForkFirstSqlite.test.ts": {
+      "original": "5052d5d3e7fa0694fe03b36ef991aee1fb288f937c050ef993a67c7c868322a7",
+      "edits": [
+        [
+          780,
+          1,
+          [
+            "      if (role === 'ordinary') await conflict(start(current, next, 'first'));"
+          ]
+        ],
+        [524, 1, ["    await conflict(start(current, another, 'first'));"]]
+      ]
+    },
+    "src/renderer/features/chat/useFixtureChatStream.ts": {
+      "original": "f8da55c66bbccd60bf553c1e1a7cdd28ae6142bde9bc2592b5da16919f83d36a",
+      "edits": [
+        [1041, 1, ["          previews.some((p) => !compatible(p, role)) ||"]],
+        [
+          749,
+          3,
+          [
+            "              (j) => j !== send && j.reply.turnId === chunk.turnId,"
+          ]
+        ],
+        [694, 4, []],
+        [
+          673,
+          3,
+          [
+            "          [...jobs.values()].some((job) => !compatible(job, role)))) ||"
+          ]
+        ],
+        [425, 1, []],
+        [403, 1, []],
+        [348, 1, []],
+        [
+          273,
+          5,
+          [
+            "      (running.role === 'established' &&",
+            "        (incoming === 'established' || incoming === 'firstWithEstablished')) ||",
+            "      (running.role === 'firstWithEstablished' && incoming === 'established'))"
+          ]
+        ],
+        [263, 2, ["  running: { role?: PeerRole; phase: Phase },"]],
+        [242, 20, []],
+        [
+          222,
+          10,
+          [
+            "      return 'firstWithEstablished';",
+            "    return ordinaryChildOrdinaryOnlyFor(history, contextId, 'first')",
+            "      ? 'first'",
+            "      : undefined;"
+          ]
+        ],
+        [220, 1, []],
+        [
+          208,
+          3,
+          ["  return role === 'first' || role === 'firstWithEstablished';"]
+        ],
+        [
+          189,
+          18,
+          [
+            "type PeerRole = 'ordinary' | 'first' | 'firstWithEstablished' | 'established';"
+          ]
+        ],
+        [16, 2, []]
+      ]
+    },
+    "src/renderer/ipc/ordinaryChatForkExecution.ts": {
+      "original": "2915d9917b2159616e6aeeb41242ae4e941b9dd1dcbd4d247c02700a027a2ddb",
+      "edits": [
+        [80, 34, []],
+        [18, 10, []]
+      ]
+    },
+    "vitest.config.ts": {
+      "original": "a24e0aacb5d90ec6fc589e898800522a0437644fd5623f4daadaee81030820f5",
+      "edits": [[94, 2, []]]
+    }
+  },
+  "preimages": {
+    "scripts/tauri-dev-shell-ordinary-fork-execution-smoke.mjs": {
+      "original": "7e12cf3f57a23bf768da20e09927be535d8976c65df9cd84d39e6f01ba555b2d",
+      "edits": [[254, 5, []]]
+    },
+    "src/main/tauri/devShellOrdinaryForkExecution.test.ts": {
+      "original": "f7f866d019a8b631764dcee2906cf588f70c8a46124a6d74104edecc9751bd33",
+      "edits": [
+        [529, 1, []],
+        [523, 1, []],
+        [518, 1, []],
+        [504, 13, ["    );"]],
+        [
+          500,
+          3,
+          [
+            "        other,",
+            "        { ...second, revision: fresh.history.ordinaryChildRevision },",
+            "        6,"
+          ]
+        ],
+        [494, 4, ["    await complete("]],
+        [476, 6, ["      send(chat, other, second, 3),"]],
+        [466, 1, []],
+        [460, 4, []],
+        [
+          450,
+          1,
+          [
+            "  it('serializes competing child, ordinary, edit, clear and close against one job at eight tabs', async () => {"
+          ]
+        ]
+      ]
+    }
+  }
+}

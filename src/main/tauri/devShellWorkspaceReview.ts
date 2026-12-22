@@ -7,17 +7,17 @@ import {
   fstatSync,
   lstatSync,
   openSync,
+  readSync,
   realpathSync,
   type Stats,
 } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { GitWorkingState } from '@shared/git';
 import {
   MAX_PATCH,
   MAX_SIDE,
   NO_LINKS,
   preview,
-  sealedRead,
   unavailable,
 } from './devShellDiffGit';
 import {
@@ -35,6 +35,13 @@ import {
   workingFiles,
   workingHunks,
 } from './devShellGitWorkbenchProjection';
+import {
+  checkCombinedShape,
+  combinedRoutes,
+  CombinedSelection,
+  projectCombined,
+  type CombinedCapture,
+} from './devShellCombinedDiff';
 import type { AppDatabase } from '../db/openAtPath';
 import type { DevShellWorkspaceSession } from './devShellWorkspace';
 
@@ -46,12 +53,14 @@ export const workspaceReviewRoutes: ReadonlySet<string> = new Set([
   'workspace:readFile',
   'git:workingChanges',
   'git:fileChange',
+  ...combinedRoutes,
 ]);
 
 // Authenticated by the launcher digest before use. Manifest entries hold the
 // relative path, pinned stat, and file digest or exact child names. The two
 // mutable ancestor directories only contribute their own identities.
 interface Snapshot {
+  combined?: CombinedCapture;
   dev: number;
   ino: number;
   offlineAgents?: unknown;
@@ -106,21 +115,104 @@ function checkDirectory(path: string, stamp: number[]) {
   }
 }
 
-export function readWorkspaceReview(root: string, digest: string) {
+// Keep the launch stamp through open. A second path lookup cannot choose
+// the identity that authorizes a descriptor, even for identical bytes.
+function readPinned(
+  path: string,
+  stamp: number[],
+  parent: number[],
+  limit: number,
+) {
+  const size = stamp[3];
+  if (!Number.isSafeInteger(size) || size < 0 || size > limit) unavailable();
+  checkStat(lstatSync(path), stamp, false);
+  const fd = openSync(
+    path,
+    constants.O_RDONLY | constants.O_NONBLOCK | NO_LINKS,
+  );
+  try {
+    const verify = () => {
+      checkDirectory(dirname(path), parent);
+      checkStat(lstatSync(path), stamp, false);
+      checkStat(fstatSync(fd), stamp, false);
+    };
+    verify();
+    const buffer = Buffer.alloc(size + 1);
+    let read = 0;
+    while (read < buffer.length) {
+      const count = readSync(fd, buffer, read, buffer.length - read, null);
+      if (!count) break;
+      read += count;
+    }
+    verify();
+    if (read !== size) unavailable();
+    return buffer.subarray(0, size);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+interface MarkerPin {
+  file: number[];
+  control: number[];
+}
+
+function loadMarker(root: string, digest: string, pinned?: MarkerPin) {
   const marker = join(root, 'control', 'workspace-review.json');
-  const raw = sealedRead(marker, markerLimit);
+  // The first read authenticates the embedded identities with the original
+  // launcher digest. Subsequent session reads require them before reading.
+  const info = lstatSync(marker);
+  const control = lstatSync(dirname(marker));
+  const pin = pinned ?? {
+    file: [info.dev, info.ino, info.mode, info.size, info.ctimeMs],
+    control: [control.dev, control.ino, control.mode],
+  };
+  if ((info.mode & 0o777) !== 0o600) unavailable();
+  const raw = readPinned(marker, pin.file, pin.control, markerLimit);
   if (sha(raw) !== digest) unavailable();
   const data = JSON.parse(preview(raw)) as Snapshot;
-  const info = lstatSync(marker);
   if (
-    info.dev !== data.dev ||
-    info.ino !== data.ino ||
-    (info.mode & 0o777) !== 0o600 ||
+    pin.file[0] !== data.dev ||
+    pin.file[1] !== data.ino ||
+    !Array.isArray(data.manifest) ||
+    data.manifest.length > 128 ||
+    data.manifest[1][0] !== 'control' ||
+    !pin.control.every((value, i) => value === data.manifest[1][1][i]) ||
     Buffer.byteLength(data.index) > MAX_SIDE ||
     Buffer.byteLength(data.patch) > MAX_PATCH
   )
     unavailable();
-  return data;
+  return { data, pin };
+}
+
+export function readWorkspaceReview(root: string, digest: string) {
+  return loadMarker(root, digest).data;
+}
+
+// Decide legacy permissions from authenticated membership, independent of
+// the live checkout. An ordinary checkout can change after terminal handoff
+// without taking away settings. Richer fixtures can never inherit them.
+function ordinaryMarker({ combined, manifest }: Snapshot) {
+  if (
+    combined !== undefined &&
+    (combined?.kind !== 'ordinary' ||
+      (combined.recipe !== 'clean' && combined.recipe !== 'changed'))
+  )
+    return false;
+  return ['repository', tree].every((dir) => {
+    const entries = manifest.filter(([path]) => path === dir);
+    const names = entries[0]?.[2];
+    const children = manifest.filter(([path]) => dirname(path) === dir);
+    return (
+      entries.length === 1 &&
+      Array.isArray(names) &&
+      names.length === 2 &&
+      names[0] === '.git' &&
+      names[1] === filename &&
+      children.length === names.length &&
+      children.every(([path], i) => path === dir + '/' + names[i])
+    );
+  });
 }
 
 function identity(value: unknown): [number, number] {
@@ -136,10 +228,21 @@ function identity(value: unknown): [number, number] {
 
 // User Settings require the authenticated launch directories, even after a
 // restart. They grant no access to the mutable checkout or its contents.
-function readSettingsMarker(root: string, digest: string) {
+function checkSettingsMarker(root: string, marker: Snapshot) {
   if (realpathSync(root) !== root) unavailable();
-  const marker = readWorkspaceReview(root, digest);
   const { manifest } = marker;
+  if (manifest.length === 2) {
+    // Legacy standalone Settings has exactly two launch directories and
+    // no checkout fields. Never treat a partial checkout as Settings.
+    const stores = ['offlineAgents'];
+    if (marker.offlineEnvironment !== undefined) {
+      stores.push('offlineEnvironment');
+      if (marker.offlineIntegrations !== undefined)
+        stores.push('offlineIntegrations');
+    }
+    exact(marker, 'dev', 'ino', 'manifest', 'index', 'patch', ...stores);
+    if (marker.index !== '' || marker.patch !== '') unavailable();
+  } else if (!ordinaryMarker(marker)) unavailable();
   for (const [index, name] of ['', 'control'].entries()) {
     const [relative, stamp, proof] = manifest[index];
     if (
@@ -151,6 +254,11 @@ function readSettingsMarker(root: string, digest: string) {
       unavailable();
     checkDirectory(join(root, name), stamp);
   }
+}
+
+function readSettingsMarker(root: string, digest: string) {
+  const marker = readWorkspaceReview(root, digest);
+  checkSettingsMarker(root, marker);
   return marker;
 }
 
@@ -205,37 +313,79 @@ export function readOfflineIntegrationsPins(root: string, digest: string) {
   );
 }
 
-function inspect(root: string, digest: string) {
-  const data = readWorkspaceReview(root, digest);
+function validPathInManifest(relative: string) {
+  const parts = relative.split('/');
+  return (
+    (relative === 'control' ||
+      parts[0] === 'repository' ||
+      parts[0] === 'managed-worktrees') &&
+    parts.length <= 13 &&
+    parts.every(
+      (part) =>
+        /^[a-zA-Z0-9_.-]{1,255}$/u.test(part) && part !== '.' && part !== '..',
+    )
+  );
+}
+
+function inspect(root: string, digest: string, pin: MarkerPin | undefined) {
+  if (!pin) unavailable();
+  const { data } = loadMarker(root, digest, pin);
   let content: string | undefined;
-  let entries: string[] | undefined;
+  const working = new Map<string, Buffer>();
+  const primary = new Map<string, Buffer>();
+  const members = new Map<string, string[]>();
+  const directories = new Map<string, number[]>();
+  let total = 0;
   for (const [relative, stamp, proof] of data.manifest) {
+    if (relative !== '' && !validPathInManifest(relative)) unavailable();
     const path = join(root, relative);
     const ancestor = relative === '' || relative === 'control';
     if (stamp.length !== (ancestor ? 3 : 5) || (proof === null) !== ancestor)
       unavailable();
     if (typeof proof === 'string') {
-      checkStat(lstatSync(path), stamp, false);
-      const bytes = sealedRead(path, MAX_SIDE);
+      const parent = dirname(relative);
+      const parentStamp = directories.get(parent);
+      if (!parentStamp) unavailable();
+      total += stamp[3];
+      if (total > 1024 * 1024) unavailable();
+      const bytes = readPinned(path, stamp, parentStamp, MAX_SIDE);
       if (sha(bytes) !== proof) unavailable();
+      const name = relative.slice(parent.length + 1);
+      if ((parent === tree || parent === 'repository') && name !== '.git') {
+        const files = parent === tree ? working : primary;
+        if (files.has(name) || stamp[2] & 0o111) unavailable();
+        files.set(name, bytes);
+      }
       if (relative === tree + '/' + filename) {
         if (proof !== data.readmeSha256) unavailable();
         content = preview(bytes);
       }
-      checkStat(lstatSync(path), stamp, false);
     } else {
+      if (directories.has(relative)) unavailable();
       checkDirectory(path, stamp);
-      if (
-        relative === tree &&
-        proof?.length === 2 &&
-        proof[0] === '.git' &&
-        proof[1] === filename
-      )
-        entries = proof.slice(1);
+      directories.set(relative, stamp);
+      if (relative === tree || relative === 'repository') {
+        if (!proof || members.has(relative)) unavailable();
+        members.set(relative, proof);
+      }
     }
   }
-  if (content === undefined || !entries) unavailable();
-  return { data, content, entries };
+  if (content === undefined) unavailable();
+  for (const [dir, files] of [
+    [tree, working],
+    ['repository', primary],
+  ] as const) {
+    const names = members.get(dir);
+    if (
+      !names ||
+      names[0] !== '.git' ||
+      names.length !== files.size + 1 ||
+      ![...files.keys()].every((name, i) => names[i + 1] === name)
+    )
+      unavailable();
+  }
+  checkCombinedShape(data.combined, primary, working);
+  return { data, content, entries: [filename], working };
 }
 
 function workingState(data: Snapshot): GitWorkingState {
@@ -299,6 +449,11 @@ function project(
 export class DevShellWorkspaceReview {
   private feed = 0;
   private closed = false;
+  private readonly combined = new CombinedSelection();
+  // A missing or replaced marker cannot turn an isolated grant into an
+  // ordinary one on restart. Only an authenticated marker selects that mode.
+  private readonly isolated: boolean = true;
+  private readonly marker?: MarkerPin;
   private readonly files = { ticket: 0, listed: false };
   private readonly git = { ticket: 0, listed: false };
 
@@ -313,18 +468,50 @@ export class DevShellWorkspaceReview {
     // A restart on a modified checkout must not learn a new baseline or
     // prevent ordinary non-review capabilities from starting.
     try {
-      inspect(root, digest);
+      const { data, pin } = loadMarker(root, digest);
+      if (data.manifest.length === 2) {
+        checkSettingsMarker(root, data);
+        independentPins(
+          data.offlineAgents,
+          ...[data.offlineEnvironment, data.offlineIntegrations].filter(
+            (store) => store !== undefined,
+          ),
+        );
+        this.isolated = false;
+        this.close();
+        return;
+      }
+      this.marker = pin;
+      this.isolated = !ordinaryMarker(data);
+      inspect(root, digest, pin);
     } catch {
       this.close();
     }
   }
 
   get revoked() {
-    return this.closed;
+    return this.closed || this.isolated;
+  }
+
+  get combinedOnly() {
+    return this.isolated;
+  }
+
+  retireCombined(owner?: string) {
+    if (owner !== undefined) {
+      const last = Number(owner.split(':')[1]);
+      if (!/^main:[1-9][0-9]*$/u.test(owner) || !Number.isSafeInteger(last))
+        invalid();
+      if (last < this.feed) return;
+      this.feed = last + 1;
+      this.files.listed = this.git.listed = false;
+    }
+    this.combined.retire();
   }
 
   close() {
     this.closed = true;
+    this.combined.retire();
     this.files.listed = this.git.listed = false;
   }
 
@@ -337,7 +524,7 @@ export class DevShellWorkspaceReview {
       verify: (tx?: AppDatabase) => Promise<void>,
     ) => Promise<T>,
   ): Promise<T> {
-    if (this.closed || workspaceId !== 'dev-workspace') unavailable();
+    if (this.revoked || workspaceId !== 'dev-workspace') unavailable();
     return this.workspace.withReviewWorkspace(
       workspaceId,
       async (cwd, verify) => {
@@ -345,7 +532,7 @@ export class DevShellWorkspaceReview {
         return use(cwd, async (tx) => {
           await verify(tx);
           if (this.closed) unavailable();
-          inspect(this.root, this.digest);
+          inspect(this.root, this.digest, this.marker);
         });
       },
       'chat',
@@ -362,23 +549,106 @@ export class DevShellWorkspaceReview {
     purpose: 'review' | 'analytics',
     use: (snapshot: ReturnType<typeof inspect>) => Promise<T>,
   ): Promise<T> {
-    if (this.closed) unavailable();
+    if (this.revoked) unavailable();
     return this.workspace.withReviewWorkspace(
       'dev-workspace',
       async (cwd, verify) => {
         if (this.closed || cwd !== join(this.root, tree)) unavailable();
-        const result = await use(inspect(this.root, this.digest));
+        const result = await use(inspect(this.root, this.digest, this.marker));
         await verify();
         if (this.closed) unavailable();
-        inspect(this.root, this.digest);
+        inspect(this.root, this.digest, this.marker);
         return result;
       },
       purpose,
     );
   }
 
-  async request(route: string, payload: unknown) {
+  // Commit the private reply inside the serialized owner, without yielding
+  // between the final checkout check and writing the authenticated frame.
+  private async requestCombined(
+    route: string,
+    payload: unknown,
+    deliver?: (result: unknown) => void,
+    observe?: (owner: string) => void,
+  ) {
+    const refresh = route === 'diff:query';
+    const envelope = exact(
+      payload,
+      'feed',
+      'ticket',
+      'arg',
+      ...(refresh ? [] : ['list']),
+    );
+    const feed = positive(envelope.feed);
+    const ticket = positive(envelope.ticket);
+    if (this.closed || feed < this.feed) unavailable();
+    if (feed !== this.feed) {
+      this.feed = feed;
+      this.files.listed = this.git.listed = false;
+      this.combined.retire();
+    }
+    const selection = this.combined.reserve(
+      ticket,
+      refresh,
+      envelope.arg,
+      envelope.list,
+    );
+    const deadline = performance.now() + REQUEST_TIMEOUT;
+    const current = () => {
+      if (
+        this.closed ||
+        this.feed !== feed ||
+        !selection.current() ||
+        performance.now() > deadline
+      )
+        unavailable();
+      observe?.('main:' + feed);
+    };
+    try {
+      current();
+      return await this.workspace.withReviewWorkspace(
+        'dev-workspace',
+        async (cwd, verify) => {
+          current();
+          if (cwd !== join(this.root, tree)) unavailable();
+          const { data, working } = inspect(
+            this.root,
+            this.digest,
+            this.marker,
+          );
+          const result = projectCombined(
+            data.combined,
+            working,
+            selection.path,
+          );
+          if (Buffer.byteLength(JSON.stringify(result)) > MAX_RESPONSE)
+            unavailable();
+          await verify();
+          inspect(this.root, this.digest, this.marker);
+          current();
+          selection.accept(result);
+          deliver?.(result);
+          return result;
+        },
+        'combined',
+      );
+    } catch {
+      if (selection.current()) this.combined.retire();
+      unavailable();
+    }
+  }
+
+  async request(
+    route: string,
+    payload: unknown,
+    deliver?: (result: unknown) => void,
+    observe?: (owner: string) => void,
+  ) {
     if (!workspaceReviewRoutes.has(route)) invalid();
+    if (combinedRoutes.has(route))
+      return this.requestCombined(route, payload, deliver, observe);
+    if (this.isolated) unavailable();
     const envelope = exact(payload, 'feed', 'ticket', 'arg');
     const feed = positive(envelope.feed);
     const ticket = positive(envelope.ticket);
@@ -391,6 +661,7 @@ export class DevShellWorkspaceReview {
     domain.ticket = ticket;
     if (feed !== this.feed) {
       this.feed = feed;
+      this.combined.retire();
       this.files.listed = this.git.listed = false;
     }
     if (refresh) domain.listed = false;

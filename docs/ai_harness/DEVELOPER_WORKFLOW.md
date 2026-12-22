@@ -95,6 +95,19 @@ What fires automatically while you edit (see the Playbook for the hook table):
 > Keep the non-negotiables in view (root `CLAUDE.md`): renderer hardening, **append-only
 > `src/shared/**`**, the typed IPC error boundary, a new capability wired as a channel end-to-end.
 
+### Tauri verification
+
+[REVIEW] For migration phases starting with T57, plan the checks in this order. T56 spent over three hours on earlier attempts after a fixture incompatibility and late ownership findings. See the [T56 review](../../reports/tauri-56-read-only-combined-uncommitted-diff-review-in-development-review.md).
+
+1. **Before edits**, verify entry, rollback material and historical pins. Obtain independent security design approval. Keep the Electron reference and red controls ahead of runtime changes.
+2. **While editing**, run each task’s focused checks. Parallelize only independent work with isolated temporary parents. Serialize native windows, staging and toolchain changes. Record any one-worker workaround and its cost. Restore parallel Vitest only after proving stable isolation, equivalent test discovery and unchanged assertions.
+3. **Before the long run**, have an independent reviewer check the integrated diff, including new files, admission and delivery ownership, cleanup and historical proof coverage. Resolve blockers and repeat affected checks. For launcher or registration changes, exercise the T39 dirty checkout and registration recovery early. Review successor proof inputs before sealing. Provisional results earn no final credit.
+4. **On the frozen candidate**, record the revision, complete source digest, protected inputs, tool versions and ordered commands. Run the full approved sequence once, including every prescribed repeat, Rust Anything replay, native case, both comparisons and repository gate. Keep independent technical reproduction, final code review and named human security approval separate. Never reuse evidence across candidates.
+5. **At each boundary**, record command, start, finish, exit, output hashes and required receipts privately. Check source and protected hashes before and after. Record cleanup and restoration. Keep failed attempts. Report active durations separately from pauses.
+6. **After an environmental interruption**, resume only if the plan allows it. First check for a live runner. Recheck the revision, complete digest, pins, original command order, toolchain, staging, cleanup and every prior successful receipt against its saved hashes. Continue at the first incomplete step, repeating any interrupted command in full. Never infer success from output alone. If evidence is missing, inconsistent or changed, rerun the full gate. A changed candidate requires fresh verification and approvals.
+
+Keep this a review procedure until a tested runner can verify the complete sequence and all required evidence automatically.
+
 ## 5. VALIDATE — *prove it, and it's enforced* (PIV step 3)
 
 **`/verify`** — the 6-step evidence loop: restate the goal → run `bash ci/harness-gates.sh` → **name**

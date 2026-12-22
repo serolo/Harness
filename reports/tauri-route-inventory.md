@@ -22,7 +22,8 @@ Counts cover the union of development modes. Each admitted route has a reviewed 
 | Disposable Settings | 8 | `notifications:previewSound`, `settings:getEffective`, `settings:getIssues`, `settings:getProject`, `settings:getProvenance`, `settings:set`, `settings:setProject`, `settings:setProjectLayer` |
 | Ordinary synthetic and GitHub read fixture | 3 | `github:getWorkspacePr`, `github:listIssues`, `github:listPrs` |
 | GitHub read fixture | 4 | `github:findOpenPr`, `github:getPrActivityPage`, `github:getPrWorkspace`, `github:listWorkspacePrs` |
-| Offline diff fixture | 3 | `diff:fileQuery`, `diff:menu`, `diff:query` |
+| Offline diff fixture | 1 | `diff:menu` |
+| Ordinary combined and offline diff fixture | 2 | `diff:fileQuery`, `diff:query` |
 | Ordinary synthetic analytics | 1 | `observability:dashboard` |
 | Ordinary synthetic files | 2 | `workspace:listDirectory`, `workspace:readFile` |
 | Ordinary synthetic and offline Git review | 2 | `git:fileChange`, `git:workingChanges` |

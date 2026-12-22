@@ -696,7 +696,7 @@ export class DevShellWorkspaceSession {
       cwd: string,
       verify: (tx?: AppDatabase) => Promise<void>,
     ) => Promise<T>,
-    purpose: 'review' | 'analytics' | 'chat',
+    purpose: 'review' | 'combined' | 'analytics' | 'chat',
   ): Promise<T> {
     return this.serial(async () => {
       this.assertOpen();
@@ -722,6 +722,7 @@ export class DevShellWorkspaceSession {
           project.repoPath !== this.authority.repositoryRoot ||
           project.defaultBranch !== 'main' ||
           project.originUrl !== 'https://invalid.example/dev-shell.git' ||
+          // Only the legacy Files and area reads predate the seed time pins.
           (purpose !== 'review' &&
             (project.createdAt !== SEED_PROJECT_CREATED_AT ||
               workspace.createdAt !== SEED_WORKSPACE_CREATED_AT)) ||

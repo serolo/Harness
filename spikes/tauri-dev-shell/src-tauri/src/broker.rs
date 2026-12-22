@@ -18,6 +18,7 @@ use tauri::{
 
 use crate::agent_sign_in;
 use crate::analytics;
+use crate::combined_diff;
 use crate::diff;
 use crate::fixture_runs;
 use crate::git_staging;
@@ -279,6 +280,35 @@ pub async fn dev_shell_invoke(
     state: State<'_, ManagedDevShell>,
     request: DevShellInvokeRequest,
 ) -> Result<Value, Value> {
+    if state.workspace_review_enabled() {
+        if let Some(read) = combined_diff::Read::parse(&request.channel) {
+            let denied = || {
+                let mut error = DevShellError::conflict();
+                error.message = workspace_review::DENIED.into();
+                error_value(error)
+            };
+            // Route rejected refreshes through the ledger before dispatch so
+            // malformed bindings and capacity failures revoke the previous list.
+            let arg = if request.permits_binding(true) {
+                &request.payload
+            } else {
+                &Value::Null
+            };
+            let (ticket, permit) = state
+                .combined_ticket(window.label(), read, arg)
+                .ok_or_else(denied)?;
+            let app = window.app_handle().clone();
+            let result = tauri::async_runtime::spawn_blocking(move || {
+                let _permit = permit;
+                app.state::<ManagedDevShell>()
+                    .combined_request(&app, ticket)
+            })
+            .await
+            .ok()
+            .flatten();
+            return state.finish_combined(ticket, result).ok_or_else(denied);
+        }
+    }
     if !request.permits_binding(state.workspace_review_enabled()) {
         return Err(error_value(DevShellError::invalid()));
     }
@@ -287,6 +317,27 @@ pub async fn dev_shell_invoke(
             return Err(error_value(DevShellError::invalid()));
         }
         return Ok(json!(state.workspace_review_enabled()));
+    }
+    // A private checkout with additional files must never acquire the legacy
+    // ordinary grants just because it uses the same renderer and event feed.
+    if state.combined_only()
+        && (window.label() != "main"
+            || !(diff::base(&request.channel, &request.payload)
+                || (request.payload.is_null()
+                    && matches!(
+                        request.channel.as_str(),
+                        PRIVATE_RUNTIME_MODE_ROUTE
+                            | agent_sign_in::DISCOVER
+                            | diff::DISCOVER
+                            | git_workbench::DISCOVER
+                            | git_staging::DISCOVER
+                            | fixture_runs::DISCOVER
+                            | knowledge::DISCOVER
+                            | chat::DISCOVER
+                            | "__harness:fixtureGithubReadsEnabled"
+                    ))))
+    {
+        return Err(error_value(DevShellError::conflict()));
     }
     if request.channel == offline_agents::ROUTE {
         let denied = || error_value(DevShellError::conflict());
@@ -1250,6 +1301,11 @@ pub fn dev_shell_stream_start(
     request: DevShellStreamRequest,
     on_event: Channel<Value>,
 ) -> Result<(), Value> {
+    if state.combined_only()
+        && (window.label() != "main" || request.channel != PRIVATE_EVENT_STREAM_ROUTE)
+    {
+        return Err(error_value(DevShellError::conflict()));
+    }
     validate_id(&request.id, MAX_ID_BYTES).map_err(error_value)?;
     if !bounded_payload(&request.arg) {
         return Err(error_value(DevShellError::invalid()));

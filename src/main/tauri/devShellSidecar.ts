@@ -108,6 +108,7 @@ import {
   type DevShellWorkspaceEvent,
   type DevShellWorkspaceStreamRoute,
 } from './devShellWorkspace';
+import { combinedRoutes } from './devShellCombinedDiff';
 import {
   DevShellWorkspaceReview,
   workspaceReviewRoutes,
@@ -1719,17 +1720,20 @@ async function openDevShellReadModelSession(
       return projectDevShellWorkspace(row);
     },
   });
-  const analytics = workspaceReview
-    ? new DevShellAnalytics(workspaceReview)
-    : undefined;
-  const offlineGithub = workspaceReview
-    ? new DevShellOfflineGithub(workspaceReview)
-    : undefined;
+  const analytics =
+    workspaceReview && !workspaceReview.combinedOnly
+      ? new DevShellAnalytics(workspaceReview)
+      : undefined;
+  const offlineGithub =
+    workspaceReview && !workspaceReview.combinedOnly
+      ? new DevShellOfflineGithub(workspaceReview)
+      : undefined;
   // The launch marker pins the independent user profile. Revocation of a
   // checkout seal cannot grant or remove access to this simulation.
   const root = dirname(bootstrap.repositoryRoot);
   const offlineAgents =
     workspaceReview &&
+    !workspaceReview.combinedOnly &&
     bootstrap.workspaceReview &&
     bootstrap.runtimeProfileRoot === join(root, 'runtime-profile') &&
     workspace
@@ -1741,6 +1745,7 @@ async function openDevShellReadModelSession(
       : undefined;
   const offlineEnvironment =
     workspaceReview &&
+    !workspaceReview.combinedOnly &&
     bootstrap.workspaceReview &&
     bootstrap.runtimeProfileRoot === join(root, 'runtime-profile') &&
     workspace
@@ -1752,6 +1757,7 @@ async function openDevShellReadModelSession(
       : undefined;
   const offlineIntegrations =
     workspaceReview &&
+    !workspaceReview.combinedOnly &&
     bootstrap.workspaceReview &&
     bootstrap.runtimeProfileRoot === join(root, 'runtime-profile') &&
     workspace
@@ -1893,6 +1899,7 @@ export async function runDevShellSidecar(
     }
     const { owner } = cancelEnvelope(frame.payload);
     session.workspace.retireWorkspaceFeed(owner);
+    session.workspaceReview.retireCombined?.(owner);
     session.ordinaryChat?.retire(owner);
     session.offlineAgents?.retire(owner);
     session.offlineEnvironment?.retire(owner);
@@ -1905,6 +1912,12 @@ export async function runDevShellSidecar(
       claim(frame.requestId);
       didClaim = true;
       const envelope = requestEnvelope(frame.payload);
+      if (
+        session?.workspaceReview?.combinedOnly &&
+        !READ_MODEL_ROUTES.has(envelope.route) &&
+        !combinedRoutes.has(envelope.route)
+      )
+        throw new AppError('conflict', 'Only combined review is available.');
       if (
         envelope.route === AUTHORIZE_REPOSITORY_PROJECT &&
         session?.authorizesRepositoryProject
@@ -2038,6 +2051,22 @@ export async function runDevShellSidecar(
       ) {
         if (envelope.owner !== 'main')
           throw new DevShellProtocolError('workspace-review-owner');
+        if (combinedRoutes.has(envelope.route)) {
+          const workspace = session.workspace;
+          if (!workspace)
+            throw new DevShellProtocolError('workspace-review-owner');
+          await session.workspaceReview.request(
+            envelope.route,
+            envelope.request,
+            (result) => {
+              if (shuttingDown)
+                throw new DevShellProtocolError('shutting-down');
+              write(frame.requestId, 'response', result);
+            },
+            workspace.observeWorkspaceFeed.bind(workspace),
+          );
+          return;
+        }
         write(
           frame.requestId,
           'response',
@@ -2343,6 +2372,12 @@ export async function runDevShellSidecar(
       } else if (WORKSPACE_COMMAND_ROUTES.has(envelope.route)) {
         if (!session?.workspace) throw new DevShellProtocolError('not-ready');
         const workspace = session.workspace;
+        if (
+          envelope.route === 'workspace:archive' ||
+          envelope.route === 'workspace:restore' ||
+          envelope.route === 'workspace:update'
+        )
+          session.workspaceReview?.retireCombined?.();
         result = await lifecycleOperation.run(frame.requestId, () =>
           workspace.invoke(
             envelope.route as DevShellWorkspaceCommandRoute,
@@ -2502,7 +2537,7 @@ export async function runDevShellSidecar(
         bootstrap?.profileMode === 'synthetic' &&
           session?.ordinaryChat !== undefined,
       );
-      if (session?.review)
+      if (session?.review || session?.workspaceReview?.combinedOnly)
         throw new AppError(
           'conflict',
           'Streams unavailable in disposable review.',
@@ -2641,6 +2676,8 @@ export async function runDevShellSidecar(
         WORKSPACE_STREAM_ROUTES.has(envelope.route) ||
         envelope.route === 'run:start'
       ) {
+        if (WORKSPACE_STREAM_ROUTES.has(envelope.route))
+          session?.workspaceReview?.retireCombined?.();
         handleOperationStreamStart(frame, envelope);
       } else {
         throw new DevShellProtocolError('unknown-route');

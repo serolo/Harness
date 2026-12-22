@@ -81,6 +81,9 @@ capability check in `/implement` (the agent-teams feature is experimental and of
 the `## Execution Strategy` note). For investigation-heavy planning, you may fan out parallel
 `deep-dive` agents in *this* step and fold their findings in.
 
+For Tauri migration phases, apply [Tauri verification](../../../docs/ai_harness/DEVELOPER_WORKFLOW.md#tauri-verification).
+List the early review, affected compatibility checks, exact final command order, independent reruns and safe resume conditions in the plan.
+
 ### 5. Write the plan to a file
 Use the **Write tool** to create `plans/<feature-slug>-plan.md` — a **required deliverable**, not
 optional (`/implement` reads it from disk). Structure:

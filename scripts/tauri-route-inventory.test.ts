@@ -43,15 +43,15 @@ describe('Tauri development shell route inventory', () => {
     ]);
   });
 
-  it('admits only menu, comparison and selected-file reads for offline review', () => {
+  it('limits the diff menu to the fixture and admits only two combined reads in Development', () => {
     const inventory = renderInventory();
     const rows = inventory
       .split('\n')
-      .filter((row) => row.includes('`diff:menu`'));
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatch(
-      /^\| [^|]+fixture \| 3 \| `diff:fileQuery`, `diff:menu`, `diff:query` \|$/u,
-    );
+      .filter((row) => /`diff:(?:menu|fileQuery|query)`/u.test(row));
+    expect(rows).toEqual([
+      '| Offline diff fixture | 1 | `diff:menu` |',
+      '| Ordinary combined and offline diff fixture | 2 | `diff:fileQuery`, `diff:query` |',
+    ]);
     expect(inventory).toContain('| Commands | 214 | 64 | 150 |');
   });
 

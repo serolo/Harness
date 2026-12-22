@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { verifyProvenance } from './tauri-dev-shell-ordinary-fork-first-pair-provenance.mjs';
+import { verifyProvenance } from './tauri-dev-shell-combined-diff-provenance.mjs';
 import {
   samples,
   schedules,

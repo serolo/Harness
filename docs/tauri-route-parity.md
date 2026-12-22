@@ -197,6 +197,14 @@ The two-job and eight-tab limits remain. Verify overlap and one-time seed use di
 the [Development walkthrough](../spikes/tauri-dev-shell/README.md#try-offline-chat-in-development)
 and the packaged proof. The T44 comparison still covers one chat.
 
+Tauri 56 targets [combined uncommitted review](../spikes/tauri-dev-shell/README.md#review-the-initial-workspace-on-apple-silicon)
+in the original disposable Development checkout. `diff:query` lists net changes
+from HEAD to the launcher-prepared working tree. `diff:fileQuery` reads a
+selected destination from that list. The ordinary view fixes the scope and
+target. `diff:menu` stays in the offline fixture. A staged edit reversed in
+the working tree can leave an empty combined view. Verify the two existing
+area lists separately and keep mutations outside this grant.
+
 Across all modes 64 of 214 commands, 7 of 24 events and 6 of 11 streams have
 restricted implementations. The other 172 routes include 150 unavailable commands.
 Production Tauri remains **NO-GO**.

@@ -50,6 +50,9 @@ access, and recursive deletes.
 - **Sequential / single-agent path:** chain the tasks in dependency order as the default for trivial
   or strictly-dependent work.
 
+For Tauri migration phases, follow [Tauri verification](../../../docs/ai_harness/DEVELOPER_WORKFLOW.md#tauri-verification).
+Resolve the early review before starting the long gate. The same-candidate interruption procedure there applies to step 4 only when the phase plan permits it.
+
 After integration, run any cross-cutting tasks that depend on multiple agents' output, then proceed
 to the gate.
 
@@ -59,7 +62,7 @@ enforces and that `/verify` runs:
 ```
 bash ci/harness-gates.sh     # full gate → npm run check (tsc -b, eslint, vitest, electron-vite build)
 ```
-If anything fails: fix, re-run that gate, then re-run the full set. Do not declare done until every
+Except for a verified Tauri interruption under step 3, fix failures, rerun the failed gate and then rerun the full set. Do not declare done until every
 blocking gate is green. (Run `/verify` to produce the evidence write-up.)
 
 ### 5. Write the implementation report

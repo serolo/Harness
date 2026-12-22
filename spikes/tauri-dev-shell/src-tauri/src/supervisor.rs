@@ -24,6 +24,7 @@ use tauri::{ipc::Channel, AppHandle, Manager, WebviewWindow};
 
 use crate::agent_sign_in::{self, Provider};
 use crate::analytics;
+use crate::combined_diff;
 use crate::diff;
 use crate::fixture_runs;
 use crate::git_staging::{self, DENIED as STAGING_DENIED};
@@ -480,6 +481,7 @@ struct ReviewLedgers {
     environment: offline_environment::Ledger,
     integrations: offline_integrations::Ledger,
     checkout: workspace_review::Ledger,
+    combined: combined_diff::Ledger,
     analytics: analytics::Ledger,
     github: offline_github::Ledger,
     chat: ordinary_chat::Ledger,
@@ -671,6 +673,7 @@ impl ReviewLedgers {
     fn retire(&mut self, owner: impl Fn(diff::Scope) -> bool) {
         self.environment.retire(&owner);
         self.integrations.retire(&owner);
+        self.combined.retire_publication(&owner);
         self.retire_checkout(owner);
     }
 
@@ -681,6 +684,7 @@ impl ReviewLedgers {
             self.chat_status = None;
         }
         self.checkout.retire(&owner);
+        self.combined.retire(&owner);
         self.analytics.retire(&owner);
         self.github.retire(&owner);
         self.agents.retire(&owner);
@@ -1923,6 +1927,116 @@ impl ManagedDevShell {
             }
         }
         ledgers.analytics.fail(t);
+        None
+    }
+
+    pub(crate) fn combined_only(&self) -> bool {
+        self.workspace_review
+            .get()
+            .is_some_and(|grant| grant.combined_only())
+    }
+
+    pub(crate) fn combined_ticket(
+        &self,
+        owner: &str,
+        read: combined_diff::Read,
+        arg: &Value,
+    ) -> Option<(combined_diff::Ticket, diff::Permit)> {
+        if owner != "main" || !self.workspace_review_open() {
+            return None;
+        }
+        let proof = self.workspace_review.get()?.combined.as_ref()?;
+        let feeds = self.event_feeds.lock().ok()?;
+        let scope = feeds.get(owner).and_then(|feed| {
+            let generation = if read.listing() {
+                self.review_generation()
+            } else {
+                self.edit_generation()
+            };
+            generation.map(|g| (feed.registration, g))
+        });
+        let ledger = &mut self.workspace_reviews.lock().ok()?.combined;
+        let ticket = ledger.reserve(scope, read, arg, proof)?;
+        let Some(permit) = diff::try_acquire() else {
+            ledger.fail(ticket);
+            return None;
+        };
+        Some((ticket, permit))
+    }
+
+    // Keep filesystem checks outside the feed and ledger locks. Node separately
+    // validates the registered workspace in the serialized read transaction.
+    fn combined_owner_valid(&self) -> bool {
+        self.workspace_review_open()
+            && self.project_registration.lock().is_ok_and(|pin| {
+                pin.as_ref()
+                    .is_some_and(ProjectRegistration::combined_intact)
+            })
+            && self
+                .workspace_review
+                .get()
+                .is_some_and(|g| g.checkout_intact())
+    }
+
+    pub(crate) fn combined_request(
+        &self,
+        app: &AppHandle,
+        t: combined_diff::Ticket,
+    ) -> Option<Value> {
+        let proof = self.workspace_review.get()?.combined.as_ref()?;
+        let current = || {
+            self.workspace_review_open()
+                && self.event_feeds.lock().is_ok_and(|feeds| {
+                    feeds
+                        .get("main")
+                        .is_some_and(|feed| feed.registration == t.scope.0)
+                })
+                && self
+                    .workspace_reviews
+                    .lock()
+                    .is_ok_and(|ledger| ledger.combined.current(t))
+        };
+        if !current() || !self.combined_owner_valid() || !current() {
+            return None;
+        }
+        // Never turn a stale preview into an implicit process restart.
+        let (process, id) = if t.read.listing() {
+            self.process_and_request_id(app).ok()?
+        } else {
+            self.with_request_id(self.current_process()?).ok()?
+        };
+        if process.sender.generation != t.scope.1
+            || !process.alive.load(Ordering::Acquire)
+            || !current()
+        {
+            return None;
+        }
+        let reply = self
+            .request_on_process(&process, &id, "main", t.read.channel(), t.request(proof)?)
+            .ok()?;
+        // Finish both disk checks on the blocking worker. After the join,
+        // even failed workers must retire their ticket under the ledger lock.
+        (current() && self.combined_owner_valid()).then_some(reply)
+    }
+
+    pub(crate) fn finish_combined(
+        &self,
+        t: combined_diff::Ticket,
+        reply: Option<Value>,
+    ) -> Option<Value> {
+        let proof = self.workspace_review.get()?.combined.as_ref()?;
+        let feeds = self.event_feeds.lock().ok()?;
+        let ledger = &mut self.workspace_reviews.lock().ok()?.combined;
+        if let Some(value) = reply.filter(|_| {
+            self.workspace_review_open()
+                && feeds
+                    .get("main")
+                    .is_some_and(|feed| feed.registration == t.scope.0)
+                && self.edit_generation() == Some(t.scope.1)
+        }) {
+            return ledger.accept(t, proof, &value);
+        }
+        ledger.fail(t);
         None
     }
 
@@ -3852,15 +3966,22 @@ impl ManagedDevShell {
         if let Some(feed) = owner.strip_prefix("main:").and_then(|n| n.parse().ok()) {
             reply.lifecycle = project_folder::Operation::new(feed, route, &payload);
         }
-        let timeout =
-            if self.workspace_review_enabled() && offline_github::Read::parse(route).is_some() {
-                // Synthetic lists need neither the remote API timeout nor the
-                // larger wire budget of the opt-in authenticated fixture.
-                reply.max_bytes = Some(offline_github::MAX_FRAME_BYTES);
-                IO_TIMEOUT
-            } else {
-                request_timeout(route)
-            };
+        let timeout = if self.workspace_review_enabled()
+            && combined_diff::Read::parse(route).is_some()
+        {
+            // Every permitted preview fits in the sealed 16 KiB marker.
+            // Canonical framing also catches duplicate keys in the reply.
+            reply.max_bytes = Some(MAX_REQUEST_FRAME_BYTES);
+            reply.compact_reply = true;
+            Duration::from_secs(10)
+        } else if self.workspace_review_enabled() && offline_github::Read::parse(route).is_some() {
+            // Synthetic lists need neither the remote API timeout nor the
+            // larger wire budget of the opt-in authenticated fixture.
+            reply.max_bytes = Some(offline_github::MAX_FRAME_BYTES);
+            IO_TIMEOUT
+        } else {
+            request_timeout(route)
+        };
         self.pending
             .lock()
             .map_err(|_| "development shell unavailable".to_owned())?
@@ -4800,7 +4921,10 @@ impl ManagedDevShell {
             // reads. Pass the original pins on restart so Node can independently
             // revoke those reads without losing the separate project registry.
             if let Some(grant) = self.workspace_review.get() {
-                if !grant.marker_valid() || (generation == INITIAL_GENERATION && !grant.valid()) {
+                if !grant.marker_valid()
+                    || ((generation == INITIAL_GENERATION || grant.combined_only())
+                        && !grant.checkout_intact())
+                {
                     return Err(WORKSPACE_REVIEW_DENIED.into());
                 }
                 let mut registration = self
@@ -5498,8 +5622,15 @@ impl ManagedDevShell {
                             .lease_for((f.registration, process.sender.generation))
                             .map(str::to_owned)
                     });
+                    let combined = feed.and_then(|f| {
+                        l.combined
+                            .publication((f.registration, process.sender.generation))
+                    });
                     l.retire(|s| s.1 == process.sender.generation);
                     drop(l);
+                    if let (Some(f), Some(list)) = (feed, combined) {
+                        let _ = f.channel.send(json!({"retiredCombinedList":list}));
+                    }
                     if let (Some(f), Some(token)) = (feed, revoke) {
                         let _ = f.channel.send(json!({"retiredEnvironmentLease":token}));
                     }
@@ -5563,7 +5694,8 @@ impl ManagedDevShell {
         process.alive.store(false, Ordering::Release);
         if let Some(mut ledger) = ledger {
             // The dead generation can no longer publish. Leave its private
-            // Settings leases for the reader to revoke exactly once on EOF.
+            // Settings leases and Combined publication for the reader to
+            // revoke exactly once on EOF.
             // Request failure can run while this thread owns the feed lock.
             ledger.retire_checkout(|s| s.1 == process.sender.generation);
         }

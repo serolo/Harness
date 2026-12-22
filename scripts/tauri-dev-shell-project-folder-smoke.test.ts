@@ -1,6 +1,14 @@
-import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { runInNewContext } from 'node:vm';
+import { readFile, writeFile } from 'node:fs/promises';
+import { DevShellWorkspaceReview } from '../src/main/tauri/devShellWorkspaceReview';
+import { combinedDiffReadme } from '../src/test/tauriCombinedDiff';
+import { workspaceGitEnvironment } from './tauri-dev-shell-workspace-review.mjs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   copyFileSync,
+  existsSync,
+  writeFileSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
@@ -211,5 +219,226 @@ describe.skipIf(process.platform === 'win32')(
       symlinkSync(barrier, exit + '-wal');
       inspect('lifecycle', 'exit', 1);
     });
+  },
+);
+
+// Exercise the exact scratch edits to the launcher and coordinator without
+// staging Node, building a native app or importing the private sidecar.
+async function scratchReview(dir: string) {
+  const scripts = join(dir, 'scripts');
+  mkdirSync(join(scripts, 'tauri-workflow'), { recursive: true, mode: 0o700 });
+  for (const name of [
+    'tauri-dev-shell-workspace-review.mjs',
+    'tauri-dev-shell-combined-diff.mjs',
+    'tauri-workflow/fixtures.mjs',
+    'tauri-workflow/tauri.mjs',
+  ]) {
+    copyFileSync(join('scripts', name), join(scripts, name));
+  }
+  const source = readFileSync(
+    'scripts/tauri-dev-shell-project-folder-smoke.mjs',
+    'utf8',
+  );
+  const checks = source.slice(
+    source.indexOf('const check ='),
+    source.indexOf('// Called in the private coordinator'),
+  );
+  const body = source.slice(
+    source.indexOf('async function instrument(dir)'),
+    source.indexOf("  await edit(join(files, 'resources/dev-shell/main.js')"),
+  );
+  await runInNewContext(checks + body + '}\ninstrument(dir)', {
+    dir,
+    join,
+    readFile,
+    writeFile,
+  });
+  const coordinator = readFileSync(
+    join(scripts, 'tauri-workflow/tauri.mjs'),
+    'utf8',
+  );
+  const prepare = coordinator.slice(
+    coordinator.indexOf('async function prepare(sessionRoot'),
+    coordinator.indexOf(
+      '  const grant = await prepareWorkspaceReview(sessionRoot);',
+    ),
+  );
+  expect(prepare.match(/dirtyPrimary\(/g)).toHaveLength(1);
+  expect(prepare).toContain(
+    "if (phase==='dirty') await (await import('../tauri-dev-shell-workspace-review.mjs')).dirtyPrimary(sessionRoot);",
+  );
+  const entry = join(scripts, 'capture.mjs');
+  writeFileSync(
+    entry,
+    `
+    import { copyFileSync,renameSync } from 'node:fs';
+    import { join } from 'node:path';
+    import { prepareWorkspaceReview,dirtyPrimary } from './tauri-dev-shell-workspace-review.mjs';
+    const [, , root, phase] = process.argv;
+    if(phase==='dirty')await dirtyPrimary(root);
+    if(phase==='stale')await dirtyPrimary(root,'stale');
+    if(phase==='replacement'){
+      await dirtyPrimary(root);
+      const path=join(root,'repository','README.md');
+      const copy=join(root,'replacement');
+      copyFileSync(path,copy);
+      renameSync(copy,path);
+    }
+    try {
+      process.stdout.write(await prepareWorkspaceReview(root));
+    } catch (error) {
+      if(error.message!=='workspace-review-unavailable') throw error;
+      process.exitCode=2;
+    }
+  `,
+  );
+  return entry;
+}
+
+describe.runIf(process.platform === 'darwin' && process.arch === 'arm64')(
+  'project-folder prelaunch marker',
+  () => {
+    let temp: string;
+    beforeEach(() => {
+      temp = mkdtempSync(join(tmpdir(), 'folder-capture-'));
+    });
+    afterEach(() => removeTestDirectory(temp));
+    async function capture(phase: string, changed = false) {
+      const dir = realpathSync(temp);
+      const entry = await scratchReview(dir);
+      const root = join(dir, 'session');
+      const control = join(root, 'control');
+      const repo = join(root, 'repository');
+      const tree = join(root, 'managed-worktrees', 'development');
+      const marker = join(control, 'workspace-review.json');
+      const profile = join(root, 'runtime-profile');
+      for (const path of [
+        root,
+        control,
+        repo,
+        profile,
+        join(root, 'managed-worktrees'),
+      ])
+        mkdirSync(path, { mode: 0o700 });
+      for (const name of ['agents', 'environment', 'integrations'])
+        for (const slot of ['a', 'b'])
+          writeFileSync(join(profile, '.tauri-' + name + '-' + slot), '', {
+            mode: 0o600,
+          });
+      const git = (...args: string[]) =>
+        execFileSync('/usr/bin/git', args, {
+          env: workspaceGitEnvironment(control),
+          cwd: repo,
+          stdio: 'pipe',
+        });
+      git('init', '-b', 'main');
+      git('config', 'user.email', 'tauri-dev-shell@example.invalid');
+      git('config', 'user.name', 'Harness Tauri Development');
+      writeFileSync(join(repo, 'README.md'), combinedDiffReadme, {
+        mode: 0o600,
+      });
+      git('add', 'README.md');
+      git('commit', '-m', 'Seed disposable Tauri workspace');
+      git('worktree', 'add', '-b', 'feature/tauri-dev-shell', tree);
+      if (changed)
+        writeFileSync(
+          join(tree, 'README.md'),
+          combinedDiffReadme + '\nTracked comparison edit.\n',
+        );
+      const result = spawnSync(process.execPath, [entry, root, phase], {
+        env: { ELECTRON_RUN_AS_NODE: '1', HOME: dir, TMPDIR: tmpdir() },
+        encoding: 'utf8',
+        timeout: 10000,
+        maxBuffer: 4096,
+      });
+      expect(result.error).toBeUndefined();
+      return { repo, tree, marker, root, result };
+    }
+    const workspaceId = 'dev-workspace';
+    const request = {
+      feed: 1,
+      ticket: 1,
+      arg: { workspaceId, scope: { kind: 'uncommitted' }, targetRef: 'main' },
+    };
+    it.each([
+      ['dirty', false],
+      ['lifecycle', false],
+      ['lifecycle', true],
+    ] as const)(
+      'binds the correct read authority for %s, changed Development = %s',
+      async (phase, changed) => {
+        const { repo, tree, marker, root, result } = await capture(
+          phase,
+          changed,
+        );
+        expect(result.status).toBe(0);
+        const bytes = readFileSync(marker);
+        const digest = createHash('sha256').update(bytes).digest('hex');
+        expect(result.stdout).toBe(digest);
+        const data = JSON.parse(bytes.toString());
+        const review = new DevShellWorkspaceReview(root, digest, {
+          withReviewWorkspace: async (id, use) => {
+            expect(id).toBe(workspaceId);
+            return use(tree, async () => {});
+          },
+        });
+        expect(review.revoked).toBe(false);
+        const list = () => review.request('diff:query', request);
+        if (phase === 'dirty') {
+          expect(readFileSync(join(repo, 'README.md'), 'utf8')).toBe(
+            combinedDiffReadme + '\nTracked primary edit.\n',
+          );
+          expect(data).not.toHaveProperty('combined');
+          expect(data).toMatchObject({
+            status: '## feature/tauri-dev-shell\n',
+            patch: '',
+            names: '',
+            stats: '',
+            index: combinedDiffReadme,
+          });
+          await expect(list()).rejects.toThrow();
+          await expect(
+            review.request('diff:fileQuery', {
+              ...request,
+              ticket: 2,
+              list: 1,
+              arg: { ...request.arg, path: 'README.md' },
+            }),
+          ).rejects.toThrow();
+          await expect(
+            review.request('workspace:listDirectory', {
+              feed: 1,
+              ticket: 1,
+              arg: { workspaceId, path: '' },
+            }),
+          ).resolves.toMatchObject([{ path: 'README.md' }]);
+        } else {
+          expect(data.combined).toMatchObject({
+            kind: 'ordinary',
+            recipe: changed ? 'changed' : 'clean',
+          });
+          await expect(list()).resolves.toStrictEqual(
+            data.combined.expected.list,
+          );
+        }
+        expect(readFileSync(marker)).toEqual(bytes);
+      },
+      15000,
+    );
+    it.each([
+      ['dirty', true],
+      ['stale', false],
+      ['replacement', false],
+    ] as const)(
+      'refuses %s outside its exact seed before creating a marker',
+      async (phase, changed) => {
+        const { marker, result } = await capture(phase, changed);
+        expect(result.status).toBe(2);
+        expect(result.stdout).toBe('');
+        expect(result.stderr).toBe('');
+        expect(existsSync(marker)).toBe(false);
+      },
+      15000,
+    );
   },
 );

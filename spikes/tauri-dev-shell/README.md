@@ -9,12 +9,26 @@ ordinary seed starts clean. Use **Expand changes pane** for a wider view.
 The offline comparison also starts a fresh copy with one tracked edit to
 exercise the unstaged preview.
 
+Select **Combined** beside **Changes** to compare HEAD with the working tree
+as prepared at launch. **No net changes from HEAD** can also mean that a
+working-tree edit canceled a staged change. Use **Changes** to inspect the
+index separately. Select a file to load its read-only preview, then choose
+**Unified** or **Side-by-side**. Expand the pane if the view is too narrow
+for two columns. **Refresh** discards the selection.
+
 Use **Refresh** after an interrupted read. Each read checks the original
 checkout again. Editing it in Terminal, replacing it or changing its Git
 metadata can invalidate review. Quit and relaunch to get a fresh disposable
 workspace. Save any work you need elsewhere before quitting. Other workspaces,
 imported repositories and additional files are outside this grant. Use the
 separate fixtures below to exercise other review and staging scenarios.
+
+For the independent combined review check, stage the sidecar with
+`npm run tauri:dev:stage` and run
+`node scripts/tauri-dev-shell-combined-diff-smoke.mjs` with the ordinary app
+closed. It prepares private checkouts before launch. There is no public
+switch for those cases. The standard desktop comparison still checks the
+original Changes lists and does not establish combined review behavior.
 
 ## Try offline chat in Development
 

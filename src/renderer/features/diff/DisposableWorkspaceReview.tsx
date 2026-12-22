@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Maximize2, Minimize2, RefreshCw, X } from 'lucide-react';
 import { IconButton, PanelTab, PanelTabBar } from '@renderer/components/ui';
 import { invoke } from '@renderer/ipc';
+import { CombinedDiffReview } from './CombinedDiffReview';
 import { FixtureGitWorkbench } from './FixtureGitWorkbench';
 import { WorkspaceFileTree } from './WorkspaceFileTree';
 
@@ -153,7 +154,7 @@ function Review({
   workspaceId: string;
   requestedView: View;
 }): React.JSX.Element {
-  const [view, setView] = useState(requestedView);
+  const [view, setView] = useState<View | 'combined'>(requestedView);
   const [expanded, setExpanded] = useState(false);
   const [generation, setGeneration] = useState(0);
   return (
@@ -202,6 +203,13 @@ function Review({
           Changes
         </PanelTab>
         <PanelTab
+          testId="workspace-review-combined"
+          active={view === 'combined'}
+          onClick={() => setView('combined')}
+        >
+          Combined
+        </PanelTab>
+        <PanelTab
           active={view === 'all'}
           onClick={() => {
             setExpanded(false);
@@ -213,6 +221,8 @@ function Review({
       </PanelTabBar>
       {view === 'all' ? (
         <Files key={generation} workspaceId={workspaceId} />
+      ) : view === 'combined' ? (
+        <CombinedDiffReview workspaceId={workspaceId} />
       ) : (
         <div className="min-h-0 flex-1 overflow-hidden">
           <FixtureGitWorkbench workspaceId={workspaceId} preferSplit />

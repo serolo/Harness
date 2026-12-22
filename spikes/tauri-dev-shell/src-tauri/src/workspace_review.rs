@@ -9,6 +9,7 @@ use std::{
 };
 
 use crate::{
+    combined_diff,
     diff::{self, Scope, WORKSPACE},
     git_workbench,
 };
@@ -295,6 +296,7 @@ pub struct Grant {
     readme_hash: String,
     index: String,
     patch: String,
+    pub(crate) combined: Option<combined_diff::Proof>,
 }
 
 fn read_marker(root: &Path, expected: Option<&Marker>, digest: &str) -> Option<(Marker, Vec<u8>)> {
@@ -347,7 +349,13 @@ impl Grant {
         {
             return None;
         }
+        let combined = match v.get("combined") {
+            Some(_) => Some(combined_diff::Proof::parse(&v)?),
+            None if combined_diff::legacy_shape(&v) => None,
+            None => return None,
+        };
         Some(Self {
+            combined,
             root: root.to_owned(),
             digest: digest.to_owned(),
             marker,
@@ -367,7 +375,17 @@ impl Grant {
         let (_, bytes) = read_marker(&self.root, Some(&self.marker), &self.digest)?;
         serde_json::from_slice(&bytes).ok()
     }
+    pub(crate) fn combined_only(&self) -> bool {
+        self.combined.as_ref().is_some_and(|proof| proof.isolated)
+    }
+
+    // A pinned combined-only checkout can bootstrap the read-only view.
+    // It never satisfies any existing Files, Git area or chat check.
     pub fn valid(&self) -> bool {
+        !self.combined_only() && self.checkout_intact()
+    }
+
+    pub(crate) fn checkout_intact(&self) -> bool {
         self.marker_valid() && self.seals.iter().all(|d| d.matches(&self.root))
     }
     fn text_matches(&self, v: &Value) -> bool {
@@ -650,6 +668,35 @@ pub(crate) mod tests {
 
     fn reserve(ledger: &mut Ledger, read: Read) -> Ticket {
         ledger.reserve(Some(SCOPE), read, &read.arg()).unwrap()
+    }
+
+    #[test]
+    fn combined_diff_query_routes_as_an_ordinary_listing() {
+        let read = combined_diff::Read::parse("diff:query").expect("ordinary combined listing");
+        assert!(read.listing());
+        assert_eq!(read.channel(), "diff:query");
+    }
+
+    #[test]
+    fn combined_diff_file_query_routes_only_as_a_selection() {
+        let read =
+            combined_diff::Read::parse("diff:fileQuery").expect("ordinary combined selection");
+        assert!(!read.listing());
+        assert_eq!(read.channel(), "diff:fileQuery");
+    }
+
+    #[test]
+    fn combined_diff_keeps_the_menu_revisions_and_mutations_out_of_ordinary_review() {
+        for route in [
+            "diff:menu",
+            "diff:get",
+            "diff:file",
+            "diff:commits",
+            "git:stage",
+            "git:unstage",
+        ] {
+            assert!(combined_diff::Read::parse(route).is_none(), "{route}");
+        }
     }
 
     #[test]

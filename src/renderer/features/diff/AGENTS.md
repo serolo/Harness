@@ -5,6 +5,13 @@
   workbench without staging actions. Clear stale previews on refresh and
   owner change. Only a resolved empty listing can indicate a clean tree.
 
+- The ordinary Combined view uses only `diff:query` and `diff:fileQuery`
+  with the fixed Development workspace, main target and uncommitted scope.
+  Never request the fixture menu or add together the two area lists.
+  A resolved empty combined result can coexist with a nonempty index diff.
+  Require deliberate preview selection and clear prior content on refresh,
+  owner loss or a newer request. Keep all selection tickets private.
+
 - Only the separate Tauri staging fixture can enable whole-file moves here.
   Keep checkboxes scoped to one area and distinct from preview selection.
   Omit paths only for an explicit All action. Clear old content on admission,

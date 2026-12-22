@@ -56,11 +56,28 @@ Tauri 05 remains **NO-GO** for production promotion.
   Revalidate the original checkout and registration on each read. Only the
   launcher may collect Git observations for this view. Never run Git for a
   review request against the mutable worktree. A refresh cannot reseal it.
-- Keep separate Files and Git tickets tied to the current main feed and
+- Keep separate Files, area Git and Combined tickets tied to the current main feed and
   sidecar session. Require a current listing before either preview. Revoke
   on replacement and ignore stale completions. Keep debug comparison actions
   inside the feature build and require the actual preview and refresh before
   accepting a successful row. Preserve the ordinary smoke's original scope.
+
+- Capture the combined HEAD-to-worktree observations before PTY handoff.
+  Authorize only the fixed uncommitted query and a destination in its latest
+  accepted list. Verify exact replies against the original launcher evidence
+  in Rust. Only a fresh list can start a replacement sidecar. A richer
+  combined-only verification checkout must never authorize Files, area
+  review or chat in Rust or Node, including after a restart. Keep recipe
+  construction and fault controls out of ordinary launch paths.
+  Check the pinned file descriptor, path and parent before reading any bytes
+  and again after the read. Compare the second capture with the first before
+  opening each entry. Keep the original onboarding membership and identities
+  across sidecar restarts. Combined requires the original change times and
+  both seeded SQLite creation times at admission and delivery. Preserve the
+  separate legacy registration checks for restored original inodes.
+  On sidecar exit retire the displayed list through
+  the matching private feed even when the list granted no preview. A late
+  notification must leave a newer Refresh intact.
 
 - Only standalone `--fixture-git-staging` may move whole files in the
   synthetic checkout. Preserve the Tauri 32 read-only grant. Pin the sealed

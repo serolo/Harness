@@ -31,6 +31,7 @@ pub(crate) struct ProjectRegistration {
     repository: VerifiedRepository,
     picker_open: bool,
     pub(crate) digest: Option<String>,
+    original: Option<seal::Pin>,
     grant: Option<Grant>,
     pub(crate) smoke_cancelled: bool,
     pub(crate) smoke_project: Option<String>,
@@ -46,6 +47,7 @@ impl ProjectRegistration {
             repository: VerifiedRepository::pin(path.to_owned()).map_err(|_| UNAVAILABLE)?,
             picker_open: false,
             digest: None,
+            original: None,
             grant: None,
             smoke_cancelled: false,
             smoke_project: None,
@@ -125,11 +127,25 @@ impl ProjectRegistration {
         }
     }
 
+    pub(crate) fn combined_intact(&self) -> bool {
+        self.original
+            .as_ref()
+            .is_some_and(|pin| pin.intact(Path::new(self.repository.approved_path())))
+    }
+
     pub(crate) fn verify_fixture(&mut self) -> Result<(), String> {
         if let Some(digest) = self.digest.as_ref() {
-            if seal::digest(Path::new(self.repository.approved_path())).as_ref() != Some(digest) {
-                return Err(UNAVAILABLE.to_owned());
+            let root = Path::new(self.repository.approved_path());
+            if let Some(original) = &self.original {
+                return original
+                    .registration_intact(root, digest)
+                    .then_some(())
+                    .ok_or_else(|| UNAVAILABLE.to_owned());
             }
+            // Ordinary launch verifies the launcher digest before publishing
+            // this registration. A sidecar restart reuses that same pin.
+            self.original = Some(seal::pin(root, digest).ok_or(UNAVAILABLE)?);
+            return Ok(());
         }
         match self.repository.read_branch() {
             Ok(branch) if branch == "main" => Ok(()),

@@ -25,7 +25,8 @@ const scopes = {
       'github:getWorkspacePr github:listPrs github:listIssues',
     'GitHub read fixture':
       'github:getPrWorkspace github:getPrActivityPage github:listWorkspacePrs github:findOpenPr',
-    'Offline diff fixture': 'diff:menu diff:query diff:fileQuery',
+    'Offline diff fixture': 'diff:menu',
+    'Ordinary combined and offline diff fixture': 'diff:query diff:fileQuery',
     'Ordinary synthetic analytics': 'observability:dashboard',
     'Ordinary synthetic files': 'workspace:listDirectory workspace:readFile',
     'Ordinary synthetic and offline Git review':

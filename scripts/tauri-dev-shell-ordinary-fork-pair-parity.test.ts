@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { verifyProvenance } from './tauri-dev-shell-ordinary-fork-first-pair-provenance.mjs';
+import { verifyProvenance } from './tauri-dev-shell-combined-diff-provenance.mjs';
 import { forkPairSlot } from '../src/main/tauri/devShellOrdinaryForkPair';
 import { mixedSlot } from '../src/main/tauri/devShellOrdinaryMixed';
 import {

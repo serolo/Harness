@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { verifyProvenance } from './tauri-dev-shell-ordinary-fork-first-pair-provenance.mjs';
+import { verifyProvenance } from './tauri-dev-shell-combined-diff-provenance.mjs';
 import {
   samples,
   schedules,
@@ -367,8 +367,22 @@ describe('offline first pair provenance', () => {
     expect(reverse[oldDenial].original).toBe(
       'dc6f44881e4dca04523bbb36a22b1f6b3e772afbc2fb557dd7dddc0c153629e1',
     );
+    const successor = JSON.parse(
+      readFileSync(
+        'spikes/tauri-dev-shell/combined-diff-provenance.json',
+        'utf8',
+      ),
+    );
     for (const path of changed) {
       const restored = readFileSync(path, 'utf8').split('\n');
+      // Independently recover the T55 input before testing its T54 delta.
+      expect(hash(Buffer.from(restored.join('\n')))).toBe(successor.live[path]);
+      if (Object.hasOwn(successor.reverse, path)) {
+        expect(successor.reverse[path].original).toBe(live[path]);
+        for (const [line, remove, add] of successor.reverse[path].edits)
+          restored.splice(line, remove, ...add);
+      }
+      expect(hash(Buffer.from(restored.join('\n')))).toBe(live[path]);
       const { edits, original } = reverse[path];
       expect(original).toBe(old.live[path]);
       for (const [line, remove, add] of edits)

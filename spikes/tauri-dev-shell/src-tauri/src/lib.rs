@@ -8,6 +8,7 @@ mod chat_edit;
 mod chat_fork_stream;
 mod chat_resume;
 mod chat_stream;
+mod combined_diff;
 mod diff;
 mod fixture_runs;
 mod git_staging;

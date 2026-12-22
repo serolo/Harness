@@ -1,4 +1,5 @@
 import { Channel, invoke as tauriInvoke } from '@tauri-apps/api/core';
+import { CombinedDiffReads } from './combinedDiff';
 
 import { RESUME_PROMPT } from '@shared/sessionRecovery';
 import { AppError, isSerializedAppError } from '@shared/errors';
@@ -1210,6 +1211,8 @@ class TauriRendererTransport
   private integrationsSuccessor?: OfflineIntegrationsState['status'];
   private readonly reviewFiles: ReviewDomain = { listed: false };
   private readonly reviewGit: ReviewDomain = { listed: false };
+  private readonly combined = new CombinedDiffReads();
+  private combinedInvalidated?: () => void;
   private readonly overviewTickets = new Map<'all' | 'workspace', symbol>();
   private readonly githubTickets = new Map<OfflineGithubChannel, symbol>();
 
@@ -1219,12 +1222,35 @@ class TauriRendererTransport
       : undefined;
   }
 
+  // Local view teardown can only discard a selection. It creates no new
+  // event feed or IPC method, and cannot grant a listing to another pane.
+  bindCombinedReview(invalidate: () => void): Unsubscribe {
+    this.combined.clear();
+    this.combinedInvalidated = invalidate;
+    return () => {
+      if (this.combinedInvalidated === invalidate) {
+        this.combinedInvalidated = undefined;
+        this.combined.clear();
+      }
+    };
+  }
+
   private invalidateReview(): void {
+    this.combined.clear();
     this.overviewTickets.clear();
     this.githubTickets.clear();
     for (const domain of [this.reviewFiles, this.reviewGit]) {
       domain.current = undefined;
       domain.listed = false;
+    }
+    this.notifyCombinedInvalidation();
+  }
+
+  private notifyCombinedInvalidation(): void {
+    try {
+      this.combinedInvalidated?.();
+    } catch {
+      // View teardown must not interrupt feed disposal or other listeners.
     }
   }
 
@@ -1529,6 +1555,16 @@ class TauriRendererTransport
     // backend registration. Rust owns this reserved route and never forwards it to Node.
     this.eventChannel = new Channel<unknown>((frame) => {
       if (this.eventDisposed || this.mode !== 'synthetic') return;
+      if (
+        this.workspaceReviewEnabled &&
+        this.feedRegistered &&
+        typeof frame === 'object' &&
+        frame !== null &&
+        Object.hasOwn(frame, 'retiredCombinedList')
+      ) {
+        if (this.combined.retire(frame)) this.notifyCombinedInvalidation();
+        return;
+      }
       if (
         this.workspaceReviewEnabled &&
         this.feedRegistered &&
@@ -1894,8 +1930,13 @@ class TauriRendererTransport
     if (channel === OVERVIEW_CHANNEL)
       return this.invokeOverview(req) as Promise<CommandRes<C>>;
     try {
-      // A caller may change a selector while discovery or feed registration
-      // is pending. Ordinary chat only ever targets the original checkout.
+      // Snapshot the selection before discovery or feed registration can
+      // yield. Standalone fixtures keep their own scope and ticket rules.
+      const combined =
+        !this.reviewMode &&
+        (channel === 'diff:query' || channel === 'diff:fileQuery')
+          ? this.combined.reserve(channel, req)
+          : undefined;
       const registrationCall = REGISTRATION_CALLS.has(channel);
       const registration = registrationCall
         ? registrationRequest(channel, req)
@@ -1963,6 +2004,30 @@ class TauriRendererTransport
           : undefined;
       const mode = await this.getRuntimeMode();
       this.requireActive();
+      if (
+        this.disposableWorkspaceReview &&
+        (channel === 'diff:query' || channel === 'diff:fileQuery')
+      ) {
+        if (!combined) throw reviewUnavailable();
+        try {
+          await this.requireEventRegistration();
+          if (!this.combined.owns(combined) || !this.feedRegistered)
+            throw reviewUnavailable();
+          const reply = await tauriInvoke<unknown>(
+            DEV_SHELL_BRIDGE_COMMANDS.invoke,
+            {
+              request: combined,
+            },
+          );
+          this.requireActive();
+          const value = this.combined.accept(combined, reply);
+          if (!value) throw reviewUnavailable();
+          return value as CommandRes<C>;
+        } catch {
+          if (this.combined.owns(combined)) this.combined.clear();
+          throw reviewUnavailable();
+        }
+      }
       if (this.disposableWorkspaceReview && registrationCall) {
         if (registration === undefined) throw unavailableCapability();
         await this.requireEventRegistration();

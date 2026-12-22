@@ -14,6 +14,10 @@ import {
 } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
+import {
+  collectCombined,
+  isolatedShape,
+} from './tauri-dev-shell-combined-diff.mjs';
 import { gitSandbox } from './tauri-workflow/fixtures.mjs';
 
 export const WORKSPACE_REVIEW_ENV = 'HARNESS_TAURI_DEV_SHELL_WORKSPACE_REVIEW';
@@ -79,7 +83,8 @@ function verifyConfig(bytes) {
 
 // Accept only the directory layout of the fixed, template-free linked seed.
 // Validate entries before descending or opening a file, even under .git.
-function allowedEntry(path, directory) {
+function allowedEntry(path, directory, members) {
+  if (members.has(path)) return !directory;
   if (path === tree || path === 'repository/.git') return directory;
   if (
     path === tree + '/.git' ||
@@ -101,15 +106,26 @@ function allowedEntry(path, directory) {
 
 // Only the launcher enumerates paths, before handoff or after verified exit.
 // Refuse oversized directories while iterating, before allocating a full list.
-function children(path, relative, remaining) {
+function children(path, relative, remaining, members, verify) {
+  // Node opens a directory stream by name. Keep the no-follow descriptors
+  // for the whole chain live and recheck them around each stream read.
+  verify();
   const dir = opendirSync(path, { bufferSize: 4 });
   const names = [];
   try {
-    for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
+    verify();
+    for (;;) {
+      const entry = dir.readSync();
+      verify();
+      if (!entry) break;
       check(
         names.length < remaining &&
           (entry.isFile() || entry.isDirectory()) &&
-          allowedEntry(relative + '/' + entry.name, entry.isDirectory()),
+          allowedEntry(
+            relative + '/' + entry.name,
+            entry.isDirectory(),
+            members,
+          ),
       );
       names.push(entry.name);
     }
@@ -122,7 +138,18 @@ function children(path, relative, remaining) {
 // A bounded preorder manifest binds children to their parents. The broker
 // enumerates authenticated directory descriptors. Node verifies pinned stats
 // and file contents without executing Git on the live checkout.
-function capture(root) {
+function capture(root, shape, original) {
+  const members = new Map();
+  if (shape) {
+    for (const [prefix, files] of [
+      ['repository', shape.head],
+      [tree, shape.tree],
+    ]) {
+      for (const [name, bytes] of Object.entries(files)) {
+        members.set(prefix + '/' + name, Buffer.from(bytes));
+      }
+    }
+  }
   const manifest = [];
   const required = new Map([
     [tree + '/.git', 'gitdir: ' + join(root, linked) + '\n'],
@@ -132,18 +159,20 @@ function capture(root) {
     ['repository/.git/HEAD', 'ref: refs/heads/main\n'],
     ['repository/README.md', expected],
   ]);
+  const destinations = {};
   let readme;
   let config = false;
   let total = 0;
-  function visit(relative, depth = 0) {
+  function visit(relative, depth, verifyParent) {
     check(depth <= 12 && manifest.length < maxEntries);
+    verifyParent?.();
     const path = join(root, relative);
     const info = lstatSync(path);
     const directory = info.isDirectory();
     const rootOnly = relative === '' || relative === 'control';
     const privateRoot =
       rootOnly || relative === 'repository' || relative === 'managed-worktrees';
-    if (!privateRoot) check(allowedEntry(relative, directory));
+    if (!privateRoot) check(allowedEntry(relative, directory, members));
     check(
       info.uid === process.getuid() &&
         !(info.mode & (privateRoot ? 0o077 : 0o022)),
@@ -153,9 +182,29 @@ function capture(root) {
         ? realpathSync(path) === path
         : !privateRoot && info.isFile() && info.nlink === 1,
     );
-    const stamp = (s) => [s.dev, s.ino, s.mode, s.size, s.ctimeMs];
+    const identity = [info.dev, info.ino, info.mode];
+    // Mutable session and control directories contribute only their
+    // identities to the seal. Within a walk their full stats must hold.
+    const stamp = rootOnly ? identity : [...identity, info.size, info.ctimeMs];
+    const prior = original?.[manifest.length];
+    if (original) {
+      // Reject replacements before opening them, even when the path and
+      // descriptor both refer to the same new object after Git returns.
+      check(
+        prior?.[0] === relative &&
+          JSON.stringify(prior[1]) === JSON.stringify(stamp),
+      );
+    }
     const same = (s) =>
-      check(JSON.stringify(stamp(s)) === JSON.stringify(stamp(info)));
+      check(
+        s.dev === info.dev &&
+          s.ino === info.ino &&
+          s.uid === info.uid &&
+          s.mode === info.mode &&
+          s.size === info.size &&
+          s.ctimeMs === info.ctimeMs &&
+          s.nlink === info.nlink,
+      );
     const fd = openSync(
       path,
       constants.O_RDONLY |
@@ -164,28 +213,56 @@ function capture(root) {
         (directory ? constants.O_DIRECTORY : 0),
     );
     try {
-      same(fstatSync(fd));
+      const verify = () => {
+        verifyParent?.();
+        same(lstatSync(path));
+        same(fstatSync(fd));
+      };
+      verify();
       if (rootOnly) {
-        // Other children (profile, journal, marker) change during startup.
-        manifest.push([relative, stamp(info).slice(0, 3), null]);
+        manifest.push([relative, stamp, null]);
+        if (relative === '') {
+          for (const child of ['control', 'repository', 'managed-worktrees'])
+            visit(child, 0, verify);
+        }
       } else if (directory) {
         const names = children(
           path,
           relative,
           maxEntries - manifest.length - 1,
+          members,
+          verify,
         );
+        if (prior) check(JSON.stringify(prior[2]) === JSON.stringify(names));
         if (relative === 'managed-worktrees')
           check(names.length === 1 && names[0] === 'development');
-        if (relative === tree || relative === 'repository')
-          check(JSON.stringify(names) === '[".git","README.md"]');
-        manifest.push([relative, stamp(info), names]);
-        for (const name of names) visit(relative + '/' + name, depth + 1);
+        if (relative === tree || relative === 'repository') {
+          const files = relative === tree ? shape?.tree : shape?.head;
+          const expectedNames = files
+            ? ['.git', ...Object.keys(files)].sort()
+            : ['.git', 'README.md'];
+          check(JSON.stringify(names) === JSON.stringify(expectedNames));
+        }
+        manifest.push([relative, stamp, names]);
+        for (const name of names)
+          visit(relative + '/' + name, depth + 1, verify);
       } else {
         total += info.size;
         check(total <= 1024 * 1024 && info.size <= maxSide);
         const data = Buffer.alloc(info.size + 1);
         check(readSync(fd, data, 0, data.length, 0) === info.size);
+        verify();
         const bytes = data.subarray(0, info.size);
+        if (members.has(relative)) {
+          const expectedBytes = members.get(relative);
+          check(!(info.mode & 0o111) && bytes.equals(expectedBytes));
+          if (relative.startsWith(tree + '/')) {
+            const name = relative.slice(tree.length + 1);
+            destinations[name] = Buffer.isBuffer(shape.tree[name])
+              ? bytes
+              : decode(bytes);
+          }
+        }
         if (required.has(relative)) {
           check(decode(bytes) === required.get(relative));
           required.delete(relative);
@@ -195,23 +272,23 @@ function capture(root) {
           verifyConfig(bytes);
           config = true;
         }
-        manifest.push([relative, stamp(info), digest(bytes)]);
+        const hash = digest(bytes);
+        if (prior) check(prior[2] === hash);
+        manifest.push([relative, stamp, hash]);
       }
-      same(fstatSync(fd));
-      same(lstatSync(path));
+      if (directory) verify();
     } finally {
       closeSync(fd);
     }
   }
-  for (const path of ['', 'control', 'repository', 'managed-worktrees'])
-    visit(path);
+  visit('', 0);
   check(
     !required.size &&
       config &&
       (readme === expected ||
         readme === expected + '\nTracked comparison edit.\n'),
   );
-  return { manifest, readme };
+  return { manifest, readme, destinations };
 }
 
 export function workspaceReviewSeal(sessionRoot) {
@@ -280,7 +357,7 @@ function observe(root, args, limit = maxSide) {
   }).then(decode);
 }
 
-async function observations(root, readme) {
+async function observations(root, readme, shape) {
   const git = (...args) => observe(root, args);
   const diff = ['diff', '--no-ext-diff', '--no-textconv'];
   const status = await git('status', '--porcelain=v1', '-b');
@@ -302,6 +379,12 @@ async function observations(root, readme) {
     'HEAD...main',
   );
   check(counts === '0\t0\n');
+  const combined = await collectCombined(git, readme, shape);
+  if (shape) {
+    // Isolated launches carry only the combined evidence. Legacy dispatch
+    // cannot consume or reconstruct area data from this marker.
+    return { index: expected, patch: '', combined };
+  }
   const stage = await git('ls-files', '--stage', '-z');
   check(
     /^100644 [0-9a-f]{40} 0\tREADME\.md\0$/u.test(stage) &&
@@ -331,6 +414,7 @@ async function observations(root, readme) {
         : !patch),
   );
   return {
+    combined,
     status,
     branches: refs
       .trimEnd()
@@ -412,17 +496,47 @@ function privateSettingsPins(sessionRoot, slots) {
   return { version: 1, profile: owner, a, b };
 }
 
-export async function prepareWorkspaceReview(sessionRoot) {
+export function prepareWorkspaceReview(sessionRoot) {
+  return prepare(sessionRoot);
+}
+
+// Used only by private launchers before handoff, with a closed recipe.
+// Ordinary capture and exit never accept a recipe parameter.
+export async function prepareCombinedReview(sessionRoot, recipe) {
+  return prepare(sessionRoot, isolatedShape(recipe));
+}
+
+export function combinedReviewSeal(sessionRoot, recipe) {
   try {
     check(
       process.platform === 'darwin' &&
         process.arch === 'arm64' &&
         realpathSync(sessionRoot) === sessionRoot,
     );
-    const { manifest, readme } = capture(sessionRoot);
-    const data = await observations(sessionRoot, readme);
+    return digest(
+      JSON.stringify(capture(sessionRoot, isolatedShape(recipe)).manifest),
+    );
+  } catch {
+    throw new Error('workspace-review-unavailable');
+  }
+}
+
+async function prepare(sessionRoot, shape) {
+  try {
     check(
-      workspaceReviewSeal(sessionRoot) === digest(JSON.stringify(manifest)),
+      process.platform === 'darwin' &&
+        process.arch === 'arm64' &&
+        realpathSync(sessionRoot) === sessionRoot,
+    );
+    const { manifest, readme, destinations } = capture(sessionRoot, shape);
+    const data = await observations(
+      sessionRoot,
+      readme,
+      shape && { ...shape, tree: destinations },
+    );
+    check(
+      digest(JSON.stringify(capture(sessionRoot, shape, manifest).manifest)) ===
+        digest(JSON.stringify(manifest)),
     );
     const marker = await open(
       join(sessionRoot, 'control', 'workspace-review.json'),

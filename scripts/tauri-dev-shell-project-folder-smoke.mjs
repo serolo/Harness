@@ -102,9 +102,19 @@ async function instrument(dir) {
   // Only the independent observer accepts exactly one prescribed edit.
   // Keep the original runtime seal, and require the original file identity
   // and every unrelated byte at the barrier and after process-tree exit.
-  await edit(
-    join(dir, 'scripts/tauri-dev-shell-workspace-review.mjs'),
-    (s) =>
+  await edit(join(dir, 'scripts/tauri-dev-shell-workspace-review.mjs'), (s) => {
+    // The dirty primary is outside T56's ordinary recipes. Select the legacy
+    // T35 grant only after both captures and all Git checks, before the
+    // launcher's original exclusive marker creation and single digest.
+    const marker = '    const marker = await open(';
+    s = replace(
+      s,
+      marker,
+      '    const markerData = folderMarker(sessionRoot, shape, manifest, readme, data);\n' +
+        marker,
+    );
+    s = replace(s, '          ...data,', '          ...markerData,');
+    return (
       replace(
         s,
         '  let readme;',
@@ -117,8 +127,27 @@ async function instrument(dir) {
       let readme;`,
       ) +
       `
+    import { isDeepStrictEqual } from 'node:util';
     const faults = new Map();
+    const pendingDirty = new Map();
+    function folderMarker(root, shape, manifest, readme, data) {
+      if (!faults.has(root)) return data;
+      const pin = pendingDirty.get(root);
+      pendingDirty.delete(root);
+      check(!shape && pin === digest(JSON.stringify(manifest)) && readme === expected);
+      const { combined, ...legacy } = data;
+      check(legacy.index === expected && legacy.patch === '' &&
+        legacy.status === '## ' + branch + '\\n');
+      check(isDeepStrictEqual(combined, {
+        kind: 'ordinary',
+        recipe: 'clean',
+        expected: { list: { baseRef: 'HEAD', headRef: 'HEAD', files: [] }, previews: [] },
+        observations: { status: '', names: '', stats: '', heads: { 'README.md': expected }, patches: {} },
+      }));
+      return legacy;
+    }
     export async function dirtyPrimary(root, phase='dirty') {
+      check(!faults.has(root));
       const before = capture(root).manifest;
       const detached = phase==='detached';
       const registration = phase==='registration';
@@ -155,10 +184,15 @@ async function instrument(dir) {
       check(changed[1][3]===Buffer.byteLength(contents) && changed[2]===digest(contents));
       const normalized = rows => JSON.stringify(rows.map(row => row[0]===name ? [name,row[1].slice(0,3)] : row));
       check(normalized(before)===normalized(after));
-      return [digest(JSON.stringify(before)),digest(JSON.stringify(after))];
+      const seal = digest(JSON.stringify(after));
+      // Only this prelaunch edit has an admission. Preview-time changes
+      // authorize exit inspection alone, never another grant.
+      if (phase === 'dirty') pendingDirty.set(root, seal);
+      return [digest(JSON.stringify(before)),seal];
     }
-    `,
-  );
+    `
+    );
+  });
   await edit(join(tools, 'tauri.mjs'), (s) => {
     s = replace(
       s,

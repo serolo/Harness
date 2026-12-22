@@ -53,9 +53,8 @@ import type {
 } from '@shared/harness';
 import type { StreamSink } from '@shared/ipc';
 import { logger } from '../logging';
-import { childProcessEnv } from '../process/childEnv';
 import { preparePtyCommand } from '../process/pty-command';
-import { resolveHarnessExecutable } from './executable';
+import { providerLaunch } from './executable';
 import { createJsonLineSplitter } from './parser';
 import type { RawPtyHandle, RawPtySpawner } from './raw-terminal';
 import {
@@ -82,7 +81,10 @@ const APP_SERVER_NEGOTIATION_TIMEOUT_MS = 5_000;
 export class CodexHarness implements Harness {
   readonly id = 'codex' as const;
 
-  constructor(private readonly rawPtySpawner?: RawPtySpawner) {}
+  constructor(
+    private readonly rawPtySpawner?: RawPtySpawner,
+    private readonly loginPath?: Promise<Record<string, string>>,
+  ) {}
 
   capabilities(): HarnessCapabilities {
     // These reflect the Codex CLI's documented capabilities and are the exact point
@@ -123,31 +125,23 @@ export class CodexHarness implements Harness {
    */
   async detect(): Promise<DetectResult> {
     try {
-      const env = childProcessEnv();
-      const { stdout } = await execa(
-        resolveHarnessExecutable('codex'),
-        ['--version'],
-        {
-          env,
-          extendEnv: false,
-        },
-      );
+      const { command, env } = await providerLaunch('codex', this.loginPath);
+      const { stdout } = await execa(command, ['--version'], {
+        env,
+        extendEnv: false,
+      });
       const version = parseVersion(stdout);
       if (version && isOlderThan(version, MIN_CODEX_VERSION)) {
         logger.warn(
           `[harness:codex] detected codex ${version} < minimum ${MIN_CODEX_VERSION}; JSON output may drift`,
         );
       }
-      const auth = await execa(
-        resolveHarnessExecutable('codex'),
-        ['login', 'status'],
-        {
-          env,
-          extendEnv: false,
-          reject: false,
-          timeout: 10_000,
-        },
-      );
+      const auth = await execa(command, ['login', 'status'], {
+        env,
+        extendEnv: false,
+        reject: false,
+        timeout: 10_000,
+      });
       const apiKey = env['OPENAI_API_KEY']?.trim();
       const authMethod = resolveCodexAuthMethod(
         `${auth.stdout}\n${auth.stderr}`,
@@ -196,10 +190,11 @@ export class CodexHarness implements Harness {
     return this.startChildProcessTurn(opts, sink);
   }
 
-  private startChildProcessTurn(
+  private async startChildProcessTurn(
     opts: StartTurnOpts,
     sink: StreamSink<AgentEvent>,
   ): Promise<TurnHandle> {
+    const { command, env } = await providerLaunch('codex', this.loginPath);
     const preparedMcp = prepareCodexMcpConfig(opts.mcpConfig);
     let args: string[];
     try {
@@ -208,12 +203,11 @@ export class CodexHarness implements Harness {
       preparedMcp.cleanup();
       throw error;
     }
-    const command = resolveHarnessExecutable('codex');
     let child: ReturnType<typeof spawn>;
     try {
       child = spawn(command, args, {
         cwd: opts.workspaceDir,
-        env: childProcessEnv(),
+        env,
         // Never a shell — args are passed as an array (command-injection defense).
         shell: false,
         // The CLI is prompt-driven through argv/temp files; stdin is unused, but keep a
@@ -354,7 +348,7 @@ export class CodexHarness implements Harness {
     opts: StartTurnOpts,
     sink: StreamSink<AgentEvent>,
   ): Promise<TurnHandle> {
-    const command = resolveHarnessExecutable('codex');
+    const { command, env } = await providerLaunch('codex', this.loginPath);
     const captureDir = mkdtempSync(join(tmpdir(), 'harness-codex-app-server-'));
     const stdoutPath = join(captureDir, 'stdout');
     const stderrPath = join(captureDir, 'stderr');
@@ -372,7 +366,7 @@ export class CodexHarness implements Harness {
         privateDirectory: captureDir,
         command,
         args,
-        env: childProcessEnv(),
+        env,
         stdoutPath,
         stderrPath,
       });
@@ -678,7 +672,7 @@ export class CodexHarness implements Harness {
     opts: StartTurnOpts,
     sink: StreamSink<AgentEvent>,
   ): Promise<TurnHandle> {
-    const command = resolveHarnessExecutable('codex');
+    const { command, env } = await providerLaunch('codex', this.loginPath);
     const captureDir = mkdtempSync(join(tmpdir(), 'harness-codex-stream-'));
     const stdoutPath = join(captureDir, 'stdout');
     const stderrPath = join(captureDir, 'stderr');
@@ -697,7 +691,7 @@ export class CodexHarness implements Harness {
         privateDirectory: captureDir,
         command,
         args,
-        env: childProcessEnv(),
+        env,
         stdoutPath,
         stderrPath,
       });

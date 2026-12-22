@@ -38,7 +38,7 @@ import type {
 
 import { legacyWorktreePath, worktreesDir } from '../paths';
 import { buildEnv } from '../process/env';
-import { setupEnv } from './setupEnv';
+import { withLoginPath } from '../process/withLoginPath';
 import { prepareFolderReuse, saveDependencySnapshot } from './folderReuse';
 import type { GitService, GitStatus } from '../git';
 import type { ProjectsRepo } from '../db/repos/projects';
@@ -569,7 +569,7 @@ export class WorkspaceManager {
         (folder) => folder.path === 'node_modules',
       );
     const settingsEnv =
-      setupCmd || needsProbe ? await setupEnv(settings.env) : settings.env;
+      setupCmd || needsProbe ? await withLoginPath(settings.env) : settings.env;
     const reuseContext = {
       repoPath: project.repoPath,
       worktreePath,
@@ -1080,7 +1080,7 @@ export class WorkspaceManager {
       : this.deps.settings.get();
     let restoredStatus: Workspace['status'] = 'idle';
     if ((settings.workspace?.reuseFolders.length ?? 0) > 0) {
-      const settingsEnv = await setupEnv(settings.env);
+      const settingsEnv = await withLoginPath(settings.env);
       const context = {
         repoPath: project.repoPath,
         worktreePath,

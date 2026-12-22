@@ -44,9 +44,8 @@ import type {
 import type { StreamSink } from '@shared/ipc';
 import { AppError } from '@shared/errors';
 import { logger } from '../logging';
-import { childProcessEnv } from '../process/childEnv';
 import { preparePtyCommand } from '../process/pty-command';
-import { resolveHarnessExecutable } from './executable';
+import { providerLaunch } from './executable';
 import {
   createClaudeStreamNormalizer,
   createJsonLineSplitter,
@@ -77,7 +76,10 @@ const META_CONTROL_TOOLS = [
 export class ClaudeCodeHarness implements Harness {
   readonly id = 'claude_code' as const;
 
-  constructor(private readonly rawPtySpawner?: RawPtySpawner) {}
+  constructor(
+    private readonly rawPtySpawner?: RawPtySpawner,
+    private readonly loginPath?: Promise<Record<string, string>>,
+  ) {}
 
   capabilities(): HarnessCapabilities {
     return {
@@ -102,31 +104,23 @@ export class ClaudeCodeHarness implements Harness {
    */
   async detect(): Promise<DetectResult> {
     try {
-      const env = childProcessEnv();
-      const { stdout } = await execa(
-        resolveHarnessExecutable('claude'),
-        ['--version'],
-        {
-          env,
-          extendEnv: false,
-        },
-      );
+      const { command, env } = await providerLaunch('claude', this.loginPath);
+      const { stdout } = await execa(command, ['--version'], {
+        env,
+        extendEnv: false,
+      });
       const version = parseVersion(stdout);
       if (version && isOlderThan(version, MIN_CLAUDE_VERSION)) {
         logger.warn(
           `[harness:claude_code] detected claude ${version} < minimum ${MIN_CLAUDE_VERSION}; stream-json output may drift`,
         );
       }
-      const auth = await execa(
-        resolveHarnessExecutable('claude'),
-        ['auth', 'status'],
-        {
-          env,
-          extendEnv: false,
-          reject: false,
-          timeout: 10_000,
-        },
-      );
+      const auth = await execa(command, ['auth', 'status'], {
+        env,
+        extendEnv: false,
+        reject: false,
+        timeout: 10_000,
+      });
       const authDetails = resolveClaudeAuthDetails(
         auth.stdout,
         hasClaudeApiCredential(env),
@@ -198,24 +192,24 @@ export class ClaudeCodeHarness implements Harness {
     }
   }
 
-  private startChildProcessTurn(
+  private async startChildProcessTurn(
     opts: StartTurnOpts,
     sink: StreamSink<AgentEvent>,
     launchSessionId: string,
     activityObserver?: ClaudeActivityObserver,
   ): Promise<TurnHandle> {
+    const { command, env } = await providerLaunch('claude', this.loginPath);
     const args = buildArgs(
       opts,
       opts.sessionId === undefined ? launchSessionId : undefined,
       activityObserver?.hook,
     );
     const cleanupMcp = mcpConfigCleanup(args);
-    const command = resolveHarnessExecutable('claude');
     let child: ReturnType<typeof spawn>;
     try {
       child = spawn(command, args, {
         cwd: opts.workspaceDir,
-        env: childProcessEnv(),
+        env,
         // Never a shell — args are passed as an array (command-injection defense).
         shell: false,
         // The CLI is prompt-driven through argv/temp files; stdin is unused, but keep a
@@ -389,13 +383,13 @@ export class ClaudeCodeHarness implements Harness {
     launchSessionId: string,
     activityObserver?: ClaudeActivityObserver,
   ): Promise<TurnHandle> {
+    const { command, env } = await providerLaunch('claude', this.loginPath);
     const args = buildArgs(
       opts,
       opts.sessionId === undefined ? launchSessionId : undefined,
       activityObserver?.hook,
     );
     const cleanupMcp = mcpConfigCleanup(args);
-    const command = resolveHarnessExecutable('claude');
     const captureDir = mkdtempSync(join(tmpdir(), 'harness-claude-stream-'));
     const stdoutPath = join(captureDir, 'stdout');
     const stderrPath = join(captureDir, 'stderr');
@@ -405,7 +399,7 @@ export class ClaudeCodeHarness implements Harness {
         privateDirectory: captureDir,
         command,
         args,
-        env: childProcessEnv(),
+        env,
         stdoutPath,
         stderrPath,
       });

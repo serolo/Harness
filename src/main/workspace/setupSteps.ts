@@ -5,7 +5,7 @@ import { AppError } from '@shared/errors';
 import type { Workspace, WorkspaceSetupStep } from '@shared/models';
 import type { WorkspaceStartupChunk } from '@shared/ipc';
 import type { EffectiveSettings } from '@shared/settings';
-import { setupEnv } from './setupEnv';
+import { withLoginPath } from '../process/withLoginPath';
 import { buildEnv } from '../process/env';
 import type { ProcessRunner } from '../process';
 
@@ -100,7 +100,7 @@ export async function runSetupSteps(
     throw new AppError('conflict', 'Workspace checkout is unavailable.');
   signal.throwIfAborted();
   const settingsEnv = steps.length
-    ? await setupEnv(configuredEnv)
+    ? await withLoginPath(configuredEnv)
     : configuredEnv;
   const env = buildEnv({
     worktreePath: cwd,

@@ -1,14 +1,14 @@
 import { homedir } from 'node:os';
 import { isAbsolute } from 'node:path';
 import { execa } from 'execa';
-import { childProcessEnv } from '../process/childEnv';
-import { defaultTerminalShell } from '../process/platform';
+import { childProcessEnv } from './childEnv';
+import { defaultTerminalShell } from './platform';
 
 /**
  * Finder launches have a minimal PATH. Read only PATH from an interactive login
- * shell, before applying project variables. Keep setup itself non-interactive.
+ * shell, before applying project variables. Keep child commands non-interactive.
  */
-export async function setupEnv(
+export async function withLoginPath(
   configured: Record<string, string>,
   platform: NodeJS.Platform = process.platform,
 ): Promise<Record<string, string>> {
@@ -40,7 +40,7 @@ export async function setupEnv(
     if (directories.length)
       return { ...configured, PATH: directories.join(':') };
   } catch {
-    // A missing shell or broken profile must not prevent ordinary setup.
+    // A missing shell or broken profile must not prevent launching a child.
   }
   return configured;
 }

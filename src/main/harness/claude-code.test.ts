@@ -4,7 +4,17 @@
 // against `buildArgs` directly (no real `claude` spawn).
 
 import { describe, it, expect, vi } from 'vitest';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { withLoginPath } from '../process/withLoginPath';
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 
 import type { AgentEvent, StartTurnOpts } from '@shared/harness';
 import type { McpServerConfig } from '@shared/harness';
@@ -800,3 +810,72 @@ describe('Claude Code adapter — PTY JSON stream fallback', () => {
     expect(rec.endCount()).toBe(1);
   });
 });
+
+it.runIf(process.platform === 'darwin')(
+  'launches a bare Wizard MCP command with login-only Node from a Claude PTY turn',
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), 'agent profile '));
+    const bin = join(root, '.nvm/versions/node/v22.23.4/bin');
+    const fake = fakeSpawner();
+    try {
+      mkdirSync(bin, { recursive: true });
+      vi.stubEnv('ZDOTDIR', root);
+      vi.stubEnv('SHELL', '/bin/zsh');
+      vi.stubEnv('PATH', '/usr/bin:/bin');
+      writeFileSync(
+        join(root, '.zprofile'),
+        'export LOGIN_BIN="$ZDOTDIR/.nvm/versions/node/v22.23.4/bin"\n',
+      );
+      writeFileSync(
+        join(root, '.zshrc'),
+        'echo banner\nexport PATH="$LOGIN_BIN:/usr/bin:/bin"\n',
+      );
+      writeFileSync(
+        join(bin, 'claude'),
+        `#!/bin/sh
+case "$1" in
+  --version) echo "2.1.99 (Claude Code)" ;;
+  auth) echo '{"loggedIn":true}' ;;
+  *) exec wizard mcp ;;
+esac
+`,
+        { mode: 0o755 },
+      );
+      writeFileSync(join(bin, 'wizard'), '#!/usr/bin/env node\n', {
+        mode: 0o755,
+      });
+      writeFileSync(
+        join(bin, 'node'),
+        '#!/bin/sh\n[ "$1" = "$ZDOTDIR/.nvm/versions/node/v22.23.4/bin/wizard" ] && echo "wizard $2"\n',
+        { mode: 0o755 },
+      );
+      const harness = new ClaudeCodeHarness(fake.spawner, withLoginPath({}));
+      await harness.startTurn(
+        opts([], { workspaceDir: root }),
+        recordingSink().sink,
+      );
+      const config = fake.spawnOptions()!.env!.HARNESS_PTY_COMMAND_CONFIG!;
+      const launch = JSON.parse(readFileSync(config, 'utf8')) as {
+        command: string;
+        args: string[];
+        env: Record<string, string>;
+      };
+      expect(launch.command).toBe(join(bin, 'claude'));
+      expect(launch.env.LOGIN_BIN).toBeUndefined();
+      expect(launch.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+      expect(
+        execFileSync(launch.command, launch.args, {
+          cwd: root,
+          env: launch.env,
+          encoding: 'utf8',
+        }),
+      ).toBe('wizard mcp\n');
+      expect((await harness.detect()).version).toBe('2.1.99');
+      expect(process.env.PATH).toBe('/usr/bin:/bin');
+    } finally {
+      fake.exit(0);
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);

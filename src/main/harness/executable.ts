@@ -1,6 +1,7 @@
 import { accessSync, constants } from 'node:fs';
 
 import { claudeCliPath, codexCliPath } from '../paths';
+import { childProcessEnv } from '../process/childEnv';
 import { resolveExecutable } from '../process/executable';
 
 export type ManagedHarnessCommand = 'claude' | 'codex';
@@ -8,8 +9,9 @@ export type ManagedHarnessCommand = 'claude' | 'codex';
 /** Prefer a system provider CLI, then Harness's verified app-managed installation. */
 export function resolveHarnessExecutable(
   command: ManagedHarnessCommand,
+  env: Record<string, string> = childProcessEnv(),
 ): string {
-  const system = resolveExecutable(command);
+  const system = resolveExecutable(command, { env });
   if (system !== command) return system;
 
   try {
@@ -22,4 +24,13 @@ export function resolveHarnessExecutable(
   } catch {
     return command;
   }
+}
+
+/** Match executable lookup to the PATH inherited by the CLI and its MCP children. */
+export async function providerLaunch(
+  command: ManagedHarnessCommand,
+  loginPath?: Promise<Record<string, string>>,
+) {
+  const env = childProcessEnv(await loginPath);
+  return { command: resolveHarnessExecutable(command, env), env };
 }

@@ -47,7 +47,7 @@
 - Keep node_modules/.yarn-state.yml with its relative locations, but do not copy Yarn's
   transient .yarn/install-state.gz. Normal `yarn install --immutable` refreshes that state.
   Do not suggest skipping Yarn setup solely because root node_modules exists.
-- On macOS use `setupEnv` for lifecycle setup, dependency probes and startup
+- On macOS use `withLoginPath` for lifecycle setup, dependency probes and startup
   steps. Resolve PATH once per sequence from the user's interactive login shell
   at home, before applying project variables. Respect explicit project PATH.
   Never forward startup output or import other profile variables. Keep the

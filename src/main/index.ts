@@ -43,6 +43,7 @@ import { TurnRecorder } from './harness/turns';
 import { TurnsRepo } from './db/repos/turns';
 import { EventsRepo } from './db/repos/events';
 import { NotificationService } from './harness/notifications';
+import { withLoginPath } from './process/withLoginPath';
 import { ClaudeCodeHarness } from './harness/claude-code';
 import { CodexHarness } from './harness/codex';
 import { TurnPreparationService } from './harness/turnPreparation';
@@ -816,11 +817,13 @@ async function createAppContext(): Promise<AppContext> {
     process.env['AGENTAPP_MOCK_HARNESS'] === '1' ||
     process.env['AGENTAPP_E2E'] === '1';
   const isE2EHarness = process.env['AGENTAPP_E2E'] === '1';
+  // Share one bounded PATH probe without blocking window startup or caching credentials.
+  const loginPath = useMock ? undefined : withLoginPath({});
   const adapter: Harness = isE2EHarness
     ? new E2EMetaHarness('claude_code')
     : useMock
       ? new MockHarness()
-      : new ClaudeCodeHarness(rawPtySpawner);
+      : new ClaudeCodeHarness(rawPtySpawner, loginPath);
   harness.register(adapter);
   logger.info(
     `[startup] harness registered: ${adapter.id} (${useMock ? 'mock' : 'claude-code'})`,
@@ -838,7 +841,7 @@ async function createAppContext(): Promise<AppContext> {
     harness.register(new E2EMetaHarness('codex'));
     logger.info('[startup] harness registered: codex (deterministic E2E)');
   } else if (!useMock) {
-    harness.register(new CodexHarness(rawPtySpawner));
+    harness.register(new CodexHarness(rawPtySpawner, loginPath));
     harness.register(new CursorHarness(rawPtySpawner));
     logger.info('[startup] harness registered: codex, cursor (Phase 7)');
   }

@@ -111,3 +111,7 @@
 - A terminal event frees the turn slot before persistence finishes. Track finalization
   through the last workspace status write and drain pending writes in `quitAll()`.
   Skip new background checkpoint and scheduler work once shutdown starts.
+- On macOS, Claude and Codex share one login PATH probe per app launch. Use
+  `providerLaunch` for both detection and turns so MCP children inherit the same
+  PATH used to find the CLI. Keep other shell exports out of the app and rebuild
+  the sanitized environment per launch. Never source profiles from a worktree.

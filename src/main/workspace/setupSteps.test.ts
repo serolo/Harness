@@ -2,11 +2,7 @@ import { createServer } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 import type { Workspace } from '@shared/models';
 import { ProcessRegistry, ProcessRunner, type RunHandlers } from '../process';
-import {
-  resolveSetupSteps,
-  runSetupSteps,
-  withProjectSetup,
-} from './setupSteps';
+import { resolveSetupSteps, runSetupSteps } from './setupSteps';
 
 const scripts = [
   { name: 'build', command: 'build' },
@@ -20,36 +16,19 @@ const workspace = {
 } as Workspace;
 
 describe('workspace setup steps', () => {
-  it('creates separate project setup and saved script runs with their established environments', async () => {
-    const steps = withProjectSetup(
-      resolveSetupSteps([{ scriptName: 'build', waitFor: 'exit' }], scripts),
-      'install-dependencies',
-    );
-    const run = vi.fn(
-      async ({ name }: { name: string }, handlers: RunHandlers) => {
-        handlers.onLog(name);
-        handlers.onExit(0, 0);
-        return name;
-      },
-    );
+  it('does not launch any terminal run for an empty startup selection', async () => {
+    const start = vi.fn();
     const emit = vi.fn();
     await runSetupSteps(
-      { start: run, registry: new ProcessRegistry() },
-      { ...workspace, port: 4321 },
-      steps,
+      { start, registry: new ProcessRegistry() },
+      workspace,
+      [],
       {},
       new AbortController().signal,
       emit,
     );
-    expect(emit.mock.calls.filter(([event]) => event.kind === 'step')).toEqual([
-      [{ kind: 'step', scriptName: 'project:setup', title: 'Project setup' }],
-      [{ kind: 'step', scriptName: 'build', title: 'build' }],
-    ]);
-    expect(run.mock.calls[0][0]).toMatchObject({
-      env: { PORT: '4321', APP_PORT: '4321' },
-    });
-    expect(run.mock.calls[1][0]).not.toHaveProperty('env.PORT');
-    expect(withProjectSetup(steps.slice(1), 'build')).toEqual(steps.slice(1));
+    expect(start).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
   });
 
   it('streams output and completes a real saved command through ProcessRunner', async () => {

@@ -32,3 +32,7 @@
 - The PR preset starts with open PRs involving the connected GitHub account as a
   reviewer. Approvals from that account and existing workspaces exclude a PR
   from recommendations. Searching can find other open PRs.
+- Learn editable PR workspace and branch patterns per project on the persisted
+  creation event. Substitute the selected PR number, title and title slug.
+  Keep PR overrides separate from manual fields, Jira preferences and worktree
+  directory suggestions. Fall back to generated names for invalid patterns.

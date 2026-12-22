@@ -259,6 +259,71 @@ afterEach(async () => {
 // ---------------------------------------------------------------------------
 
 describe('WorkspaceManager.create', () => {
+  it.runIf(process.platform === 'darwin')(
+    'finds login-only Node and Yarn for dependency probes and setup with a GUI PATH',
+    async () => {
+      const bin = join(tmpRoot, 'login tools');
+      mkdirSync(bin);
+      writeFileSync(
+        join(tmpRoot, '.zprofile'),
+        'export LOGIN_BIN="$ZDOTDIR/login tools"\n',
+      );
+      writeFileSync(
+        join(tmpRoot, '.zshrc'),
+        'echo startup-noise\nexport PATH="$LOGIN_BIN:/usr/bin:/bin"\n',
+      );
+      writeFileSync(
+        join(bin, 'node'),
+        '#!/bin/sh\necho probed > "$ZDOTDIR/node-probe"\necho fixture-node\n',
+        { mode: 0o755 },
+      );
+      writeFileSync(join(bin, 'yarn'), '#!/bin/sh\necho yarn-ran\n', {
+        mode: 0o755,
+      });
+      writeFileSync(
+        join(sourceRepoPath, 'package.json'),
+        '{"name":"example","packageManager":"yarn@4.9.2"}',
+      );
+      writeFileSync(
+        join(sourceRepoPath, 'yarn.lock'),
+        '__metadata:\n  version: 8\n',
+      );
+      await execa('git', ['-C', sourceRepoPath, 'add', '.']);
+      await execa('git', [
+        '-C',
+        sourceRepoPath,
+        '-c',
+        'user.email=t@t.t',
+        '-c',
+        'user.name=test',
+        'commit',
+        '-m',
+        'Yarn fixture',
+      ]);
+      vi.stubEnv('ZDOTDIR', tmpRoot);
+      vi.stubEnv('SHELL', '/bin/zsh');
+      vi.stubEnv('PATH', '/usr/bin:/bin:/usr/sbin:/sbin');
+      try {
+        const output: string[] = [];
+        const manager = buildManager('test -z "$LOGIN_BIN" && yarn', true, [
+          { path: 'node_modules', mode: 'clone' },
+        ]);
+        const ws = await manager.create({ projectId }, (chunk) =>
+          output.push(chunk),
+        );
+        expect(output.join('')).toContain('yarn-ran');
+        expect(output.join('')).not.toContain('startup-noise');
+        expect(readFileSync(join(tmpRoot, 'node-probe'), 'utf8')).toBe(
+          'probed\n',
+        );
+        expect(ws.status).toBe('idle');
+        expect(process.env.PATH).toBe('/usr/bin:/bin:/usr/sbin:/sbin');
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it('never publishes dependency snapshots after a failed install', async () => {
     writeFileSync(join(sourceRepoPath, 'package.json'), '{"name":"example"}');
     writeFileSync(
@@ -421,7 +486,7 @@ describe('WorkspaceManager.create', () => {
     ).toMatchObject({ stdout: oid });
   });
 
-  it('checks out the PR preset without executing the project setup in the creation stream', async () => {
+  it('runs PR setup exactly once in the creation stream after checking out the PR', async () => {
     const originPath = join(tmpRoot, 'origin');
     await buildSourceRepo(originPath);
     await execa('git', [
@@ -445,7 +510,9 @@ describe('WorkspaceManager.create', () => {
       .where('id', '=', projectId)
       .execute();
     const broadFetch = vi.spyOn(GitService.prototype, 'fetch');
-    const manager = buildManager('echo setup-ran');
+    const manager = buildManager(
+      'echo "setup-ran $HARNESS_REUSED_FOLDERS" >> setup.log && cat setup.log',
+    );
 
     const onSetupLog = vi.fn();
     const workspace = await manager.create(
@@ -459,7 +526,13 @@ describe('WorkspaceManager.create', () => {
     );
 
     expect(broadFetch).not.toHaveBeenCalled();
-    expect(onSetupLog).not.toHaveBeenCalled();
+    expect(onSetupLog.mock.calls.map(([chunk]) => chunk).join('')).toBe(
+      'setup-ran []\n',
+    );
+    expect(
+      readFileSync(join(workspace.worktreePath!, 'setup.log'), 'utf8'),
+    ).toBe('setup-ran []\n');
+    expect(workspace.status).toBe('idle');
     expect(workspace.prNumber).toBe(27);
     const expected = await execa('git', [
       '-C',

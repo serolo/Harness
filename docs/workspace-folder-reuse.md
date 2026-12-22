@@ -68,8 +68,8 @@ npm run build
 
 An unconditional `npm ci` removes the reused directory and installs again. Managed lifecycle
 setup also receives `HARNESS_REUSED_FOLDERS`, a JSON array of paths reused during that operation.
-The Run a PR locally preset can consume an existing snapshot, but its separately managed setup
-does not seed a new snapshot or receive that variable. The Yarn install command and npm directory check above work for both creation flows.
+Run a PR locally follows the same setup process after checkout. Its embedded creation log
+shows dependency reuse and setup output. A successful setup can seed a new snapshot.
 
 Reuse is an optimization for controlled, reproducible setup scripts. Runtime probes inspect
 the Node/package manager selected by the setup environment's PATH. Scripts that select a different runtime

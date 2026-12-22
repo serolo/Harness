@@ -24,16 +24,9 @@ export function startWorkspaceScripts(
           return;
         }
         if (chunk.kind === 'step') {
-          // The only implicit step is the project's lifecycle setup. Its
-          // synthetic name may vary to avoid colliding with a custom script.
-          const custom = steps.some(
-            (step) => step.scriptName === chunk.scriptName,
-          );
           lastTabId = openTab(workspaceId, {
             title: chunk.title,
-            ...(custom
-              ? { scriptName: chunk.scriptName }
-              : { actionId: 'lifecycle:setup' }),
+            scriptName: chunk.scriptName,
             startupRun: { output: '', status: 'Starting…' },
           });
           tabs.set(chunk.scriptName, lastTabId);

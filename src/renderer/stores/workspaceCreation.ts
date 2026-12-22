@@ -3,8 +3,6 @@ import { create } from 'zustand';
 import type { CreateWorkspaceReq } from '@shared/models';
 import { subscribeStream } from '@renderer/ipc';
 import { startWorkspaceScripts } from '@renderer/features/terminal/startWorkspaceScripts';
-import { useWorkspacesStore } from './workspaces';
-import { useNavStore } from './nav';
 
 export type WorkspaceCreationStatus = 'creating' | 'complete' | 'error';
 
@@ -39,8 +37,6 @@ export function createWorkspaceInBackground(
   onCreated: (workspaceId: string) => void,
 ): string {
   const runId = globalThis.crypto.randomUUID();
-  const prStartup =
-    request.sourceKind === 'pr' ? request.setupSteps : undefined;
   let createdId: string | undefined;
   useWorkspaceCreationStore.setState({
     current: {
@@ -64,8 +60,7 @@ export function createWorkspaceInBackground(
         current: {
           ...current,
           workspaceId: chunk.workspace.id,
-          phase:
-            prStartup === undefined ? 'Running setup…' : 'Finishing checkout…',
+          phase: 'Running setup…',
         },
       });
       onCreated(chunk.workspace.id);
@@ -94,15 +89,10 @@ export function createWorkspaceInBackground(
           current: { ...current, phase: 'Workspace ready', status: 'complete' },
         });
       }
-      if (createdId && prStartup !== undefined) {
-        const workspaceId = createdId;
+      // Only explicitly selected startup scripts get their own run tabs.
+      if (createdId && request.setupSteps?.length) {
         try {
-          if (
-            useWorkspacesStore.getState().selectedWorkspaceId === workspaceId
-          ) {
-            useNavStore.getState().navigate({ workspaceId, pane: 'terminal' });
-          }
-          await startWorkspaceScripts(workspaceId, prStartup);
+          await startWorkspaceScripts(createdId, request.setupSteps);
         } catch {
           // The failed run displays its error in the terminal. The workspace exists.
         }

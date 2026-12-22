@@ -60,6 +60,11 @@ import {
   type WorkspaceSetup,
 } from './workspaceSetups';
 import {
+  readPrNames,
+  rememberPrNames,
+  type PrNames,
+} from './prWorkspacePreferences';
+import {
   applyJiraNamePattern,
   readJiraWorkspacePreferences,
   rememberJiraWorkspacePreferences,
@@ -242,9 +247,9 @@ export function NewWorkspaceDialog({
   const [jiraPreferences, setJiraPreferences] =
     useState<ReturnType<typeof readJiraWorkspacePreferences>>();
   const [locationOverride, setLocation] = useState<'project' | 'worktree'>();
-  const [workspaceName, setWorkspaceName] = useState('');
+  const [baseWorkspaceName, setWorkspaceName] = useState('');
   const [worktreeName, setWorktreeName] = useState('');
-  const [branchName, setBranchName] = useState('');
+  const [baseBranchName, setBranchName] = useState('');
   const [branchModeOverride, setBranchMode] = useState<'new' | 'existing'>();
   const learned =
     setup?.source === 'jira' && selectedJira ? jiraPreferences : undefined;
@@ -254,6 +259,15 @@ export function NewWorkspaceDialog({
       : 'branch'
     : (sourceOverride ?? 'branch');
   const location = setup ? 'worktree' : (locationOverride ?? 'worktree');
+  const [prNames, setPrNames] = useState<PrNames>({});
+  const namingPr =
+    activeTab === 'pr' && selectedPr !== null && location === 'worktree';
+  const workspaceName = namingPr
+    ? (prNames.name ?? baseWorkspaceName)
+    : baseWorkspaceName;
+  const branchName = namingPr
+    ? (prNames.branch ?? baseBranchName)
+    : baseBranchName;
   const branchMode = setup ? 'new' : (branchModeOverride ?? 'new');
   const availableBranches = useMemo(
     () => branchChoices(baseBranches),
@@ -601,6 +615,18 @@ export function NewWorkspaceDialog({
         ...(setup ? { setupSteps: [] } : {}),
       };
       const runId = createWorkspaceInBackground(request, (workspaceId) => {
+        if (
+          selectedPr &&
+          request.sourceKind === 'pr' &&
+          request.sourceRef === String(selectedPr.number)
+        ) {
+          rememberPrNames(
+            projectId,
+            selectedPr,
+            normalizeWorktreeName(selectedPr.title),
+            prNames,
+          );
+        }
         if (selectedJira && request.jiraIssueKeyOrUrl === selectedJira.key) {
           const slug = normalizeWorktreeName(selectedJira.title) || 'issue';
           rememberJiraWorkspacePreferences(
@@ -620,6 +646,8 @@ export function NewWorkspaceDialog({
     [
       projectId,
       isStreaming,
+      selectedPr,
+      prNames,
       selectedJira,
       branchMode,
       selectWorkspace,
@@ -660,6 +688,13 @@ export function NewWorkspaceDialog({
   }
 
   function handleSelectPr(pr: PrListItem): void {
+    if (selectedPr?.number === pr.number) return;
+    const names = projectId
+      ? readPrNames(projectId, pr, normalizeWorktreeName(pr.title))
+      : {};
+    if (names.branch && !isValidBranchName(names.branch)) delete names.branch;
+    if (names.name) names.name = names.name.slice(0, 96);
+    setPrNames(names);
     setSelectedPr(pr);
   }
 
@@ -1396,8 +1431,8 @@ export function NewWorkspaceDialog({
                 onChange={({ target }) => chooseSetup(target.value)}
               >
                 <option value="">Manual setup</option>
-                <option value="pr">Run a PR locally</option>
                 <option value="jira">Start a Jira ticket</option>
+                <option value="pr">Run a PR locally</option>
                 {savedSetups.map(({ name }) => (
                   <option key={name} value={`saved:${name}`}>
                     {name}
@@ -1480,7 +1515,11 @@ export function NewWorkspaceDialog({
                   <Input
                     className="w-full"
                     value={workspaceName}
-                    onChange={(event) => setWorkspaceName(event.target.value)}
+                    onChange={(event) =>
+                      namingPr
+                        ? setPrNames({ ...prNames, name: event.target.value })
+                        : setWorkspaceName(event.target.value)
+                    }
                     placeholder="Generating name…"
                     disabled={isStreaming}
                     data-testid="workspace-name-input"
@@ -1583,7 +1622,12 @@ export function NewWorkspaceDialog({
                           className="w-full"
                           value={branchName}
                           onChange={(event) =>
-                            setBranchName(event.target.value)
+                            namingPr
+                              ? setPrNames({
+                                  ...prNames,
+                                  branch: event.target.value,
+                                })
+                              : setBranchName(event.target.value)
                           }
                           placeholder="Generating name…"
                           disabled={isStreaming}

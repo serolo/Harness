@@ -5,6 +5,7 @@ import { AppError } from '@shared/errors';
 import type { Workspace, WorkspaceSetupStep } from '@shared/models';
 import type { WorkspaceStartupChunk } from '@shared/ipc';
 import type { EffectiveSettings } from '@shared/settings';
+import { setupEnv } from './setupEnv';
 import { buildEnv } from '../process/env';
 import type { ProcessRunner } from '../process';
 
@@ -15,7 +16,6 @@ const PORT_TIMEOUT_MS = 90_000;
 interface ResolvedStep extends WorkspaceSetupStep {
   command: string;
   label?: string;
-  projectSetup?: true;
 }
 
 export function resolveSetupSteps(
@@ -70,31 +70,6 @@ export function resolveSetupSteps(
   });
 }
 
-export function withProjectSetup(
-  steps: ResolvedStep[],
-  command: string | undefined,
-): ResolvedStep[] {
-  if (
-    !command?.trim() ||
-    steps.some((step) => step.command.trim() === command.trim())
-  ) {
-    return steps;
-  }
-  let scriptName = 'project:setup';
-  while (steps.some((step) => step.scriptName === scriptName))
-    scriptName += ':';
-  return [
-    {
-      scriptName,
-      label: 'Project setup',
-      command,
-      waitFor: 'exit',
-      projectSetup: true,
-    },
-    ...steps,
-  ];
-}
-
 function portOpen(port: number, signal: AbortSignal): Promise<boolean> {
   signal.throwIfAborted();
   return new Promise((resolve) => {
@@ -114,7 +89,7 @@ export async function runSetupSteps(
   runner: Pick<ProcessRunner, 'start' | 'registry'>,
   workspace: Workspace,
   steps: readonly ResolvedStep[],
-  settingsEnv: EffectiveSettings['env'],
+  configuredEnv: EffectiveSettings['env'],
   signal: AbortSignal,
   emit: (chunk: WorkspaceStartupChunk) => void,
 ): Promise<void> {
@@ -123,6 +98,10 @@ export async function runSetupSteps(
   const cwd = workspace.worktreePath;
   if (!cwd)
     throw new AppError('conflict', 'Workspace checkout is unavailable.');
+  signal.throwIfAborted();
+  const settingsEnv = steps.length
+    ? await setupEnv(configuredEnv)
+    : configuredEnv;
   const env = buildEnv({
     worktreePath: cwd,
     name: workspace.name,
@@ -148,14 +127,7 @@ export async function runSetupSteps(
           name: scriptName,
           command,
           cwd,
-          env: step.projectSetup
-            ? buildEnv({
-                worktreePath: cwd,
-                name: workspace.name,
-                settingsEnv,
-                port: workspace.port ?? 0,
-              })
-            : env,
+          env,
           mode: 'concurrent',
           streamOnly: true,
         },

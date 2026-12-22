@@ -38,6 +38,7 @@ import type {
 
 import { legacyWorktreePath, worktreesDir } from '../paths';
 import { buildEnv } from '../process/env';
+import { setupEnv } from './setupEnv';
 import { prepareFolderReuse, saveDependencySnapshot } from './folderReuse';
 import type { GitService, GitStatus } from '../git';
 import type { ProjectsRepo } from '../db/repos/projects';
@@ -560,11 +561,20 @@ export class WorkspaceManager {
     // dialog can select the workspace and close without waiting for setup.
     onCreated?.(workspace);
 
+    const setupCmd = settings.scripts.setup;
+    // Use a single PATH for dependency inspection, setup and snapshot validation.
+    const needsProbe =
+      location === 'worktree' &&
+      settings.workspace?.reuseFolders.some(
+        (folder) => folder.path === 'node_modules',
+      );
+    const settingsEnv =
+      setupCmd || needsProbe ? await setupEnv(settings.env) : settings.env;
     const reuseContext = {
       repoPath: project.repoPath,
       worktreePath,
       directoryName: project.directoryName,
-      settings,
+      settings: { ...settings, env: settingsEnv },
       onLog: onSetupLog,
     };
     const reuse =
@@ -574,8 +584,6 @@ export class WorkspaceManager {
 
     // Run the optional setup script with the allocated port in the env. A
     // non-zero exit flags the workspace for attention but does not throw.
-    const setupCmd =
-      isPr && req.setupSteps !== undefined ? undefined : settings.scripts.setup;
     if (setupCmd !== undefined) {
       // Route setup env through the single `buildEnv` helper (shared with PTY + run
       // scripts) so PORT/APP_PORT/WORKSPACE_* are derived in exactly one place (§3.4).
@@ -583,7 +591,7 @@ export class WorkspaceManager {
         port,
         worktreePath,
         name: workspace.name,
-        settingsEnv: settings.env,
+        settingsEnv,
       });
       const { exitCode } = await this.deps.runSetup(
         setupCmd,
@@ -1072,11 +1080,12 @@ export class WorkspaceManager {
       : this.deps.settings.get();
     let restoredStatus: Workspace['status'] = 'idle';
     if ((settings.workspace?.reuseFolders.length ?? 0) > 0) {
+      const settingsEnv = await setupEnv(settings.env);
       const context = {
         repoPath: project.repoPath,
         worktreePath,
         directoryName: project.directoryName,
-        settings,
+        settings: { ...settings, env: settingsEnv },
       };
       const reuse = await prepareFolderReuse(context);
       if (settings.scripts.setup) {
@@ -1090,7 +1099,7 @@ export class WorkspaceManager {
                   worktreePath,
                   name: ws.name,
                   port: ws.port ?? undefined,
-                  settingsEnv: settings.env,
+                  settingsEnv,
                 }),
                 HARNESS_REUSED_FOLDERS: JSON.stringify(reuse.reused),
               },

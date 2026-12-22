@@ -19,8 +19,9 @@
   the startup sequence and child processes for archive and application shutdown.
 - Named startup scripts use their own stream after workspace creation completes. Readiness
   completes setup while the stream continues carrying each server's output until it exits.
-- For the Run a PR locally preset, checkout completes before the project's lifecycle setup
-  starts. The lifecycle command has its own run tab, followed by the selected scripts.
+- Run a PR locally uses the same embedded creation stream as other workspaces.
+  Run project setup once after checkout. Only explicitly selected startup scripts
+  may open run tabs, and only after successful creation.
 - Folder reuse is opt-in via `workspace.reuseFolders` and runs before lifecycle setup on
   creation/recreated restores. Never overwrite existing paths or reuse tracked folders.
   Generic sources live in the project checkout; dependency sources are app-owned snapshots.
@@ -33,7 +34,7 @@
   individual clone failures. Document any changes to these filesystem assumptions.
 - Setup still runs; `HARNESS_REUSED_FOLDERS` describes reuse for managed lifecycle scripts.
   Recreated restores with reuse enabled run setup and surface failure as `needs_attention`.
-  The separately managed PR preset can read snapshots but does not seed them. See
+  PR creation uses the same snapshot read and write rules. See
   `docs/workspace-folder-reuse.md` for configuration and supported dependency layouts.
 - Yarn 2–4 with `nodeLinker: node-modules` includes every discovered workspace manifest,
   pinned runner/configuration/plugins/patches and runtime in the fingerprint. Config maps
@@ -46,3 +47,10 @@
 - Keep node_modules/.yarn-state.yml with its relative locations, but do not copy Yarn's
   transient .yarn/install-state.gz. Normal `yarn install --immutable` refreshes that state.
   Do not suggest skipping Yarn setup solely because root node_modules exists.
+- On macOS use `setupEnv` for lifecycle setup, dependency probes and startup
+  steps. Resolve PATH once per sequence from the user's interactive login shell
+  at home, before applying project variables. Respect explicit project PATH.
+  Never forward startup output or import other profile variables. Keep the
+  commands themselves in the existing non-interactive script runner.
+- Generated city suggestions must account for retained worktree folder names
+  independently of editable workspace names and branches.

@@ -18,6 +18,7 @@ import {
   waitFor,
 } from '@testing-library/react';
 
+import { WorkspaceCreationTerminal } from '@renderer/features/chat/WorkspaceCreationTerminal';
 import { NewWorkspaceDialog } from './NewWorkspaceDialog';
 import { useComposerStore } from '@renderer/stores/composer';
 import { useWorkspacesStore } from '@renderer/stores/workspaces';
@@ -81,7 +82,6 @@ function installApi(opts?: {
   branches?: string[];
   createError?: boolean;
   finishSetup?: Promise<void>;
-  finishStartup?: Promise<void>;
   lookupPr?: (number: number) => Promise<PrListItem | null>;
   recommendedPrs?: PrListItem[];
 }): ApiStub {
@@ -180,33 +180,10 @@ function installApi(opts?: {
           kind: 'created',
           workspace: { id: createdId, projectId: PROJECT_ID },
         });
-        if (opts?.finishSetup) return opts.finishSetup;
-      }
-      if (channel === 'workspace:runSetup') {
-        onChunk({
-          kind: 'step',
-          scriptName: 'project:setup',
-          title: 'Project setup',
-        });
-        onChunk({
-          kind: 'log',
-          scriptName: 'project:setup',
-          chunk: 'Project setup complete',
-        });
-        onChunk({ kind: 'exit', scriptName: 'project:setup', code: 0 });
-        onChunk({ kind: 'step', scriptName: 'install', title: 'Install' });
-        onChunk({
-          kind: 'log',
-          scriptName: 'install',
-          chunk: 'Installation complete',
-        });
-        onChunk({ kind: 'exit', scriptName: 'install', code: 0 });
-        onChunk({ kind: 'step', scriptName: 'server', title: 'Server' });
-        onChunk({ kind: 'started', scriptName: 'server', runId: 'server-run' });
-        onChunk({ kind: 'log', scriptName: 'server', chunk: 'Server output' });
-        return (opts?.finishStartup ?? Promise.resolve()).then(() => {
-          onChunk({ kind: 'ready' });
-        });
+        if (opts?.finishSetup) {
+          onChunk({ kind: 'setupLog', chunk: 'Installing dependencies' });
+          return opts.finishSetup;
+        }
       }
       if (channel === 'github:connect') {
         // Simulate a successful PAT connect: flip the flag then emit the terminal frame.
@@ -235,6 +212,7 @@ function resetStores(): void {
 
 beforeEach(() => {
   resetStores();
+  localStorage.removeItem(`harness:pr-workspace-preferences:${PROJECT_ID}`);
   localStorage.removeItem(`harness:jira-workspace-preferences:${PROJECT_ID}`);
   localStorage.removeItem(`harness:workspace-setups:${PROJECT_ID}`);
   // jsdom has no layout engine — SetupLogPanel calls scrollIntoView once streaming
@@ -246,6 +224,19 @@ afterEach(() => {
   vi.restoreAllMocks();
   delete (window as unknown as { api?: unknown }).api;
   resetStores();
+});
+
+it('defaults to Manual setup and lists Jira before PR creation', async () => {
+  installApi();
+  render(<NewWorkspaceDialog projectId={PROJECT_ID} onClose={() => {}} />);
+  await screen.findByTestId('workspace-name-input');
+  const mode = screen.getByLabelText('Creation mode') as HTMLSelectElement;
+  expect(mode).toHaveDisplayValue('Manual setup');
+  expect(Array.from(mode.options, (option) => option.label)).toEqual([
+    'Manual setup',
+    'Start a Jira ticket',
+    'Run a PR locally',
+  ]);
 });
 
 describe('NewWorkspaceDialog — Branch tab', () => {
@@ -658,6 +649,91 @@ describe('NewWorkspaceDialog — Branch tab', () => {
 });
 
 describe('NewWorkspaceDialog — From PR tab', () => {
+  it('reuses editable PR workspace and branch patterns only in the same project', async () => {
+    installApi();
+    const close = vi.fn();
+    const open = async (projectId = PROJECT_ID) => {
+      const view = render(
+        <NewWorkspaceDialog projectId={projectId} onClose={close} />,
+      );
+      fireEvent.change(screen.getByLabelText('Creation mode'), {
+        target: { value: 'pr' },
+      });
+      await screen.findAllByTestId('pr-item');
+      return view;
+    };
+    const first = await open();
+    fireEvent.click(screen.getByText('Add search'));
+    fireEvent.change(screen.getByTestId('workspace-name-input'), {
+      target: { value: 'PR #3 | Add search' },
+    });
+    fireEvent.change(screen.getByTestId('branch-name-input'), {
+      target: { value: 'review/pr-3-add-search' },
+    });
+    fireEvent.click(screen.getByTestId('create-workspace-submit'));
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    first.unmount();
+
+    const other = await open('other-project');
+    fireEvent.click(screen.getByText('Fix crash'));
+    expect(screen.getByTestId('workspace-name-input')).toHaveValue('paris');
+    expect(screen.getByTestId('branch-name-input')).toHaveValue('paris');
+    other.unmount();
+
+    await open();
+    fireEvent.click(screen.getByText('Fix crash'));
+    expect(screen.getByTestId('workspace-name-input')).toHaveValue(
+      'PR #5 | Fix crash',
+    );
+    expect(screen.getByTestId('branch-name-input')).toHaveValue(
+      'review/pr-5-fix-crash',
+    );
+    expect(screen.getByTestId('worktree-name-input')).toHaveValue('paris');
+    fireEvent.change(screen.getByTestId('workspace-name-input'), {
+      target: { value: 'Custom review' },
+    });
+    expect(screen.getByTestId('workspace-name-input')).toHaveValue(
+      'Custom review',
+    );
+    fireEvent.click(screen.getByText('Add search'));
+    expect(screen.getByTestId('workspace-name-input')).toHaveValue(
+      'PR #3 | Add search',
+    );
+    fireEvent.change(screen.getByLabelText('Creation mode'), {
+      target: { value: '' },
+    });
+    expect(screen.getByTestId('branch-name-input')).toHaveValue('paris');
+  });
+
+  it('keeps prior PR preferences when creation fails and ignores invalid branch expansions', async () => {
+    const key = `harness:pr-workspace-preferences:${PROJECT_ID}`;
+    const saved = JSON.stringify({
+      name: 'Review {pr}',
+      branch: 'review/{title}',
+    });
+    localStorage.setItem(key, saved);
+    installApi({ createError: true });
+    render(<NewWorkspaceDialog projectId={PROJECT_ID} onClose={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText('Creation mode'), {
+      target: { value: 'pr' },
+    });
+    fireEvent.click(await screen.findByText('Fix crash'));
+    expect(screen.getByTestId('workspace-name-input')).toHaveValue(
+      'Review PR5',
+    );
+    expect(screen.getByTestId('branch-name-input')).toHaveValue('paris');
+    fireEvent.change(screen.getByTestId('branch-name-input'), {
+      target: { value: 'fix/pr5' },
+    });
+    fireEvent.click(screen.getByTestId('create-workspace-submit'));
+    await waitFor(() =>
+      expect(useWorkspaceCreationStore.getState().current?.status).toBe(
+        'error',
+      ),
+    );
+    expect(localStorage.getItem(key)).toBe(saved);
+  });
+
   it('lists PRs and creates a workspace with sourceKind "pr" on submit', async () => {
     const api = installApi();
     render(<NewWorkspaceDialog projectId={PROJECT_ID} onClose={() => {}} />);
@@ -918,16 +994,13 @@ describe('saved workspace setups', () => {
     );
   });
 
-  it('reveals the PR workspace setup only after selection and opens Terminal after checkout', async () => {
+  it('streams PR setup into the embedded creation terminal without opening a run tab', async () => {
     let finish!: () => void;
     const finishSetup = new Promise<void>((resolve) => {
       finish = resolve;
     });
-    let startupReady!: () => void;
-    const finishStartup = new Promise<void>((resolve) => {
-      startupReady = resolve;
-    });
-    const api = installApi({ finishSetup, finishStartup });
+    const api = installApi({ finishSetup });
+    render(<WorkspaceCreationTerminal workspaceId="ws-new" />);
     const setupKey = `harness:workspace-setups:${PROJECT_ID}`;
     const saved = { source: 'pr', name: 'Old PR setup' };
     const legacySetups = JSON.stringify({
@@ -983,25 +1056,15 @@ describe('saved workspace setups', () => {
       expect.any(Object),
     );
     expect(api.stream).toHaveBeenCalledTimes(1);
-    finish();
-    await waitFor(() =>
-      expect(api.stream).toHaveBeenCalledWith(
-        'workspace:runSetup',
-        { workspaceId: 'ws-new', steps: [] },
-        expect.any(Function),
-        expect.any(Object),
-      ),
-    );
-    expect(useNavStore.getState().target).toEqual({
-      workspaceId: 'ws-new',
-      pane: 'terminal',
-    });
-    await act(async () => startupReady());
+    const terminal = await screen.findByTestId('workspace-creation-terminal');
+    expect(terminal).toHaveTextContent('Running setup…');
+    expect(terminal).toHaveTextContent('Installing dependencies');
+    await act(async () => finish());
+    await waitFor(() => expect(terminal).toHaveTextContent('Workspace ready'));
+    expect(useNavStore.getState().target).toBeNull();
+    expect(useTerminalStore.getState().tabsByWorkspace).toEqual({});
     expect(localStorage.getItem(setupKey)).toBe(legacySetups);
-    expect(api.stream.mock.calls.map(([name]) => name)).toEqual([
-      'workspace:create',
-      'workspace:runSetup',
-    ]);
+    expect(api.stream).toHaveBeenCalledTimes(1);
   });
 
   it('shows setup errors for a legacy saved Jira preset', async () => {

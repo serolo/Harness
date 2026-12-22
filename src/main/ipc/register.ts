@@ -133,11 +133,7 @@ import { playCompletionSound } from '../harness/notifications';
 import { discoverNativeSlashCommands } from '../slash/native';
 import { resolveDeepLink } from '../deeplink';
 import { buildEnv } from '../process/env';
-import {
-  resolveSetupSteps,
-  runSetupSteps,
-  withProjectSetup,
-} from '../workspace/setupSteps';
+import { resolveSetupSteps, runSetupSteps } from '../workspace/setupSteps';
 import type { PtyChunk } from '../pty';
 import { onboardingLoginCommand } from '../onboarding';
 import {
@@ -1622,10 +1618,7 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
           throw new AppError('conflict', 'Workspace checkout is unavailable.');
         }
         const settings = await settingsForProject(ctx, workspace.projectId);
-        const steps = withProjectSetup(
-          resolveSetupSteps(arg.steps, settings.scripts.run),
-          workspace.sourceKind === 'pr' ? settings.scripts.setup : undefined,
-        );
+        const steps = resolveSetupSteps(arg.steps, settings.scripts.run);
         const reservation = `workspace-startup:${workspace.id}`;
         const registry = ctx.process.registry;
         controller.signal.throwIfAborted();
@@ -2670,11 +2663,15 @@ export function registerIpc(ctx: AppContext): void {
     const existing = await new WorkspacesRepo(ctx.db).listByProject(
       req.projectId,
     );
-    const workspaceName = allocateWorkspaceName(
-      existing
-        .filter((row) => row.status !== 'archived')
-        .map((row) => row.name),
-    );
+    // Display names, branches and worktree folders can be edited independently.
+    // A custom PR name must not release its generated directory for the next PR.
+    const taken: string[] = [];
+    for (const row of existing) {
+      if (row.status !== 'archived') taken.push(row.name, row.branch);
+      if (row.worktreePath && row.worktreePath !== project.repoPath)
+        taken.push(basename(row.worktreePath));
+    }
+    const workspaceName = allocateWorkspaceName(taken);
     return {
       workspaceName,
       worktreeName: workspaceName,

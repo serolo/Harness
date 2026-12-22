@@ -107,3 +107,26 @@ describe('project:remove', () => {
     expect(await workspaces.getById(workspace.id)).not.toBeNull();
   });
 });
+
+it('suggests a fresh worktree when the prior PR used a custom display name and branch', async () => {
+  const project = await new ProjectsRepo(db!).create({
+    name: 'demo',
+    originUrl: '',
+    defaultBranch: 'main',
+    repoPath: join(root, 'demo'),
+  });
+  registerIpc({ db } as unknown as AppContext);
+  const req = { projectId: project.id };
+  const first = await invoke('workspace:suggestNames', req);
+  await new WorkspacesRepo(db!).create({
+    ...req,
+    name: 'PR #27 | Improve search',
+    worktreePath: join(root, first.worktreeName),
+    branch: 'review/pr-27-improve-search',
+    baseBranch: 'main',
+    harness: 'claude_code',
+    status: 'idle',
+  });
+  const next = await invoke('workspace:suggestNames', req);
+  expect(next.worktreeName).not.toBe(first.worktreeName);
+});

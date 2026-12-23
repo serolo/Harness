@@ -22,7 +22,7 @@ function isSha512(value) {
   return decoded.length === 64 && decoded.toString('base64') === value;
 }
 
-function validatedMetadata(source, architecture) {
+export function validatedMetadata(source, architecture) {
   const metadata = parse(source);
   if (
     metadata === null ||

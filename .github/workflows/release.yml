@@ -214,6 +214,10 @@ jobs:
           cleanup_mount
           trap - EXIT
 
+      # Stapling changes the DMG bytes after electron-builder writes its metadata.
+      - name: Refresh stapled disk image metadata
+        run: node scripts/refresh-mac-dmg.mjs dist/latest-mac.yml "${{ matrix.arch }}"
+
       - name: Stage verified release candidate
         env:
           RELEASE_ARCH: ${{ matrix.arch }}
@@ -448,6 +452,7 @@ jobs:
           mkdir release-assets
           shopt -s nullglob
           for arch in arm64 x64; do
+            node scripts/refresh-mac-dmg.mjs "release-input/$arch/latest-mac-$arch.yml" "$arch" --verify
             artifacts=(release-input/"$arch"/*.dmg release-input/"$arch"/*.zip release-input/"$arch"/*.blockmap)
             test "${#artifacts[@]}" -eq 4
             cp "${artifacts[@]}" release-assets/

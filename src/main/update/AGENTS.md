@@ -31,3 +31,6 @@ This subsystem is the main-process trust boundary around `electron-updater`.
   carry changes only for the matching version through download and completion.
   Review the commit subjects in the draft before publication. The published
   release body supplies the in-app change list.
+- Stapling changes the final DMG bytes. Regenerate the external blockmap, size and SHA-512
+  after stapling and verify them again on the downloaded handoff before creating the draft.
+  Keep the ZIP and legacy ZIP fields intact.

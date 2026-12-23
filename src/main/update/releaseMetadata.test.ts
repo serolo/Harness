@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -54,6 +56,40 @@ describe('merge macOS release update metadata', () => {
         .splice(0)
         .map((directory) => rm(directory, { recursive: true, force: true })),
     );
+  });
+
+  it('rebuilds the DMG blockmap and manifest after stapling without changing ZIP metadata', async () => {
+    const { directory, output } = await fixtures();
+    const before = metadata(
+      '1.2.3',
+      'Harness.zip',
+      'Harness.dmg',
+      '2026-08-21T01:00:00.000Z',
+    );
+    const image = join(directory, 'Harness.dmg');
+    const bytes = Buffer.from('disk image with stapled ticket');
+    await writeFile(output, before);
+    await writeFile(image, bytes);
+    await writeFile(image + '.blockmap', gzipSync('stale'));
+    const script = resolve('scripts/refresh-mac-dmg.mjs');
+    await execa('node', [script, output, 'x64']);
+    const after = parse(await readFile(output, 'utf8'));
+    const expected = parse(before);
+    expected.files[1].size = bytes.length;
+    expected.files[1].sha512 = createHash('sha512')
+      .update(bytes)
+      .digest('base64');
+    expect(after).toEqual(expected);
+    const map = JSON.parse(
+      gunzipSync(await readFile(image + '.blockmap')).toString(),
+    );
+    expect(map.files[0].sizes).toEqual([bytes.length]);
+    expect(await readFile(image)).toEqual(bytes);
+    await execa('node', [script, output, 'x64', '--verify']);
+    await writeFile(image + '.blockmap', gzipSync('stale'));
+    await expect(
+      execa('node', [script, output, 'x64', '--verify']),
+    ).rejects.toThrow(/blockmap/i);
   });
 
   it('combines arm64 and x64 assets into one architecture-selectable manifest', async () => {

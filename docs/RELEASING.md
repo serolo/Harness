@@ -57,9 +57,11 @@ merges macOS metadata, creates an empty GitHub draft, and uploads only the verif
 
 ## Expected draft assets
 
-The draft currently contains 9 files:
+The macOS draft contains seven files and starts with direct **Download for Apple Silicon**
+and **Download for Intel** links to the verified DMGs.
 
-- macOS: arm64 and x64 `.dmg`/`.zip` files, four blockmaps, and one merged `latest-mac.yml` (9)
+- One DMG, one updater ZIP and one ZIP blockmap per architecture
+- One merged `latest-mac.yml` with the final stapled DMG checksums and sizes
 
 The zip assets are required by `electron-updater`; do not delete them while keeping their metadata.
 The publisher refuses to overwrite assets or append to a non-empty draft. If an interrupted upload

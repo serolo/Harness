@@ -1,6 +1,12 @@
 import { createHash } from 'node:crypto';
-import { gunzipSync, gzipSync } from 'node:zlib';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -58,7 +64,7 @@ describe('merge macOS release update metadata', () => {
     );
   });
 
-  it('rebuilds the DMG blockmap and manifest after stapling without changing ZIP metadata', async () => {
+  it('refreshes the stapled DMG checksum without generating a DMG blockmap', async () => {
     const { directory, output } = await fixtures();
     const before = metadata(
       '1.2.3',
@@ -70,7 +76,6 @@ describe('merge macOS release update metadata', () => {
     const bytes = Buffer.from('disk image with stapled ticket');
     await writeFile(output, before);
     await writeFile(image, bytes);
-    await writeFile(image + '.blockmap', gzipSync('stale'));
     const script = resolve('scripts/refresh-mac-dmg.mjs');
     await execa('node', [script, output, 'x64']);
     const after = parse(await readFile(output, 'utf8'));
@@ -80,16 +85,50 @@ describe('merge macOS release update metadata', () => {
       .update(bytes)
       .digest('base64');
     expect(after).toEqual(expected);
-    const map = JSON.parse(
-      gunzipSync(await readFile(image + '.blockmap')).toString(),
-    );
-    expect(map.files[0].sizes).toEqual([bytes.length]);
+    expect(await readdir(directory)).not.toContain('Harness.dmg.blockmap');
     expect(await readFile(image)).toEqual(bytes);
     await execa('node', [script, output, 'x64', '--verify']);
-    await writeFile(image + '.blockmap', gzipSync('stale'));
+    await writeFile(image, Buffer.alloc(bytes.length));
     await expect(
       execa('node', [script, output, 'x64', '--verify']),
-    ).rejects.toThrow(/blockmap/i);
+    ).rejects.toThrow(/SHA-512/);
+  });
+
+  it('stages seven assets and links the matching DMGs for the release tag', async () => {
+    const { directory } = await fixtures();
+    const input = join(directory, 'input');
+    const output = join(directory, 'assets');
+    const expected = ['latest-mac.yml'];
+    for (const arch of ['arm64', 'x64']) {
+      const dir = join(input, arch);
+      await mkdir(dir, { recursive: true });
+      const name = arch === 'arm64' ? 'Harness-arm64' : 'Harness-intel';
+      const zip = name + '.zip';
+      const dmg = name + '.dmg';
+      await writeFile(
+        join(dir, 'latest-mac-' + arch + '.yml'),
+        metadata('1.2.3', zip, dmg, '2026-08-21T01:00:00.000Z'),
+      );
+      expected.push(dmg, zip, zip + '.blockmap');
+      for (const file of [dmg, zip, zip + '.blockmap', dmg + '.blockmap'])
+        await writeFile(join(dir, file), file);
+    }
+    const script = resolve('scripts/stage-mac-release.mjs');
+    const args = [script, input, output];
+    const env = { RELEASE_TAG: 'v1.2.3', GITHUB_REPOSITORY: 'serolo/Harness' };
+    const { stdout } = await execa('node', args, { env });
+    expect((await readdir(output)).sort()).toEqual(expected.sort());
+    const base = 'https://github.com/serolo/Harness/releases/download/v1.2.3/';
+    expect(stdout).toContain(
+      '[Download for Apple Silicon](' + base + 'Harness-arm64.dmg)',
+    );
+    expect(stdout).toContain(
+      '[Download for Intel](' + base + 'Harness-intel.dmg)',
+    );
+    await rm(join(input, 'x64', 'Harness-intel.zip.blockmap'));
+    await expect(
+      execa('node', [script, input, join(directory, 'missing')], { env }),
+    ).rejects.toThrow(/zip.blockmap/);
   });
 
   it('combines arm64 and x64 assets into one architecture-selectable manifest', async () => {

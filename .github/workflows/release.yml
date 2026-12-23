@@ -188,7 +188,7 @@ jobs:
           test -f dist/latest-mac.yml
           find dist -maxdepth 1 -name '*.dmg' -print -quit | grep -q .
           find dist -maxdepth 1 -name '*.zip' -print -quit | grep -q .
-          find dist -maxdepth 1 -name '*.blockmap' -print -quit | grep -q .
+          find dist -maxdepth 1 -name '*.zip.blockmap' -print -quit | grep -q .
           while IFS= read -r native_module; do
             if file "$native_module" | grep -q 'Mach-O'; then
               codesign --verify --strict --verbose=2 "$native_module"
@@ -223,8 +223,8 @@ jobs:
           RELEASE_ARCH: ${{ matrix.arch }}
         run: |
           shopt -s nullglob
-          artifacts=(dist/*.dmg dist/*.zip dist/*.blockmap)
-          test "${#artifacts[@]}" -eq 4
+          artifacts=(dist/*.dmg dist/*.zip dist/*.zip.blockmap)
+          test "${#artifacts[@]}" -eq 3
           stage="$RUNNER_TEMP/release-$RELEASE_ARCH"
           mkdir -p "$stage"
           cp "${artifacts[@]}" "$stage/"
@@ -449,22 +449,13 @@ jobs:
             )
           done
 
-          mkdir release-assets
-          shopt -s nullglob
           for arch in arm64 x64; do
             node scripts/refresh-mac-dmg.mjs "release-input/$arch/latest-mac-$arch.yml" "$arch" --verify
-            artifacts=(release-input/"$arch"/*.dmg release-input/"$arch"/*.zip release-input/"$arch"/*.blockmap)
-            test "${#artifacts[@]}" -eq 4
-            cp "${artifacts[@]}" release-assets/
           done
-
-          node scripts/merge-mac-update-metadata.mjs \
-            release-input/arm64/latest-mac-arm64.yml \
-            release-input/x64/latest-mac-x64.yml \
-            release-assets/latest-mac.yml
+          node scripts/stage-mac-release.mjs release-input release-assets > "$RUNNER_TEMP/downloads.md"
 
           asset_count="$(find release-assets -maxdepth 1 -type f | wc -l | tr -d ' ')"
-          test "$asset_count" = "9"
+          test "$asset_count" = "7"
           find release-assets -maxdepth 1 -type f -print | sort > "$RUNNER_TEMP/release-assets.list"
           while IFS= read -r artifact; do
             sha256sum "$artifact"
@@ -476,6 +467,8 @@ jobs:
         run: |
           sha256sum --check "$RUNNER_TEMP/release-assets.sha256"
 
+          notes="$RUNNER_TEMP/release-notes.md"
+          changes="$RUNNER_TEMP/changes.md"
           if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
             if test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" != "true"; then
               echo "Release $RELEASE_TAG already exists and is not a draft" >&2
@@ -485,15 +478,20 @@ jobs:
               echo "Draft $RELEASE_TAG already contains assets; refusing to overwrite them" >&2
               exit 1
             fi
+            gh release view "$RELEASE_TAG" --json body --jq '.body' > "$changes"
+            if ! grep -Fq -f "$RUNNER_TEMP/downloads.md" "$changes"; then
+              { cat "$RUNNER_TEMP/downloads.md"; echo; cat "$changes"; } > "$notes"
+              gh release edit "$RELEASE_TAG" --notes-file "$notes"
+            fi
           else
             # Seed the human-reviewed draft with the changes shown in the updater.
             previous="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$RELEASE_TAG^")"
-            notes="$RUNNER_TEMP/release-notes.md"
             git log --no-merges --format='- %s' "$previous..$RELEASE_TAG" |
-              awk -v version="- ${RELEASE_TAG#v}" '$0 != version' > "$notes"
-            if ! test -s "$notes"; then
-              echo 'Maintenance release' > "$notes"
+              awk -v version="- ${RELEASE_TAG#v}" '$0 != version' > "$changes"
+            if ! test -s "$changes"; then
+              echo 'Maintenance release' > "$changes"
             fi
+            { cat "$RUNNER_TEMP/downloads.md"; echo; cat "$changes"; } > "$notes"
             gh release create "$RELEASE_TAG" \
               --draft \
               --verify-tag \
@@ -505,7 +503,7 @@ jobs:
           while IFS= read -r artifact; do
             release_assets+=("$artifact")
           done < "$RUNNER_TEMP/release-assets.list"
-          test "${#release_assets[@]}" -eq 9
+          test "${#release_assets[@]}" -eq 7
           gh release upload "$RELEASE_TAG" "${release_assets[@]}"
 
           test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = "true"

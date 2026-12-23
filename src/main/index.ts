@@ -79,6 +79,7 @@ import { qmdStatus } from './knowledge/qmd';
 import { readFile, writeFile } from 'node:fs/promises';
 import {
   onboardingStatePath,
+  updatePreferencesPath,
   pricingCatalogPath,
   rootDirectory,
 } from './paths';
@@ -927,6 +928,7 @@ async function createAppContext(): Promise<AppContext> {
     log: (message) => logger.warn(message),
   });
   const updater = new UpdateService({
+    preferencesPath: updatePreferencesPath(),
     isPackaged: app.isPackaged,
     feedConfigured: autoUpdater !== undefined,
     autoUpdater,

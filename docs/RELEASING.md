@@ -77,8 +77,10 @@ Download each candidate on clean hardware or a clean VM:
 - On both macOS architectures, create a project/worktree, start a terminal, run a Claude/Codex turn,
   exercise `better-sqlite3`, and confirm `app-update.yml` points to public `serolo/Harness` releases.
 
-Then publish the draft and test an update from the preceding stable version. Automatic checks should
-stay silent until a download is ready; **Later** must keep the current version running, and
+Then publish the draft and test an update from the preceding stable version. On builds with download consent,
+verify that **Remind Me Later** and **Skip This Version** leave the download untouched. Confirm
+**Install Update** starts progress and automatic downloads require opt-in on a subsequent launch.
+Once ready, **Later** must keep the current version running and
 **Restart and update** must install, relaunch, and preserve projects, workspaces, and settings.
 Exercise offline, no-update, corrupt-metadata, and unsigned-development-build paths too. Record the
 OS versions, architectures, application versions, checksums, and results in the release notes.

@@ -4852,6 +4852,17 @@ export function registerIpc(ctx: AppContext): void {
   // Unsigned/dev/no-feed builds return `unsupported` without loading electron-updater.
   handle('update:check', async () => ctx.updater.checkForUpdates());
 
+  handle('update:download', async () => ctx.updater.download());
+  handle('update:skip', async () => ctx.updater.skip());
+  handle('update:setAutoDownload', async (enabled) => {
+    if (typeof enabled !== 'boolean')
+      throw new AppError(
+        'invalid_input',
+        'Expected a boolean update preference.',
+      );
+    ctx.updater.setAutoDownload(enabled);
+  });
+
   // update:install — quit + install a downloaded update. Rejects with a typed AppError
   // (through the boundary) when updates are unsupported or nothing is downloaded yet.
   // Defense in depth: preserve intentional typed failures, but replace any raw/unexpected

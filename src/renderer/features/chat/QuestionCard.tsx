@@ -4,8 +4,19 @@ import type { AgentQuestion, AgentQuestionOption } from '@shared/harness';
 import { normalizeChoiceQuestions } from '@shared/questions';
 import { Button, Card } from '@renderer/components/ui';
 
+const recommendationPrefix = /^recommended\s*:\s*/i;
 function isRecommended(option: AgentQuestionOption): boolean {
-  return /\brecommended\b/i.test(`${option.label} ${option.description ?? ''}`);
+  return (
+    recommendationPrefix.test(option.label) ||
+    [option.label, option.description].some(
+      (text) => text && /\(recommended\)\s*[.!]?$/i.test(text),
+    )
+  );
+}
+
+function choiceLabel(option: AgentQuestionOption): string {
+  const label = option.label.replace(recommendationPrefix, '').trim();
+  return label || option.description?.trim() || option.label;
 }
 
 function displayLabel(label: string): string {
@@ -156,18 +167,19 @@ export function QuestionCard({
               aria-label={question.question}
             >
               {question.options.map((option) => {
+                const label = choiceLabel(option);
+                const description =
+                  label === option.description ? undefined : option.description;
                 const selected =
                   !otherQuestions.has(currentIndex) &&
-                  (answers[currentIndex]?.includes(option.label) ?? false);
+                  (answers[currentIndex]?.includes(label) ?? false);
                 const recommended = isRecommended(option);
                 return (
                   <button
                     type="button"
-                    key={option.label}
+                    key={label}
                     aria-label={
-                      option.description
-                        ? `${option.label} - ${option.description}`
-                        : option.label
+                      description ? `${label} - ${description}` : label
                     }
                     disabled={disabled || !onSubmit}
                     aria-pressed={selected}
@@ -187,12 +199,10 @@ export function QuestionCard({
                         return {
                           ...current,
                           [currentIndex]: question.multiSelect
-                            ? selectedAnswers.includes(option.label)
-                              ? selectedAnswers.filter(
-                                  (item) => item !== option.label,
-                                )
-                              : [...selectedAnswers, option.label]
-                            : [option.label],
+                            ? selectedAnswers.includes(label)
+                              ? selectedAnswers.filter((item) => item !== label)
+                              : [...selectedAnswers, label]
+                            : [label],
                         };
                       });
                     }}
@@ -211,7 +221,7 @@ export function QuestionCard({
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="flex flex-wrap items-center gap-2 font-medium text-fg-1">
-                        {displayLabel(option.label)}
+                        {displayLabel(label)}
                         {recommended ? (
                           <span className="inline-flex items-center gap-1 rounded-full bg-ok-muted px-2 py-0.5 text-2xs font-semibold text-ok">
                             <Sparkles aria-hidden="true" size={10} />
@@ -219,9 +229,9 @@ export function QuestionCard({
                           </span>
                         ) : null}
                       </span>
-                      {option.description ? (
+                      {description ? (
                         <span className="mt-1 block text-xs leading-5 text-fg-2">
-                          {option.description}
+                          {description}
                         </span>
                       ) : null}
                     </span>

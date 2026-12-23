@@ -1084,6 +1084,9 @@ export interface Commands {
     req: { projectId: string };
     res: JiraIssueSummary[];
   };
+  'update:download': { req: void; res: void };
+  'update:skip': { req: void; res: void };
+  'update:setAutoDownload': { req: boolean; res: void };
 }
 
 export type CommandChannel = keyof Commands;
@@ -1434,6 +1437,8 @@ export interface UpdateStatus {
   percent?: number;
   /** Bounded, newline-separated plain-text changes for the target version. */
   releaseNotes?: string;
+  /** Only true after an explicit opt-in. */
+  autoDownload?: boolean;
 }
 
 /**

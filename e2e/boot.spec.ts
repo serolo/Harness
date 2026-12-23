@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -106,4 +106,54 @@ test('macOS application menu opens the update dialog below About', async () => {
   await expect(page.getByTestId('update-modal')).toContainText(
     'Automatic updates are unavailable in this build',
   );
+});
+
+test('keeps the right panel close button in view with large saved widths', async () => {
+  const page = await app.firstWindow();
+  writeFileSync(
+    join(userDataDir, 'onboarding.json'),
+    JSON.stringify({ version: 3, acknowledged: true }),
+  );
+  await page.evaluate(() => {
+    localStorage.setItem('harness.layout.leftPaneWidth', '540');
+    localStorage.setItem('harness.layout.rightPaneWidth', '950');
+    localStorage.setItem('harness.layout.rightPaneOpen', 'true');
+  });
+  await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0].setContentSize(1202, 800),
+  );
+  await page.reload();
+  const close = page.getByTestId('close-right-pane');
+  await expect(close).toBeVisible();
+  const assertFits = async () => {
+    const panes = page.getByTestId('app-panes');
+    expect(await panes.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(
+      0,
+    );
+    await expect(close).toBeInViewport({ ratio: 1 });
+    expect(
+      await page.getByTestId('center-pane').evaluate((el) => el.clientWidth),
+    ).toBeGreaterThanOrEqual(560);
+  };
+  await assertFits();
+  for (const tool of ['git', 'terminal']) {
+    await page.getByTestId('right-tool-' + tool).click();
+    await assertFits();
+    await close.click();
+    await expect(close).toBeHidden();
+  }
+  await page.getByTestId('toggle-left-pane').click();
+  await page.getByTestId('right-tool-git').click();
+  await page.getByTestId('toggle-left-pane').click();
+  await assertFits();
+  expect(
+    await page.evaluate(() =>
+      localStorage.getItem('harness.layout.rightPaneWidth'),
+    ),
+  ).toBe('950');
+  const right = page.getByTestId('right-pane');
+  const width = await right.evaluate((el) => el.clientWidth);
+  await page.getByTestId('right-resize-handle').press('ArrowRight');
+  expect(await right.evaluate((el) => el.clientWidth)).toBe(width - 16);
+  await assertFits();
 });

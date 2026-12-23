@@ -16,6 +16,7 @@
 // electron-updater and so dev/test never loads it. `src/main/index.ts` lazily imports the
 // real `autoUpdater` only when packaged + a feed is configured.
 
+import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { releaseNotesOf } from './releaseNotes';
 import type { UpdateStatus } from '@shared/ipc';
 import { AppError } from '@shared/errors';
@@ -30,6 +31,7 @@ export interface AutoUpdaterLike {
   autoInstallOnAppQuit?: boolean;
   allowPrerelease?: boolean;
   checkForUpdates(): Promise<unknown>;
+  downloadUpdate(): Promise<unknown>;
   quitAndInstall(): void;
   on(event: string, listener: (...args: unknown[]) => void): void;
   removeAllListeners(event?: string): void;
@@ -64,6 +66,7 @@ function isAutoUpdaterLike(value: unknown): value is AutoUpdaterLike {
   return (
     candidate !== undefined &&
     typeof candidate.checkForUpdates === 'function' &&
+    typeof candidate.downloadUpdate === 'function' &&
     typeof candidate.quitAndInstall === 'function' &&
     typeof candidate.on === 'function' &&
     typeof candidate.removeAllListeners === 'function'
@@ -80,6 +83,7 @@ export interface UpdateServiceDeps {
    * path. Injected so dev/test never loads electron-updater.
    */
   autoUpdater?: AutoUpdaterLike;
+  preferencesPath?: string;
   /** Version of the currently running application. */
   currentVersion?: string;
   /** Synchronous observer invoked for every status transition. */
@@ -203,6 +207,11 @@ export class UpdateService {
   private readonly currentVersion: string | undefined;
   private readonly onStatusChange: (status: UpdateStatus) => void;
   private installRequested = false;
+  private launchCheck = false;
+  private readonly preferencesPath?: string;
+  private preferences: { autoDownload: boolean; skippedVersion?: string } = {
+    autoDownload: false,
+  };
 
   constructor(deps: UpdateServiceDeps) {
     this.log = deps.log ?? (() => {});
@@ -214,7 +223,24 @@ export class UpdateService {
 
     if (this.updater) {
       // Manual control: we trigger checks explicitly and gate install on `downloaded`.
-      this.updater.autoDownload = true;
+      this.updater.autoDownload = false;
+      this.preferencesPath = deps.preferencesPath;
+      if (this.preferencesPath) {
+        try {
+          const saved = objectRecord(
+            JSON.parse(readFileSync(this.preferencesPath, 'utf8')),
+          );
+          this.preferences = {
+            autoDownload: saved?.autoDownload === true,
+            skippedVersion:
+              typeof saved?.skippedVersion === 'string'
+                ? saved.skippedVersion
+                : undefined,
+          };
+        } catch {
+          // Missing or unreadable preferences always require consent.
+        }
+      }
       this.updater.autoInstallOnAppQuit = false;
       this.updater.allowPrerelease = false;
       this.wireEvents(this.updater);
@@ -237,7 +263,13 @@ export class UpdateService {
    * `unsupported`. On a supported build it flips to `checking` and lets the updater events
    * carry the outcome; a thrown check (e.g. an unreachable feed) is normalized to `error`.
    */
-  async checkForUpdates(): Promise<UpdateStatus> {
+  async checkForUpdates(launch = false): Promise<UpdateStatus> {
+    if (
+      ['checking', 'available', 'downloading', 'downloaded'].includes(
+        this.status.state,
+      )
+    )
+      return this.getStatus();
     if (!this.updater) {
       this.setStatus({
         state: 'unsupported',
@@ -245,6 +277,7 @@ export class UpdateService {
       });
       return this.getStatus();
     }
+    this.launchCheck = launch;
     this.setStatus({ state: 'checking' });
     try {
       await this.updater.checkForUpdates();
@@ -254,8 +287,56 @@ export class UpdateService {
         message: userFacingError(err),
       });
       this.log(`[update] check failed: ${technicalError(err)}`);
+    } finally {
+      this.launchCheck = false;
     }
     return this.getStatus();
+  }
+
+  private savePreferences(next: typeof this.preferences): void {
+    if (!this.updater) throw new AppError('not_found', UNSUPPORTED_MESSAGE);
+    if (this.preferencesPath) {
+      try {
+        const temp = this.preferencesPath + '.tmp';
+        writeFileSync(temp, JSON.stringify(next), { mode: 0o600 });
+        renameSync(temp, this.preferencesPath);
+      } catch {
+        throw new AppError('io', 'Unable to save update preferences.');
+      }
+    }
+    this.preferences = next;
+  }
+
+  setAutoDownload(enabled: boolean): void {
+    this.savePreferences({ ...this.preferences, autoDownload: enabled });
+    this.setStatus({ ...this.status, autoDownload: enabled });
+  }
+
+  skip(): void {
+    if (this.status.state !== 'available' || !this.status.version) {
+      throw new AppError('not_found', 'No update to skip.');
+    }
+    this.savePreferences({
+      ...this.preferences,
+      skippedVersion: this.status.version,
+    });
+    this.setStatus({ state: 'idle' });
+  }
+
+  async download(): Promise<void> {
+    if (this.status.state !== 'available') return;
+    await this.startDownload(this.status);
+  }
+
+  private async startDownload(offer: UpdateStatus): Promise<void> {
+    if (!this.updater) return;
+    this.setStatus({ ...offer, state: 'downloading' });
+    try {
+      await this.updater.downloadUpdate();
+    } catch (error) {
+      this.setStatus({ state: 'error', message: userFacingError(error) });
+      this.log(`[update] download failed: ${technicalError(error)}`);
+    }
   }
 
   /**
@@ -289,7 +370,7 @@ export class UpdateService {
   async checkOnLaunch(): Promise<void> {
     if (!this.updater) return;
     try {
-      await this.checkForUpdates();
+      await this.checkForUpdates(true);
     } catch (err) {
       this.log(`[update] launch check failed: ${technicalError(err)}`);
     }
@@ -306,11 +387,25 @@ export class UpdateService {
       this.setStatus({ state: 'checking' });
     });
     updater.on('update-available', (info: unknown) => {
-      this.setStatus({
+      const version = versionOf(info);
+      if (
+        this.launchCheck &&
+        version &&
+        version === this.preferences.skippedVersion
+      ) {
+        this.setStatus({ state: 'idle' });
+        return;
+      }
+      const offer: UpdateStatus = {
         state: 'available',
-        version: versionOf(info),
+        version,
         releaseNotes: releaseNotesOf(info),
-      });
+      };
+      if (this.launchCheck && version && this.preferences.autoDownload) {
+        void this.startDownload(offer);
+      } else {
+        this.setStatus(offer);
+      }
     });
     updater.on('update-not-available', () => {
       this.setStatus({ state: 'not-available' });
@@ -352,6 +447,7 @@ export class UpdateService {
   private setStatus(status: UpdateStatus): void {
     this.status = {
       ...status,
+      ...(this.preferences.autoDownload ? { autoDownload: true } : {}),
       ...(this.currentVersion === undefined
         ? {}
         : { currentVersion: this.currentVersion }),

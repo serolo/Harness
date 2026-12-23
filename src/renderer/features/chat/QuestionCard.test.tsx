@@ -36,6 +36,31 @@ describe('QuestionCard', () => {
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
   });
 
+  it('submits the choice behind a recommendation and ignores incidental mentions', () => {
+    const onSubmit = vi.fn();
+    render(
+      <QuestionCard
+        questions={[
+          {
+            question: 'How should we proceed?',
+            options: [
+              { label: 'Recommended:', description: 'Make them private.' },
+              {
+                label: 'Keep wrappers',
+                description: 'This is not recommended.',
+              },
+            ],
+          },
+        ]}
+        onSubmit={onSubmit}
+      />,
+    );
+    expect(screen.getAllByText('Recommended')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Make them private.' }));
+    fireEvent.click(screen.getByTestId('question-submit'));
+    expect(onSubmit).toHaveBeenCalledWith('Make them private.');
+  });
+
   it('keeps a single-choice question mutually exclusive', () => {
     const onSubmit = vi.fn();
     render(

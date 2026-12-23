@@ -302,6 +302,21 @@ export function AppLayout(): React.JSX.Element {
   const [rightPaneWidth, setRightPaneWidth] = useState(() =>
     readStoredPaneWidth('right'),
   );
+  // When flex has compressed both panes, pin the opposite pane to its visible
+  // width during an explicit resize. Otherwise it expands toward its saved
+  // width and makes the divider jump away from the pointer.
+  function resizePane(side: SidePane, width: number): void {
+    const split = leftPaneOpen && rightPaneOpen && window.innerWidth >= 1200;
+    if (side === 'left') {
+      if (split)
+        setRightPaneWidth(measuredSidePaneWidth('right', rightPaneWidth));
+      setLeftPaneWidth(width);
+    } else {
+      if (split) setLeftPaneWidth(measuredSidePaneWidth('left', leftPaneWidth));
+      setRightPaneWidth(width);
+    }
+  }
+
   const [activeRightTool, setActiveRightTool] = useState<RightTool>('activity');
   const [rightWorkbenchMounted, setRightWorkbenchMounted] =
     useState(rightPaneOpen);
@@ -695,7 +710,7 @@ export function AppLayout(): React.JSX.Element {
         {leftPaneOpen ? (
           <>
             <aside
-              className="flex min-w-[240px] shrink-0 flex-col bg-surface-panel"
+              className="flex min-w-[240px] shrink flex-col bg-surface-panel"
               style={{ width: leftPaneWidth }}
               data-testid="left-pane"
             >
@@ -757,7 +772,7 @@ export function AppLayout(): React.JSX.Element {
             <PaneResizeHandle
               side="left"
               width={leftPaneWidth}
-              onResize={setLeftPaneWidth}
+              onResize={(width) => resizePane('left', width)}
             />
           </>
         ) : null}
@@ -924,12 +939,12 @@ export function AppLayout(): React.JSX.Element {
           <PaneResizeHandle
             side="right"
             width={rightPaneWidth}
-            onResize={setRightPaneWidth}
+            onResize={(width) => resizePane('right', width)}
           />
         ) : null}
         {rightWorkbenchMounted ? (
           <aside
-            className={`${rightPaneOpen ? 'flex' : 'hidden'} min-w-[240px] max-w-[calc(100vw-48px)] shrink-0 flex-col overflow-hidden bg-surface-panel max-[1199px]:absolute max-[1199px]:inset-y-0 max-[1199px]:right-0 max-[1199px]:z-40 max-[1199px]:shadow-overlay`}
+            className={`${rightPaneOpen ? 'flex' : 'hidden'} min-w-[240px] max-w-[calc(100vw-48px)] shrink flex-col overflow-hidden bg-surface-panel max-[1199px]:absolute max-[1199px]:inset-y-0 max-[1199px]:right-0 max-[1199px]:z-40 max-[1199px]:shadow-overlay`}
             style={{ width: rightPaneWidth }}
             data-testid="right-pane"
             aria-hidden={!rightPaneOpen}
@@ -1072,6 +1087,9 @@ export function AppLayout(): React.JSX.Element {
         installing={appUpdate.installing}
         onClose={appUpdate.close}
         onRetry={() => void appUpdate.manualCheck()}
+        onDownload={appUpdate.download}
+        onSkip={appUpdate.skip}
+        onAutoDownloadChange={appUpdate.setAutoDownload}
         onInstall={() => void appUpdate.install()}
       />
       {/* ⌘K command palette (Phase 6, Track H2) — renders only when open (ui store). */}

@@ -8,6 +8,9 @@ export interface UpdateModalProps {
   installing?: boolean;
   onClose: () => void;
   onRetry: () => void;
+  onDownload: () => void;
+  onSkip: () => void;
+  onAutoDownloadChange: (enabled: boolean) => void;
   onInstall: () => void;
 }
 
@@ -18,7 +21,7 @@ function statusMessage(status: UpdateStatus, installing: boolean): string {
     case 'checking':
       return 'Checking for updates…';
     case 'available':
-      return 'An update is available and will download automatically.';
+      return 'Download this update now? You’ll choose when to restart.';
     case 'downloading':
       return 'Downloading the update…';
     case 'downloaded':
@@ -41,6 +44,9 @@ export function UpdateModal({
   installing = false,
   onClose,
   onRetry,
+  onDownload,
+  onSkip,
+  onAutoDownloadChange,
   onInstall,
 }: UpdateModalProps): React.JSX.Element | null {
   const heading = useId();
@@ -53,14 +59,14 @@ export function UpdateModal({
   const retryable = status.state === 'error';
   const downloaded = status.state === 'downloaded';
 
-  const downloading =
-    status.state === 'available' || status.state === 'downloading';
-  const updating = downloaded || downloading;
+  const available = status.state === 'available';
+  const downloading = status.state === 'downloading';
+  const updating = available || downloaded || downloading;
   const title = installing
     ? 'Updating Harness'
     : downloaded
       ? 'Your update is ready'
-      : downloading
+      : downloading || available
         ? 'A new version of Harness is available'
         : 'Harness update';
   const changes = status.releaseNotes?.split('\n').filter(Boolean) ?? [];
@@ -74,14 +80,30 @@ export function UpdateModal({
       data-testid="update-modal"
       footer={
         <>
+          {available && (
+            <Button className="mr-auto" onClick={onSkip}>
+              Skip This Version
+            </Button>
+          )}
           {retryable ? (
             <Button onClick={onRetry} disabled={installing}>
               Try again
             </Button>
           ) : null}
           <Button onClick={onClose} disabled={installing}>
-            {downloaded ? 'Later' : downloading ? 'Hide' : 'Close'}
+            {available
+              ? 'Remind Me Later'
+              : downloaded
+                ? 'Later'
+                : downloading
+                  ? 'Hide'
+                  : 'Close'}
           </Button>
+          {available && (
+            <Button variant="primary" onClick={onDownload}>
+              Install Update
+            </Button>
+          )}
           {downloaded ? (
             <Button variant="primary" onClick={onInstall} disabled={installing}>
               {installing ? 'Restarting…' : 'Restart and update'}
@@ -115,6 +137,11 @@ export function UpdateModal({
                   · Currently installed <span>{status.currentVersion}</span>
                 </>
               )}
+              {available && (
+                <span className="mt-1 block">
+                  {statusMessage(status, installing)}
+                </span>
+              )}
             </p>
           ) : (
             <p
@@ -139,15 +166,25 @@ export function UpdateModal({
           </ul>
         </section>
       )}
+      {!installing &&
+        (available || downloaded || status.state === 'not-available') && (
+          <label className="mt-4 flex items-center gap-2 text-base text-fg-1">
+            <input
+              type="checkbox"
+              className="size-4 accent-blue-500"
+              checked={status.autoDownload === true}
+              onChange={(event) =>
+                onAutoDownloadChange(event.currentTarget.checked)
+              }
+            />
+            Automatically download future updates
+          </label>
+        )}
       {(downloading || installing || status.state === 'checking') && (
         <div className="mt-4 space-y-2">
           {downloading && (
             <div className="flex items-center justify-between text-sm font-medium text-fg-2">
-              <span role="status">
-                {status.state === 'available'
-                  ? 'Starting download…'
-                  : 'Downloading update…'}
-              </span>
+              <span role="status">Downloading update…</span>
               {progress !== undefined && (
                 <span className="tabular-nums text-fg-1">
                   {Math.round(progress)}%

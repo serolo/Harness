@@ -2697,6 +2697,115 @@ describe('ChatPanel reconstruction', () => {
     ).not.toBeInTheDocument();
   });
 
+  function renderDecisionReply(delta: string, native = false) {
+    const turn: ChatHistory['turns'][number] = {
+      id: 'decision-turn',
+      workspaceId: 'ws1',
+      idx: 0,
+      status: 'completed',
+      sessionId: 'decision-session',
+      mode: 'default',
+      startedAt: 1,
+      endedAt: 2,
+      inputTokens: null,
+      outputTokens: null,
+      contextId: 'ctx-ws1-1',
+      events: [
+        {
+          id: 'decision-text',
+          turnId: 'decision-turn',
+          kind: 'text',
+          ts: 1,
+          event: { kind: 'text', delta },
+        },
+      ],
+    };
+    if (native)
+      turn.events.push({
+        id: 'native',
+        turnId: 'decision-turn',
+        kind: 'question_request',
+        ts: 2,
+        event: {
+          kind: 'question_request',
+          questions: [{ question: 'Which release?' }],
+        },
+      });
+    const api = installApi({ history: { turns: [turn] } });
+    render(<ChatPanel workspaceId="ws1" />);
+    return api;
+  }
+
+  it('recovers four decisions without turning Phase 1 and plan steps into questions', async () => {
+    const api = renderDecisionReply(
+      [
+        'I checked Phase 1. I need four answers from you.',
+        '## What Phase 1 changes',
+        '1. Resolve the group IDs once.',
+        '2. Call getBearerConfig once.',
+        '3. Run all requests in parallel.',
+        '4. Return one result per spec.',
+        '- Test cases and implementation notes.',
+        '## Decisions I need from you',
+        '1. **Base branch.** Which branch should I use? This affects Phase 1.',
+        '2. **Logging.** Choose the logging policy.',
+        '- **(a) Recommended:** Skip the body.',
+        '- (b) Log only status.',
+        '3. Which error should take precedence?',
+        '- **(a) Recommended:** Prefer token error.',
+        '- (b) First error.',
+        '4. Change the method signatures.',
+        '- **(a) Recommended:** Make them private.',
+        '- (b) Keep public wrappers.',
+        '## Plan checks',
+        '- **Execution**: Reply with your choices or "recommended".',
+      ].join('\n'),
+    );
+    const card = await screen.findByTestId('question-card');
+    expect(card).toHaveTextContent('Question 1 of 4');
+    expect(card).toHaveTextContent('Which branch should I use?');
+    expect(card).not.toHaveTextContent('Resolve the group');
+    expect(
+      screen.getByRole('heading', { name: 'What Phase 1 changes' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'Plan checks' }),
+    ).toBeInTheDocument();
+    fireEvent.change(within(card).getByRole('textbox'), {
+      target: { value: 'qa/155' },
+    });
+    for (const choice of [
+      'Skip the body.',
+      'Prefer token error.',
+      'Make them private.',
+    ]) {
+      fireEvent.click(screen.getByTestId('question-next'));
+      expect(within(card).getAllByText('Recommended')).toHaveLength(1);
+      expect(card).not.toHaveTextContent('Plan checks');
+      fireEvent.click(within(card).getByText(choice));
+    }
+    fireEvent.click(screen.getByTestId('question-submit'));
+    await waitFor(() => expect(api.stream).toHaveBeenCalled());
+    expect(api.stream.mock.calls[0]?.[1]).toMatchObject({
+      prompt:
+        'Decision 1: qa/155\nDecision 2: Skip the body.\nDecision 3: Prefer token error.\nDecision 4: Make them private.',
+    });
+  });
+
+  it('leaves ambiguous numbered analysis with lettered examples as ordinary text', async () => {
+    renderDecisionReply(
+      '1. Call the API.\n2. Compare (a) local and (b) remote results.',
+    );
+    expect(await screen.findByText(/Call the API/)).toBeInTheDocument();
+    expect(screen.queryByTestId('question-card')).toBeNull();
+  });
+
+  it('prioritizes native questions over prose in the same turn', async () => {
+    renderDecisionReply('Would you prefer:\n- (a) Local\n- (b) Remote', true);
+    expect(await screen.findByText('Which release?')).toBeInTheDocument();
+    expect(screen.getAllByTestId('question-card')).toHaveLength(1);
+  });
+
   it('turns an inline numbered fallback into mouse-selectable decisions', async () => {
     const api = installApi({
       history: {

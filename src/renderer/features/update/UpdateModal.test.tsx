@@ -46,6 +46,9 @@ function ControllerHarness(): React.JSX.Element {
         installing={controller.installing}
         onClose={controller.close}
         onRetry={() => void controller.manualCheck()}
+        onDownload={controller.download}
+        onSkip={controller.skip}
+        onAutoDownloadChange={controller.setAutoDownload}
         onInstall={() => void controller.install()}
       />
     </>
@@ -61,6 +64,9 @@ describe('UpdateModal', () => {
     render(
       <UpdateModal
         open
+        onDownload={vi.fn()}
+        onSkip={vi.fn()}
+        onAutoDownloadChange={vi.fn()}
         status={{
           state: 'downloading',
           version: '2.0',
@@ -81,6 +87,9 @@ describe('UpdateModal', () => {
     render(
       <UpdateModal
         open
+        onDownload={vi.fn()}
+        onSkip={vi.fn()}
+        onAutoDownloadChange={vi.fn()}
         status={{
           state: 'downloading',
           currentVersion: '1.0.0',
@@ -108,6 +117,9 @@ describe('UpdateModal', () => {
     const { rerender } = render(
       <UpdateModal
         open
+        onDownload={vi.fn()}
+        onSkip={vi.fn()}
+        onAutoDownloadChange={vi.fn()}
         status={{ state: 'downloaded', version: '1.1.0' }}
         onClose={onClose}
         onRetry={vi.fn()}
@@ -123,6 +135,9 @@ describe('UpdateModal', () => {
     rerender(
       <UpdateModal
         open
+        onDownload={vi.fn()}
+        onSkip={vi.fn()}
+        onAutoDownloadChange={vi.fn()}
         installing
         status={{ state: 'downloaded', version: '1.1.0' }}
         onClose={onClose}
@@ -140,6 +155,9 @@ describe('UpdateModal', () => {
     render(
       <UpdateModal
         open
+        onDownload={vi.fn()}
+        onSkip={vi.fn()}
+        onAutoDownloadChange={vi.fn()}
         status={{ state: 'error', message: 'Feed unavailable' }}
         onClose={vi.fn()}
         onRetry={onRetry}
@@ -166,6 +184,9 @@ describe('UpdateModal', () => {
     render(
       <UpdateModal
         open
+        onDownload={vi.fn()}
+        onSkip={vi.fn()}
+        onAutoDownloadChange={vi.fn()}
         status={status}
         onClose={vi.fn()}
         onRetry={vi.fn()}
@@ -177,6 +198,22 @@ describe('UpdateModal', () => {
 });
 
 describe('useAppUpdate controller', () => {
+  it('defers until a manual check and skips without downloading', async () => {
+    ipc.onEvent.mockReturnValue(vi.fn());
+    ipc.invoke.mockResolvedValue({ state: 'available', version: '2.0' });
+    render(<ControllerHarness />);
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Remind Me Later' }),
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(ipc.invoke).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId('manual-check'));
+    fireEvent.click(screen.getByRole('button', { name: 'Skip This Version' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(ipc.invoke).toHaveBeenLastCalledWith('update:skip', undefined);
+    expect(ipc.invoke).not.toHaveBeenCalledWith('update:download', undefined);
+  });
+
   it('opens for a background download and reopens without restarting it', async () => {
     let listener: ((status: UpdateStatus) => void) | undefined;
     ipc.onEvent.mockImplementation(
@@ -190,6 +227,18 @@ describe('useAppUpdate controller', () => {
     const update = { version: '2.0', releaseNotes: 'Faster startup' };
     act(() => listener?.({ ...update, state: 'available' }));
     expect(await screen.findByText('Faster startup')).toBeInTheDocument();
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    const checkbox = screen.getByRole('checkbox', {
+      name: 'Automatically download future updates',
+    });
+    expect(checkbox).not.toBeChecked();
+    fireEvent.click(checkbox);
+    expect(ipc.invoke).toHaveBeenCalledWith('update:setAutoDownload', true);
+    expect(ipc.invoke).not.toHaveBeenCalledWith('update:download', undefined);
+    fireEvent.click(screen.getByRole('button', { name: 'Install Update' }));
+    expect(ipc.invoke).toHaveBeenCalledWith('update:download', undefined);
+    expect(ipc.invoke).not.toHaveBeenCalledWith('update:install', undefined);
+    act(() => listener?.({ ...update, state: 'downloading' }));
     fireEvent.click(screen.getByRole('button', { name: 'Hide' }));
     act(() => listener?.({ ...update, state: 'downloading', percent: 45 }));
     expect(screen.queryByRole('dialog')).toBeNull();

@@ -7,11 +7,13 @@ This subsystem is the main-process trust boundary around `electron-updater`.
 - The real updater is injected only for a packaged build with valid embedded `app-update.yml`
   metadata for the public `serolo/Harness` GitHub repository. Development, unsigned local, missing,
   or corrupt-metadata builds stay network-free and report `unsupported`.
-- Stable-channel consent is fixed: `autoDownload = true`, `autoInstallOnAppQuit = false`, and
-  `allowPrerelease = false`. Installation remains gated on the `downloaded` state.
-- `update:getStatus` is hydration only; `update:check` alone starts network work; `update:install`
-  alone may restart and install. No feed URL, path, token, channel, or install flag is accepted from
-  the renderer.
+- Keep updater-owned autoDownload, autoInstallOnAppQuit and allowPrerelease disabled.
+  Launch checks offer updates by default. Only explicit opt-in in app-global update-preferences.json
+  permits a background download. A skipped version stays suppressed on launch even with opt-in.
+  Manual checks can revisit it. Remind Me Later dismisses the offer until a manual check or relaunch.
+- `update:getStatus` only hydrates. `update:check` checks metadata and `update:download` accepts
+  the current offer. Only `update:install` can restart after download. The renderer supplies
+  only a boolean preference, never a version, URL, path, token, channel or install flag.
 - Updater errors are logged technically in main and reduced to a concise renderer-safe message.
   Never expose credentials, signed URLs, filesystem paths, raw updater objects, or release secrets.
 - Embedded metadata validation and updater import stay behind the injected `loadReleaseUpdater`

@@ -111,6 +111,11 @@ export function settingsPath(): string {
   return join(userDataRoot(), 'settings.toml');
 }
 
+/** App-global update consent, independent of project settings. */
+export function updatePreferencesPath(): string {
+  return join(userDataRoot(), 'update-preferences.json');
+}
+
 /** `<userData>/onboarding.json` — durable onboarding acknowledgement state. */
 export function onboardingStatePath(): string {
   return join(userDataRoot(), 'onboarding.json');

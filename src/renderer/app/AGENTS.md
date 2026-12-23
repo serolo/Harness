@@ -39,6 +39,8 @@
   All files. Jira and Pull Request remain separate tools and must not be folded into GitHub.
 - Chat banners, deep links, and command-palette actions must select the exact requested right-hand
   tool, not only reveal the last-opened panel.
+- Both side panes can shrink from their saved widths to keep the workbench close button visible.
+  Preserve the preferred widths across window changes and sidebar toggles.
 - Below the shell breakpoint, the right workbench overlays the chat edge and hides its resize
   divider; it must not add its minimum width to the center pane and create horizontal overflow.
 - Every renderer scroll owner, including chat, dialogs, workbench panes, terminal history, and

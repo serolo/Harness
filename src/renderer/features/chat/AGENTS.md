@@ -15,7 +15,9 @@
   between steps and exposing Submit only on the final answered step. When a provider
   falls back to inline numbered prose, recover `(a)`/`(b)` choices into the same
   `QuestionCard`; require at least two choices so ordinary numbered plans remain ordinary
-  transcript text.
+  transcript text. A native question takes priority across the turn. Only recover prose
+  from the final visible reply. Keep Markdown outside the decision section separate,
+  reject ambiguous lists, and submit the actual choice when a recommendation prefixes it.
 - When a prose response ends in `Would you prefer:` plus lettered choices, treat that final
   prompt as authoritative over numbered analysis earlier in the message. Keep the analysis
   visible, but remove the duplicated trailing prompt and choices once they are in the card.

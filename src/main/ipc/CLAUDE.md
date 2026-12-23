@@ -86,8 +86,8 @@ A chat tab is a real row (`chat_contexts`, migration 0016), not renderer state. 
 ## Application updater ownership
 
 `UpdateService` is the sole owner of updater state. `update:getStatus` is a read-only hydration
-command and MUST NOT start network work; `update:check` is the only renderer-triggered network
-operation, and `update:install` is the only restart/install operation. Every transition is broadcast
+command. `update:check` checks the feed, `update:download` accepts the current offer,
+and `update:install` is the only restart/install operation. Every transition is broadcast
 as `update:status`, allowing a renderer that subscribes before hydrating to close the launch-event
 race without introducing another preload primitive.
 

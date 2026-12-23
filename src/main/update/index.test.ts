@@ -2,6 +2,9 @@
 // (no feed / dev / no injected autoUpdater) and the supported path driven by a fake
 // autoUpdater that emits electron-updater-shaped lifecycle events.
 
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 
 import {
@@ -21,7 +24,8 @@ function fakeUpdater(): AutoUpdaterLike & {
 } {
   const listeners = new Map<string, ((...args: unknown[]) => void)[]>();
   return {
-    autoDownload: false,
+    autoDownload: true,
+    downloadUpdate: vi.fn(async () => []),
     checkForUpdates: vi.fn<() => Promise<unknown>>(() => Promise.resolve({})),
     quitAndInstall: vi.fn<() => void>(),
     on(event, listener) {
@@ -316,6 +320,65 @@ describe('UpdateService — supported path', () => {
       autoUpdater: updater,
     });
 
+  it('requires approval, starts one download and never restarts on completion', async () => {
+    const updater = fakeUpdater();
+    const svc = supported(updater);
+    updater.checkForUpdates.mockImplementation(async () =>
+      updater.emit('update-available', { version: '2.0.0' }),
+    );
+    await svc.checkOnLaunch();
+    expect(svc.getStatus().state).toBe('available');
+    svc.setAutoDownload(true);
+    expect(updater.downloadUpdate).not.toHaveBeenCalled();
+    await Promise.all([svc.download(), svc.download()]);
+    expect(updater.downloadUpdate).toHaveBeenCalledTimes(1);
+    expect(svc.getStatus().state).toBe('downloading');
+    updater.emit('update-downloaded', { version: '2.0.0' });
+    expect(updater.quitAndInstall).not.toHaveBeenCalled();
+  });
+
+  it('persists opt-in and skips only that release on launch, keeping manual checks available', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-updates-'));
+    const preferencesPath = join(dir, 'preferences.json');
+    async function launch(version: string) {
+      const updater = fakeUpdater();
+      updater.checkForUpdates.mockImplementation(async () =>
+        updater.emit('update-available', { version }),
+      );
+      const svc = new UpdateService({
+        isPackaged: true,
+        feedConfigured: true,
+        autoUpdater: updater,
+        preferencesPath,
+      });
+      await svc.checkOnLaunch();
+      return { svc, updater };
+    }
+    try {
+      writeFileSync(preferencesPath, '{"autoDownload":"true"}');
+      const first = await launch('2.0.0');
+      expect(first.updater.downloadUpdate).not.toHaveBeenCalled();
+      first.svc.setAutoDownload(true);
+      first.svc.skip();
+      const second = await launch('2.0.0');
+      expect(second.svc.getStatus().state).toBe('idle');
+      await second.svc.checkForUpdates();
+      expect(second.svc.getStatus()).toMatchObject({
+        state: 'available',
+        autoDownload: true,
+      });
+      expect(second.updater.downloadUpdate).not.toHaveBeenCalled();
+      const third = await launch('2.1.0');
+      expect(third.updater.downloadUpdate).toHaveBeenCalledTimes(1);
+      third.svc.setAutoDownload(false);
+      expect(
+        (await launch('2.2.0')).updater.downloadUpdate,
+      ).not.toHaveBeenCalled();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('mirrors updater events into UpdateStatus', async () => {
     const updater = fakeUpdater();
     const transitions: unknown[] = [];
@@ -326,7 +389,7 @@ describe('UpdateService — supported path', () => {
       currentVersion: '1.0.0',
       onStatusChange: (status) => transitions.push(status),
     });
-    expect(updater.autoDownload).toBe(true);
+    expect(updater.autoDownload).toBe(false);
     expect(updater.autoInstallOnAppQuit).toBe(false);
     expect(updater.allowPrerelease).toBe(false);
     expect(svc.getStatus()).toEqual({

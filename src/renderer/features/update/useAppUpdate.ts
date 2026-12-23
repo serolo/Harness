@@ -11,6 +11,9 @@ export interface AppUpdateController {
   installing: boolean;
   manualCheck: () => Promise<void>;
   close: () => void;
+  download: () => Promise<void>;
+  skip: () => Promise<void>;
+  setAutoDownload: (enabled: boolean) => Promise<void>;
   install: () => Promise<void>;
 }
 
@@ -30,11 +33,17 @@ export function useAppUpdate(): AppUpdateController {
 
   const applyStatus = useCallback((next: UpdateStatus): void => {
     setStatus({ ...next });
+    if (next.state === 'idle') {
+      manualRef.current = false;
+      setOpen(false);
+      return;
+    }
     if (manualRef.current) {
       setOpen(true);
     }
     if (
-      (next.state === 'available' || next.state === 'downloading') &&
+      (next.state === 'available' ||
+        (next.state === 'downloading' && !next.autoDownload)) &&
       next.version &&
       promptedVersion.current !== next.version
     ) {
@@ -72,6 +81,8 @@ export function useAppUpdate(): AppUpdateController {
   }, [applyStatus]);
 
   const manualCheck = useCallback(async (): Promise<void> => {
+    // A pending hydration snapshot predates this explicit check.
+    eventSequenceRef.current += 1;
     manualRef.current = true;
     setOpen(true);
     if (
@@ -122,5 +133,51 @@ export function useAppUpdate(): AppUpdateController {
     }
   }, [applyStatus, status]);
 
-  return { status, open, installing, manualCheck, close, install };
+  const download = async (): Promise<void> => {
+    if (status.state !== 'available') return;
+    try {
+      await invoke('update:download', undefined);
+    } catch {
+      applyStatus({
+        state: 'error',
+        message: 'Unable to download the update. Please try again.',
+      });
+    }
+  };
+
+  const skip = async (): Promise<void> => {
+    if (status.state !== 'available') return;
+    try {
+      await invoke('update:skip', undefined);
+      close();
+    } catch {
+      applyStatus({
+        state: 'error',
+        message: 'Unable to skip this version. Please try again.',
+      });
+    }
+  };
+
+  const setAutoDownload = async (enabled: boolean): Promise<void> => {
+    try {
+      await invoke('update:setAutoDownload', enabled);
+    } catch {
+      applyStatus({
+        state: 'error',
+        message: 'Unable to save update preferences. Please try again.',
+      });
+    }
+  };
+
+  return {
+    status,
+    open,
+    installing,
+    manualCheck,
+    close,
+    install,
+    download,
+    skip,
+    setAutoDownload,
+  };
 }

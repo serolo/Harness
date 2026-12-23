@@ -72,7 +72,7 @@ describe('AppLayout structure', () => {
     expect(screen.getByTestId('center-pane')).toHaveClass('min-w-[560px]');
     expect(screen.getByTestId('left-pane')).toHaveClass(
       'min-w-[240px]',
-      'shrink-0',
+      'shrink',
     );
     expect(screen.getByTestId('left-pane')).not.toHaveClass('border-r');
     expect(screen.queryByTestId('right-pane')).not.toBeInTheDocument();
@@ -275,6 +275,7 @@ describe('AppLayout structure', () => {
     expect(screen.queryByTestId('right-tasks-pane')).not.toBeInTheDocument();
     expect(screen.getByTestId('right-panel-header')).toHaveTextContent('Files');
     expect(screen.getByTestId('right-pane')).toHaveClass(
+      'shrink',
       'max-[1199px]:absolute',
       'max-[1199px]:right-0',
     );

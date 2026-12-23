@@ -81,6 +81,26 @@ beforeEach(() => {
 });
 
 describe('updater IPC handlers', () => {
+  it('requires boolean consent and routes separate download and skip commands', async () => {
+    const updater = {
+      download: vi.fn(),
+      skip: vi.fn(),
+      setAutoDownload: vi.fn(),
+    };
+    registerIpc({ updater } as unknown as AppContext);
+    await expect(
+      invoke('update:setAutoDownload', 'false' as unknown as boolean),
+    ).rejects.toThrow();
+    expect(updater.setAutoDownload).not.toHaveBeenCalled();
+    await invoke('update:setAutoDownload', true);
+    expect(updater.setAutoDownload).toHaveBeenCalledWith(true);
+    await invoke('update:skip', undefined);
+    expect(updater.skip).toHaveBeenCalledOnce();
+    expect(updater.download).not.toHaveBeenCalled();
+    await invoke('update:download', undefined);
+    expect(updater.download).toHaveBeenCalledOnce();
+  });
+
   it('returns the current snapshot without starting a network check', async () => {
     const snapshot: UpdateStatus = {
       state: 'downloading',

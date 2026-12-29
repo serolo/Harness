@@ -119,3 +119,6 @@ Queue only on explicit submission in an active manual chat. Stop & send interrup
 that context only. Wait for the matching turn to finish before sending once.
 Changing tabs or editing the draft cancels delivery. Never persist an automatic
 send across reloads. Keep /clear out of the queue.
+
+Finish turn is explicit, confirmed recovery for a streaming manual reply. Target its exact turn ID,
+warn about stopping child processes, and never submit the draft. Cancel queued replies first.

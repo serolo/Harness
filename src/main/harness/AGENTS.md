@@ -22,7 +22,9 @@
   until the final live context finishes, and context interrupts must never target a sibling tab.
 - Claude Code may emit a successful `result` while background `Agent` work is still running and then
   continue the same stream. Treat results as terminal candidates and publish only the latest one when
-  the Claude process exits; otherwise the supervisor drops the later plan/output as post-terminal data.
+  the Claude process exits. If a top-level success remains quiet for 30 seconds with no tracked
+  background tasks, stop that turn's process tree and finish once even if the exit callback is lost.
+  Further stream activity requires a fresh success. Never infer completion from prose or todo counts.
 - Every raw agent PTY must carry its `workspaceId` into `PtyService.spawnRaw`, register as an `agent`
   process, and terminate through `treeKillEscalate`. Adapter interrupts must never call node-pty's
   root-only `kill()` directly; force-stop uses the separate immediate tree-wide SIGKILL path.
@@ -115,3 +117,10 @@
   `providerLaunch` for both detection and turns so MCP children inherit the same
   PATH used to find the CLI. Keep other shell exports out of the app and rebuild
   the sanitized environment per launch. Never source profiles from a worktree.
+
+## Stuck turns
+
+A quiet assistant reply or an outstanding Claude task after two minutes is diagnostic only.
+Log counts and result presence without stream content. Retire task IDs on terminal progress or
+notification. Finish turn requires a visible reply and an exact live workspace, context and turn
+match. Use normal completed finalization once, even if stopping produces an exit error or no exit.

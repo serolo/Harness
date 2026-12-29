@@ -13,6 +13,7 @@
 // the prompt or CLI output is logged verbatim (no secret leakage). The child is killed
 // and its listeners removed on every terminal path (no zombie `claude` processes).
 
+import { treeKillEscalate } from '../process/kill';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
@@ -241,6 +242,7 @@ export class ClaudeCodeHarness implements Harness {
 
     return new Promise<TurnHandle>((resolve) => {
       const interrupt = async (): Promise<void> => {
+        grace.cancel();
         // SIGINT lets `claude` flush a clean result; the 'close' handler guarantees a
         // terminal event regardless of whether it did.
         if (child.exitCode === null && !child.killed) {
@@ -250,6 +252,23 @@ export class ClaudeCodeHarness implements Harness {
       };
 
       const turnHandle: TurnHandle = { sessionId, interrupt };
+
+      const grace = resultGrace(async () => {
+        if (ended) return;
+        if (
+          child.exitCode === null &&
+          child.signalCode === null &&
+          child.pid !== undefined
+        ) {
+          await treeKillEscalate(child.pid).catch(() =>
+            logger.warn('[harness:claude_code] process cleanup failed'),
+          );
+        }
+        if (ended) return;
+        emitTerminal({ kind: 'turn_end' });
+        resolveHandle();
+        endStream();
+      });
 
       function resolveHandle(): void {
         if (settled) return;
@@ -267,6 +286,7 @@ export class ClaudeCodeHarness implements Harness {
       function endStream(): void {
         if (ended) return;
         ended = true;
+        grace.cancel();
         cleanupMcp();
         activityObserver?.drainAndRevoke();
         sink.end();
@@ -280,7 +300,9 @@ export class ClaudeCodeHarness implements Harness {
 
       /** Feed parsed objects through the normalization table into the sink. */
       function consume(objects: unknown[]): void {
+        if (ended) return;
         for (const obj of objects) {
+          grace.observe(obj);
           const recordSessionId = extractSessionId(obj);
           if (recordSessionId !== undefined) {
             captureSessionId(recordSessionId);
@@ -331,7 +353,9 @@ export class ClaudeCodeHarness implements Harness {
       }
 
       child.stdout!.setEncoding('utf8').on('data', (text: string) => {
+        grace.cancel();
         consume(splitter.push(text));
+        if (!text.endsWith('\n')) grace.cancel();
       });
 
       // stderr is diagnostic only — never echo it as content, never log it verbatim
@@ -446,11 +470,20 @@ export class ClaudeCodeHarness implements Harness {
       poller = setInterval(readCapturedStdout, 50);
 
       const interrupt = async (): Promise<void> => {
+        grace.cancel();
         await handle.kill();
-        cleanupMcp();
+        // The raw PTY kill resolves after tree teardown. A lost onExit must
+        // not leave a file poller, capture directory or observer behind.
+        if (!ended) {
+          readCapturedStdout();
+          emitTerminal({ kind: 'turn_end' });
+          resolveHandle();
+          endStream();
+        }
       };
 
       const forceInterrupt = async (): Promise<void> => {
+        grace.cancel();
         await (handle.forceKill?.() ?? handle.kill());
         cleanupMcp();
       };
@@ -460,6 +493,23 @@ export class ClaudeCodeHarness implements Harness {
         interrupt,
         forceInterrupt,
       };
+
+      const grace = resultGrace(async () => {
+        if (ended) return;
+        // A newer result may have arrived between polls, with its own deadline.
+        const previousOffset = stdoutOffset;
+        readCapturedStdout();
+        if (stdoutOffset !== previousOffset) return;
+        try {
+          await handle.kill();
+        } catch {
+          logger.warn('[harness:claude_code] PTY cleanup failed');
+        }
+        if (ended) return;
+        emitTerminal({ kind: 'turn_end' });
+        resolveHandle();
+        endStream();
+      });
 
       function resolveHandle(): void {
         if (settled) return;
@@ -477,6 +527,7 @@ export class ClaudeCodeHarness implements Harness {
       function endStream(): void {
         if (ended) return;
         ended = true;
+        grace.cancel();
         if (poller !== undefined) {
           clearInterval(poller);
           poller = undefined;
@@ -494,7 +545,9 @@ export class ClaudeCodeHarness implements Harness {
       }
 
       function consume(objects: unknown[]): void {
+        if (ended) return;
         for (const obj of objects) {
+          grace.observe(obj);
           const recordSessionId = extractSessionId(obj);
           if (recordSessionId !== undefined) {
             captureSessionId(recordSessionId);
@@ -543,7 +596,9 @@ export class ClaudeCodeHarness implements Harness {
       function readCapturedStdout(): void {
         // Partial messages make long captures large. Read only the new bytes up
         // to this poll's snapshot and preserve split UTF-8 across polls.
+        if (ended) return;
         const end = fileSize(stdoutPath);
+        if (end > stdoutOffset) grace.cancel();
         while (stdoutOffset < end) {
           const count = readCaptureChunk(
             stdoutPath,
@@ -556,10 +611,12 @@ export class ClaudeCodeHarness implements Harness {
           consume(
             splitter.push(stdoutDecoder.write(stdoutBuffer.subarray(0, count))),
           );
+          if (stdoutBuffer[count - 1] !== 0x0a) grace.cancel();
         }
       }
 
       handle.onExit(({ exitCode }) => {
+        if (ended) return;
         readCapturedStdout();
         consume(splitter.push(stdoutDecoder.end()));
         consume(splitter.flush());
@@ -587,6 +644,66 @@ export class ClaudeCodeHarness implements Harness {
       if (opts.forkSession !== true) resolveHandle();
     });
   }
+}
+
+// A result can precede more Agent work. Only recover a quiet, successful
+// top-level result. Any continuation requires a fresh result before recovery.
+function resultGrace(onTimeout: () => Promise<void>) {
+  const tasks = new Set<string>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function cancel(): void {
+    clearTimeout(timer);
+    timer = undefined;
+  }
+  return {
+    cancel,
+    observe(obj: unknown) {
+      cancel();
+      if (!isRecord(obj)) return;
+      if (obj.type === 'system' && typeof obj.task_id === 'string') {
+        // Terminal progress records can arrive without a separate notification.
+        if (
+          obj.subtype === 'task_notification' ||
+          obj.status === 'completed' ||
+          obj.status === 'failed' ||
+          obj.status === 'stopped' ||
+          obj.status === 'cancelled'
+        ) {
+          tasks.delete(obj.task_id);
+        } else if (
+          obj.subtype === 'task_started' ||
+          obj.subtype === 'task_progress'
+        ) {
+          tasks.add(obj.task_id);
+        }
+      }
+      // Silence is diagnostic only. A local server may legitimately run indefinitely.
+      if (obj.type === 'assistant' || tasks.size > 0) {
+        const hasResult = obj.type === 'result';
+        timer = setTimeout(() => {
+          logger.warn(
+            `[harness:claude_code] quiet stream after 120s, active tasks=${tasks.size}, result=${hasResult}`,
+          );
+        }, 120_000);
+        timer.unref();
+      }
+      if (
+        obj.type !== 'result' ||
+        obj.subtype !== 'success' ||
+        obj.is_error === true ||
+        obj.parent_tool_use_id != null ||
+        tasks.size > 0
+      )
+        return;
+      timer = setTimeout(() => {
+        logger.info(
+          '[harness:claude_code] recovering quiet successful result after 30s',
+        );
+        void onTimeout();
+      }, 30_000);
+      timer.unref();
+    },
+  };
 }
 
 export function parseClaudeAuthStatus(stdout: string): boolean {

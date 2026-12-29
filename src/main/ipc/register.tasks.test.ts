@@ -66,6 +66,7 @@ let workspaceId: string;
 let recorderClear: ReturnType<typeof vi.fn>;
 let pricingReady: ReturnType<typeof vi.fn>;
 let activeContextIds: Set<string>;
+let finishContext: ReturnType<typeof vi.fn>;
 let forceInterruptContext: ReturnType<typeof vi.fn>;
 let appContext: AppContext;
 
@@ -117,6 +118,7 @@ beforeEach(async () => {
   recorderClear = vi.fn(async () => undefined);
   pricingReady = vi.fn(async () => null);
   activeContextIds = new Set();
+  finishContext = vi.fn(async () => undefined);
   forceInterruptContext = vi.fn(async () => undefined);
 
   capturedHandlers.clear();
@@ -141,6 +143,7 @@ beforeEach(async () => {
       isActive: () => false,
       isContextActive: (_workspaceId: string, contextId: string) =>
         activeContextIds.has(contextId),
+      finishContext,
       forceInterruptContext,
     },
     metaHarness: {
@@ -355,6 +358,27 @@ describe('chat:clear — handler registration', () => {
     );
     expect(recorderClear).not.toHaveBeenCalled();
   });
+});
+
+it('validates manual finish ownership and requires a turn identity', async () => {
+  const context = await new ChatContextsRepo(db).create({
+    workspaceId,
+    label: 'Current',
+  });
+  const req = { workspaceId, contextId: context.id, turnId: 'current' };
+  expect(await invokeCode('turn:finishContext', { ...req, turnId: '' })).toBe(
+    'invalid_input',
+  );
+  expect(
+    await invokeCode('turn:finishContext', { ...req, workspaceId: 'other' }),
+  ).toBe('not_found');
+  expect(finishContext).not.toHaveBeenCalled();
+  expect(await invokeCode('turn:finishContext', req)).toBe('OK');
+  expect(finishContext).toHaveBeenCalledWith(
+    workspaceId,
+    context.id,
+    'current',
+  );
 });
 
 describe('chat:contexts:close — active turn cancellation', () => {

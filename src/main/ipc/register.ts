@@ -2732,6 +2732,19 @@ export function registerIpc(
   });
 
   // Manual tabs own independent turns; validate ownership before targeting one.
+  handle('turn:finishContext', async (req) => {
+    assertWorkspaceId(req.workspaceId);
+    assertChatContextId(req.contextId);
+    if (typeof req.turnId !== 'string' || !req.turnId.trim()) {
+      throw new AppError('invalid_input', 'turnId is required');
+    }
+    const context = await new ChatContextsRepo(ctx.db).get(req.contextId);
+    if (!context || context.workspaceId !== req.workspaceId) {
+      throw new AppError('not_found', 'chat context not found');
+    }
+    await ctx.harness.finishContext(req.workspaceId, req.contextId, req.turnId);
+  });
+
   handle('turn:interruptContext', async (req) => {
     assertWorkspaceId(req.workspaceId);
     assertChatContextId(req.contextId);

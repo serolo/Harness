@@ -100,6 +100,8 @@ interface LiveTurn {
   handle?: TurnHandle;
   /** Set when the user (or quit) requested an interrupt — maps the terminal to `interrupted`. */
   interrupted: boolean;
+  hasReply?: boolean;
+  finishing?: boolean;
   /** Any graceful stop request, including watchdogs, pending handle readiness. */
   stopRequested: boolean;
   /** True once the provider handle has received the interrupt request. */
@@ -465,9 +467,14 @@ export class HarnessSupervisor {
 
     // The sink the adapter pushes into: forward to the renderer, then enqueue the
     // persistence/finalize step on the per-turn write chain (order-preserving).
+    let streamEnded = false;
     const wrapped: StreamSink<AgentEvent> = {
       push: (event) => {
         if (live.terminalSeen) return;
+        if (event.kind === 'text' && event.delta.trim()) live.hasReply = true;
+        // A nonzero process exit caused by explicit Finish is expected.
+        if (live.finishing && event.kind === 'error')
+          event = { kind: 'turn_end' };
         const terminal = event.kind === 'turn_end' || event.kind === 'error';
         const effectiveEvent: AgentEvent =
           terminal && live.watchdogMessage !== undefined
@@ -538,6 +545,7 @@ export class HarnessSupervisor {
           // Restore the single-turn invariant immediately (before async finalize).
           this.registry.delete(registryKey);
           this.queueFinalization(workspaceId, live, safeEvent);
+          if (live.finishing) wrapped.end();
         } else {
           // Best-effort side-hook: persist the agent's current todo set. Fired inline
           // (synchronously) and guarded so a hook failure can never wedge the write chain
@@ -555,11 +563,19 @@ export class HarnessSupervisor {
         }
       },
       end: () => {
+        if (streamEnded) return;
+        streamEnded = true;
+        if (live.finishing && !live.terminalSeen)
+          wrapped.push({ kind: 'turn_end' });
         for (const traceEvent of closeKnowledge()) wrapped.push(traceEvent);
         sink.end();
       },
       error: (e) => {
         if (live.terminalSeen) return;
+        if (live.finishing) {
+          live.completeStop?.();
+          return;
+        }
         // Adapter-level stream failure: ensure the turn is finalized as an error.
         const safeMessage = sanitizeErrorMessage(e);
         for (const traceEvent of closeKnowledge()) {
@@ -736,6 +752,37 @@ export class HarnessSupervisor {
     return this.registry.get(this.registryKey(workspaceId))?.turnId;
   }
 
+  /** Explicit recovery only. A stale confirmation must never stop a replacement turn. */
+  async finishContext(
+    workspaceId: string,
+    contextId: string,
+    turnId: string,
+  ): Promise<void> {
+    const live = this.registry.get(this.registryKey(workspaceId, contextId));
+    if (
+      !live ||
+      live.turnId !== turnId ||
+      live.contextId !== contextId ||
+      live.workspaceId !== workspaceId ||
+      !live.hasReply ||
+      !live.handle ||
+      live.stopRequested ||
+      live.terminalSeen
+    ) {
+      throw new AppError('invalid_input', 'This turn cannot be finished.');
+    }
+    live.finishing = true;
+    this.clearWatchdogs(live);
+    logger.info('[harness] manual finish requested for turn ' + turnId);
+    try {
+      await this.stopLive(live, false, false);
+      live.completeStop?.();
+    } catch {
+      logger.warn('[harness] manual finish cleanup failed for turn ' + turnId);
+      // Keep the bounded stop deadline armed if the provider has lost its exit callback.
+    }
+  }
+
   /** Interrupt only the live turn owned by one manual chat context. */
   async interruptContext(
     workspaceId: string,
@@ -867,6 +914,7 @@ export class HarnessSupervisor {
   }
 
   private resetIdleWatchdog(live: LiveTurn, timeoutMs?: number): void {
+    if (live.finishing) return;
     if (live.idleWatchdog !== undefined) clearTimeout(live.idleWatchdog);
     const configured = timeoutMs ?? live.idleWatchdogMs;
     if (configured === undefined || configured <= 0) return;

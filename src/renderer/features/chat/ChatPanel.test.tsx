@@ -206,7 +206,11 @@ function installApi(opts: {
     }
     if (channel === 'harness:list')
       return Promise.resolve(opts.harnesses ?? HARNESS_LIST);
-    if (channel === 'turn:interrupt' || channel === 'turn:interruptContext') {
+    if (
+      channel === 'turn:finishContext' ||
+      channel === 'turn:interrupt' ||
+      channel === 'turn:interruptContext'
+    ) {
       return Promise.resolve(undefined);
     }
     if (channel === 'git:getUpstream') {
@@ -5775,7 +5779,7 @@ describe('ChatPanel streaming', () => {
     );
   });
 
-  it.each(['queue', 'stop and send', 'cancel', 'edit'] as const)(
+  it.each(['queue', 'stop and send', 'cancel', 'edit', 'finish'] as const)(
     'handles a feedback request during an active turn (%s)',
     async (action) => {
       let finish!: () => void;
@@ -5813,6 +5817,38 @@ describe('ChatPanel streaming', () => {
       fireEvent.click(screen.getByTestId('composer-send'));
       await screen.findByTestId('composer-interrupt');
       fireEvent.change(input, { target: { value: 'ready' } });
+      if (action === 'finish') {
+        const confirm = vi
+          .spyOn(window, 'confirm')
+          .mockReturnValueOnce(false)
+          .mockReturnValueOnce(true);
+        try {
+          const button = await screen.findByRole('button', {
+            name: 'Finish turn',
+          });
+          fireEvent.click(button);
+          expect(api.invoke).not.toHaveBeenCalledWith(
+            'turn:finishContext',
+            expect.anything(),
+          );
+          fireEvent.click(button);
+          expect(api.invoke).toHaveBeenCalledWith('turn:finishContext', {
+            workspaceId: 'ws1',
+            contextId: 'ctx-ws1-1',
+            turnId: 'waiting',
+          });
+          await act(async () => finish());
+          expect(
+            screen.queryByRole('button', { name: 'Finish turn' }),
+          ).not.toBeInTheDocument();
+          expect(screen.getByTestId('composer-send')).toBeEnabled();
+          expect(input).toHaveValue('ready');
+          expect(stream).toHaveBeenCalledTimes(1);
+        } finally {
+          confirm.mockRestore();
+        }
+        return;
+      }
       if (action === 'stop and send') {
         fireEvent.click(
           await screen.findByRole('button', { name: 'Stop & send' }),

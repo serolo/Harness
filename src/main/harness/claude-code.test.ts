@@ -3,12 +3,14 @@
 // Claude Code adapter as a written `.mcp.json` + a `--mcp-config` flag. Asserts
 // against `buildArgs` directly (no real `claude` spawn).
 
+import { logger } from '../logging';
 import { describe, it, expect, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { withLoginPath } from '../process/withLoginPath';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -151,7 +153,7 @@ function withoutSessionActivity(events: AgentEvent[]): AgentEvent[] {
   return events.filter((event) => event.kind !== 'session_activity');
 }
 
-function fakeSpawner(): {
+function fakeSpawner(kill?: () => void): {
   spawner: RawPtySpawner;
   emit: (chunk: string) => void;
   exit: (code: number) => void;
@@ -169,7 +171,7 @@ function fakeSpawner(): {
     onExit: (cb) => {
       exitCb = cb;
     },
-    kill: () => exitCb?.({ exitCode: 0 }),
+    kill: kill ?? (() => exitCb?.({ exitCode: 0 })),
   };
 
   return {
@@ -754,6 +756,176 @@ describe('Claude Code adapter — PTY JSON stream fallback', () => {
       { kind: 'text', delta: 'streamed' },
       { kind: 'turn_end' },
     ]);
+  });
+
+  it.each([
+    'quiet',
+    'continued',
+    'background',
+    'normal exit',
+    'nested',
+    'partial',
+    'error',
+  ] as const)(
+    'bounds the wait after a Claude result (%s)',
+    async (scenario) => {
+      vi.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+      });
+      const kill = vi.fn();
+      const fake = fakeSpawner(kill);
+      const rec = recordingSink();
+      const write = (record: object) =>
+        appendCapturedStdout(fake, JSON.stringify(record) + '\n');
+      const success = {
+        type: 'result',
+        subtype: 'success',
+        usage: { input_tokens: 10, output_tokens: 2 },
+      };
+      try {
+        await new ClaudeCodeHarness(fake.spawner).startTurn(opts([]), rec.sink);
+        await vi.advanceTimersByTimeAsync(31000);
+        expect(kill).not.toHaveBeenCalled();
+        if (scenario === 'background')
+          write({ type: 'system', subtype: 'task_started', task_id: 'agent' });
+        const resumes = scenario !== 'normal exit' && scenario !== 'quiet';
+        if (scenario === 'nested')
+          write({ ...success, parent_tool_use_id: 'child' });
+        else if (scenario === 'error')
+          write({
+            type: 'result',
+            subtype: 'error_during_execution',
+            is_error: true,
+          });
+        else if (scenario === 'partial')
+          appendCapturedStdout(
+            fake,
+            JSON.stringify(success) + '\n{"type":"assistant"',
+          );
+        else write(success);
+        await vi.advanceTimersByTimeAsync(29000);
+        expect(rec.endCount()).toBe(0);
+        if (scenario === 'normal exit') fake.exit(0);
+        if (scenario === 'continued')
+          write({
+            type: 'assistant',
+            message: {
+              role: 'assistant',
+              content: [{ type: 'text', text: 'More work' }],
+            },
+          });
+        await vi.advanceTimersByTimeAsync(2000);
+        if (resumes) {
+          expect(kill).not.toHaveBeenCalled();
+          expect(rec.endCount()).toBe(0);
+          if (scenario === 'partial') appendCapturedStdout(fake, '}\n');
+          if (scenario === 'background')
+            write({
+              type: 'system',
+              subtype: 'task_notification',
+              task_id: 'agent',
+              status: 'completed',
+            });
+          write({ ...success, usage: { input_tokens: 20, output_tokens: 4 } });
+          await vi.advanceTimersByTimeAsync(31000);
+        }
+        expect(kill).toHaveBeenCalledTimes(scenario === 'normal exit' ? 0 : 1);
+        expect(rec.endCount()).toBe(1);
+        fake.exit(1);
+        expect(rec.endCount()).toBe(1);
+        expect(
+          rec.events.filter((e) => e.kind === 'turn_end' || e.kind === 'error'),
+        ).toEqual([
+          {
+            kind: 'turn_end',
+            usage: resumes
+              ? { inputTokens: 20, outputTokens: 4 }
+              : { inputTokens: 10, outputTokens: 2 },
+          },
+        ]);
+      } finally {
+        fake.exit(0);
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(['missing result', 'server'] as const)(
+    'diagnoses a quiet %s without killing it until explicitly stopped',
+    async (scenario) => {
+      vi.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+      });
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+      const kill = vi.fn();
+      const fake = fakeSpawner(kill);
+      const rec = recordingSink();
+      try {
+        const turn = await new ClaudeCodeHarness(fake.spawner).startTurn(
+          opts([]),
+          rec.sink,
+        );
+        appendCapturedStdout(
+          fake,
+          JSON.stringify({
+            type: 'assistant',
+            message: {
+              role: 'assistant',
+              content: [{ type: 'text', text: 'private reply' }],
+            },
+          }) + '\n',
+        );
+        if (scenario === 'server') {
+          appendCapturedStdout(
+            fake,
+            '{"type":"system","subtype":"task_started","task_id":"server","task_type":"local_bash"}\n{"type":"result","subtype":"success"}\n',
+          );
+        }
+        await vi.advanceTimersByTimeAsync(121000);
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining(
+            'active tasks=' + (scenario === 'server' ? 1 : 0),
+          ),
+        );
+        expect(JSON.stringify(warn.mock.calls)).not.toContain('private reply');
+        expect(rec.endCount()).toBe(0);
+        expect(kill).not.toHaveBeenCalled();
+        await turn.interrupt();
+        expect(kill).toHaveBeenCalledOnce();
+        expect(rec.endCount()).toBe(1);
+        expect(withoutSessionActivity(rec.events)).toEqual([
+          { kind: 'text', delta: 'private reply' },
+          { kind: 'turn_end' },
+        ]);
+        expect(
+          existsSync(fake.spawnOptions()!.env!['HARNESS_AGENT_STDOUT']!),
+        ).toBe(false);
+      } finally {
+        fake.exit(0);
+        warn.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('clears stale task tracking on terminal progress without a separate notification', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+    });
+    const fake = fakeSpawner();
+    const rec = recordingSink();
+    try {
+      await new ClaudeCodeHarness(fake.spawner).startTurn(opts([]), rec.sink);
+      appendCapturedStdout(
+        fake,
+        '{"type":"system","subtype":"task_started","task_id":"job"}\n{"type":"system","subtype":"task_progress","task_id":"job","status":"completed"}\n{"type":"result","subtype":"success"}\n',
+      );
+      await vi.advanceTimersByTimeAsync(31000);
+      expect(rec.endCount()).toBe(1);
+    } finally {
+      fake.exit(0);
+      vi.useRealTimers();
+    }
   });
 
   it('waits for process exit when a successful result is followed by background-agent output', async () => {

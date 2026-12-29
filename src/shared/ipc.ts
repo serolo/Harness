@@ -1088,6 +1088,10 @@ export interface Commands {
   'update:skip': { req: void; res: void };
   'update:setAutoDownload': { req: boolean; res: void };
   'nav:workspaceVisible': { req: string | null; res: void };
+  'turn:finishContext': {
+    req: { workspaceId: string; contextId: string; turnId: string };
+    res: void;
+  };
 }
 
 export type CommandChannel = keyof Commands;

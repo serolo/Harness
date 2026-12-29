@@ -746,6 +746,69 @@ describe('HarnessSupervisor turn lifecycle', () => {
     expect(h.statusCalls.at(-1)).toBe('needs_attention');
   });
 
+  it.each(['missing exit', 'nonzero exit', 'stream error'])(
+    'finishes a visible answer with %s once, retaining the transcript',
+    async (exit) => {
+      db = openDb(join(tmpDir, 'test.db'));
+      let provider!: StreamSink<AgentEvent>;
+      const interrupt = vi.fn(async () => {
+        if (exit === 'nonzero exit')
+          provider.push({ kind: 'error', message: 'exited with code 143' });
+        if (exit === 'stream error')
+          provider.error(new AppError('harness', 'closed'));
+      });
+      const adapter = new MockHarness();
+      vi.spyOn(adapter, 'startTurn').mockImplementation(async (_opts, sink) => {
+        provider = sink;
+        return { sessionId: 'continued-session', interrupt };
+      });
+      const h = await makeHarness(db, adapter);
+      const ws = h.workspace.id;
+      const context = await new ChatContextsRepo(db).create({
+        workspaceId: ws,
+        label: 'Manual',
+      });
+      const rec = collectSink();
+      const end = vi.spyOn(rec.sink, 'end');
+      await h.supervisor.startContextTurn(ws, context.id, baseOpts, rec.sink);
+      const id = h.supervisor.getContextActiveTurnId(ws, context.id)!;
+      await expect(
+        h.supervisor.finishContext(ws, context.id, id),
+      ).rejects.toThrow();
+      provider.push({
+        kind: 'text',
+        delta: 'Answer ready. The API is still running.',
+      });
+      await expect(
+        h.supervisor.finishContext(ws, context.id, 'stale'),
+      ).rejects.toThrow();
+      await expect(
+        h.supervisor.finishContext(ws, 'sibling', id),
+      ).rejects.toThrow();
+      expect(interrupt).not.toHaveBeenCalled();
+      await h.supervisor.finishContext(ws, context.id, id);
+      await rec.done;
+      provider.push({ kind: 'turn_end' });
+      provider.end();
+      await waitUntil(() => h.statusCalls.includes('needs_attention'));
+      expect(interrupt).toHaveBeenCalledOnce();
+      expect(end).toHaveBeenCalledOnce();
+      expect(rec.events.filter((e) => e.kind === 'turn_end')).toHaveLength(1);
+      expect(h.supervisor.isContextActive(ws, context.id)).toBe(false);
+      expect(h.notify.turnDone).toHaveBeenCalledOnce();
+      const [saved] = await h.recorder.history(ws);
+      expect(saved.status).toBe('completed');
+      expect(saved.events).toContainEqual(
+        expect.objectContaining({
+          event: {
+            kind: 'text',
+            delta: 'Answer ready. The API is still running.',
+          },
+        }),
+      );
+    },
+  );
+
   it('interrupts only the targeted manual context', async () => {
     db = openDb(join(tmpDir, 'test.db'));
     const sinks = new Map<string, StreamSink<AgentEvent>>();

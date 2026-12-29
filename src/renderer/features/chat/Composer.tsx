@@ -1421,7 +1421,48 @@ export function Composer({
     files: Attachment[];
     interrupt: boolean;
   } | null>(null);
+  const [finishingId, setFinishingId] = useState<string | null>(null);
+  const [finishError, setFinishError] = useState<string | null>(null);
+  const canFinish =
+    isBusy &&
+    !queued &&
+    stopPhase === 'idle' &&
+    selectedWorkspaceId &&
+    contextId &&
+    !contextId.startsWith('task:') &&
+    latest?.status === 'streaming' &&
+    !latest.turnId.startsWith('pending:') &&
+    latest.events.some((e) => e.kind === 'text' && e.delta.trim());
+  async function finishTurn(): Promise<void> {
+    if (
+      !canFinish ||
+      !selectedWorkspaceId ||
+      !contextId ||
+      !latest ||
+      finishingId === latest.turnId
+    )
+      return;
+    if (
+      !window.confirm(
+        'Finish this turn and keep the reply as completed? This stops the agent and may stop servers or other work it started. Only finish if you have the answer you need.',
+      )
+    )
+      return;
+    setFinishingId(latest.turnId);
+    setFinishError(null);
+    try {
+      await invoke('turn:finishContext', {
+        workspaceId: selectedWorkspaceId,
+        contextId,
+        turnId: latest.turnId,
+      });
+    } catch {
+      setFinishError(latest.turnId);
+      setFinishingId(null);
+    }
+  }
   const canQueue =
+    finishingId !== latest?.turnId &&
     isBusy &&
     !disabled &&
     contextId &&
@@ -1953,6 +1994,23 @@ export function Composer({
               data-testid="composer-drop-target"
             >
               Drop files to attach
+            </div>
+          ) : null}
+          {canFinish ? (
+            <div className="flex items-center justify-end gap-2 text-xs">
+              {finishError === latest.turnId && (
+                <span role="alert">
+                  Could not finish this turn. Try again or use Stop.
+                </span>
+              )}
+              <button
+                type="button"
+                className="rounded-2 border border-border-1 px-3 py-1 font-medium text-fg-1 hover:text-accent"
+                disabled={finishingId === latest.turnId}
+                onClick={() => void finishTurn()}
+              >
+                {finishingId === latest.turnId ? 'Finishing…' : 'Finish turn'}
+              </button>
             </div>
           ) : null}
           {isBusy && (canQueue || queued) ? (

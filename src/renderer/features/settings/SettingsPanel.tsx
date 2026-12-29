@@ -2653,7 +2653,8 @@ function GithubAuthPanel({
   onLogout: () => void;
   onConnectPat: () => void;
 }): React.JSX.Element {
-  const connected = accounts.length > 0;
+  const logins = [...new Set(accounts.map((account) => account.login))];
+  const connected = logins.length > 0;
 
   return (
     <div className="py-5" data-testid="github-auth-panel">
@@ -2702,7 +2703,7 @@ function GithubAuthPanel({
                   {cli?.authenticated ? (
                     <StatusBadge tone="ok">Available</StatusBadge>
                   ) : (
-                    <StatusBadge tone="neutral">Not connected</StatusBadge>
+                    <StatusBadge tone="neutral">Unverified</StatusBadge>
                   )}
                 </div>
                 <p className="mt-2 text-sm text-fg-2">
@@ -2749,15 +2750,14 @@ function GithubAuthPanel({
         </div>
 
         {connected ? (
-          <div className="rounded-3 border border-ok bg-ok-muted p-4">
+          <div className="rounded-3 border border-border-1 bg-surface-well p-4">
             <div className="flex items-start gap-3">
-              <CheckCircle2 className="mt-0.5 h-5 w-5 text-ok" aria-hidden />
               <div>
                 <div className="text-base font-semibold text-fg-1">
-                  Connected account{accounts.length > 1 ? 's' : ''}
+                  Saved GitHub account{logins.length > 1 ? 's' : ''}
                 </div>
                 <div className="mt-1 text-sm text-fg-2">
-                  {accounts.map((account) => account.login).join(', ')}
+                  {logins.join(', ')}
                 </div>
               </div>
             </div>

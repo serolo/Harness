@@ -352,6 +352,30 @@ afterEach(() => {
   delete (window as unknown as { api?: unknown }).api;
 });
 
+vi.mock('../onboarding/OnboardingLoginTerminal', () => ({
+  OnboardingLoginTerminal: ({
+    provider,
+    method,
+    force,
+    onFinished,
+    onClose,
+  }: {
+    provider: string;
+    method: string;
+    force: boolean;
+    onFinished: (ok: boolean) => void;
+    onClose: () => void;
+  }) => (
+    <div>
+      <button onClick={() => onFinished(true)}>
+        {provider}-{method}-{String(force)}
+      </button>
+      <button onClick={() => onFinished(false)}>Fail login</button>
+      <button onClick={onClose}>Cancel login</button>
+    </div>
+  ),
+}));
+
 describe('ChatPanel interrupted work', () => {
   const interrupted: ChatHistory['turns'][number] = {
     id: 'interrupted-turn',
@@ -384,6 +408,57 @@ describe('ChatPanel interrupted work', () => {
       },
     ],
   };
+
+  const expired: typeof interrupted = {
+    ...interrupted,
+    status: 'error',
+    events: [
+      interrupted.events[0]!,
+      {
+        ...interrupted.events[1]!,
+        kind: 'error',
+        event: {
+          kind: 'error',
+          message:
+            'Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again.',
+        },
+      },
+    ],
+  };
+  it('reauthenticates Claude inline and retries only on request in the original tab', async () => {
+    const api = installApi({ history: { turns: [expired] } });
+    render(<ChatPanel workspaceId="ws1" />);
+    const login = () =>
+      screen.findByRole('button', { name: 'Sign in to Claude Code' });
+    fireEvent.click(await login());
+    fireEvent.click(screen.getByText('Cancel login'));
+    fireEvent.click(await login());
+    fireEvent.click(screen.getByText('Fail login'));
+    expect(screen.queryByText('Retry message')).toBeNull();
+    fireEvent.change(screen.getByTestId('composer-input'), {
+      target: { value: 'My draft' },
+    });
+    fireEvent.click(await login());
+    fireEvent.click(screen.getByText('claude-cli-true'));
+    expect(api.stream).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Retry message'));
+    await waitFor(() => expect(api.stream).toHaveBeenCalledTimes(1));
+    expect(api.stream.mock.calls[0]?.[1]).toMatchObject({
+      contextId: expired.contextId,
+      sessionId: expired.sessionId,
+      mode: 'plan',
+      harness: 'claude_code',
+      model: 'sonnet',
+      prompt: 'Inspect the workspace',
+    });
+    expect(screen.getByTestId('composer-input')).toHaveValue('My draft');
+  });
+  it('does not offer Claude sign-in for another provider', async () => {
+    installApi({ history: { turns: [{ ...expired, harness: 'codex' }] } });
+    render(<ChatPanel workspaceId="ws1" />);
+    await screen.findByTestId('error-card');
+    expect(screen.queryByText('Sign in to Claude Code')).toBeNull();
+  });
 
   it('waits for Resume and continues in the original chat without clearing the draft', async () => {
     const api = installApi({ history: { turns: [interrupted] } });
@@ -1578,7 +1653,8 @@ describe('ChatPanel reconstruction', () => {
       displayPrompt?: string;
       sessionId?: string | null;
     };
-    expect(turnArg.sessionId).toBeUndefined();
+    // Explicit null prevents main from picking a different tab’s latest session.
+    expect(turnArg.sessionId).toBeNull();
     expect(turnArg.displayPrompt).toBe('Continue from there');
     expect(turnArg.prompt).toContain('Original requirement');
     expect(turnArg.prompt).toContain('Earlier analysis');
@@ -5698,6 +5774,81 @@ describe('ChatPanel streaming', () => {
       ),
     );
   });
+
+  it.each(['queue', 'stop and send', 'cancel', 'edit'] as const)(
+    'handles a feedback request during an active turn (%s)',
+    async (action) => {
+      let finish!: () => void;
+      const stream = vi.fn(
+        (
+          _channel: string,
+          _arg: unknown,
+          emit: (chunk: TurnStreamChunk) => void,
+        ) => {
+          emit({
+            kind: 'started',
+            turnId: 'waiting',
+            sessionId: 'same-session',
+            mode: 'default',
+          });
+          emit({
+            kind: 'event',
+            event: {
+              kind: 'text',
+              delta: 'Reply "ready" when you are at your browser.',
+            },
+          });
+          return new Promise<void>((resolve) => {
+            finish = () => {
+              emit({ kind: 'event', event: { kind: 'turn_end' } });
+              resolve();
+            };
+          });
+        },
+      );
+      const api = installApi({ stream });
+      render(<ChatPanel workspaceId="ws1" />);
+      const input = await screen.findByTestId('composer-input');
+      fireEvent.change(input, { target: { value: 'work' } });
+      fireEvent.click(screen.getByTestId('composer-send'));
+      await screen.findByTestId('composer-interrupt');
+      fireEvent.change(input, { target: { value: 'ready' } });
+      if (action === 'stop and send') {
+        fireEvent.click(
+          await screen.findByRole('button', { name: 'Stop & send' }),
+        );
+        expect(api.invoke).toHaveBeenCalledWith('turn:interruptContext', {
+          workspaceId: 'ws1',
+          contextId: 'ctx-ws1-1',
+        });
+      } else {
+        fireEvent.keyDown(input, { key: 'Enter' });
+        expect(api.invoke).not.toHaveBeenCalledWith(
+          'turn:interruptContext',
+          expect.anything(),
+        );
+      }
+      expect(stream).toHaveBeenCalledTimes(1);
+      const cancel = await screen.findByText('Cancel reply');
+      if (action === 'cancel') fireEvent.click(cancel);
+      if (action === 'edit')
+        fireEvent.change(input, { target: { value: 'not ready' } });
+      await act(async () => finish());
+      if (action === 'cancel' || action === 'edit') {
+        expect(stream).toHaveBeenCalledTimes(1);
+        expect(input).toHaveValue(action === 'edit' ? 'not ready' : 'ready');
+      } else {
+        expect(stream).toHaveBeenCalledTimes(2);
+        expect(stream.mock.calls[1]?.[1]).toMatchObject({
+          workspaceId: 'ws1',
+          contextId: 'ctx-ws1-1',
+          sessionId: 'same-session',
+          prompt: 'ready',
+        });
+        await act(async () => finish());
+      }
+    },
+  );
 
   it('shows Stop while busy and interrupts the active manual context', async () => {
     // A stream that emits `started` then never resolves → stays busy.

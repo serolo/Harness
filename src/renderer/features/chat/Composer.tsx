@@ -808,6 +808,7 @@ export function Composer({
     }
     if (stopPhase !== 'idle') return;
     setStopPhase('stopping');
+    setQueued(null);
     void onInterrupt();
   };
   const [issueOptions, setIssueOptions] = useState<ComposerIssue[]>([]);
@@ -1409,7 +1410,77 @@ export function Composer({
     };
   }, [plusOpen]);
 
+  // Providers own one live turn per manual chat. Wait for its terminal event,
+  // not the interrupt acknowledgement, before using the normal send path.
+  const latest = turns?.at(-1);
+  const [queued, setQueued] = useState<{
+    workspace: typeof selectedWorkspaceId;
+    context: string;
+    turn: string;
+    draft: string;
+    files: Attachment[];
+    interrupt: boolean;
+  } | null>(null);
+  const canQueue =
+    isBusy &&
+    !disabled &&
+    contextId &&
+    !contextId.startsWith('task:') &&
+    latest?.status === 'streaming' &&
+    !latest.turnId.startsWith('pending:') &&
+    text.trim() !== '' &&
+    parseSlash(text.trim())?.name !== 'clear';
+
+  function queueReply(interrupt: boolean): void {
+    if (
+      !canQueue ||
+      !contextId ||
+      !latest ||
+      (queued && (!interrupt || queued.interrupt)) ||
+      stopPhase !== 'idle'
+    )
+      return;
+    const request = {
+      workspace: selectedWorkspaceId,
+      context: contextId,
+      turn: latest.turnId,
+      draft: text,
+      files: attachments,
+      interrupt,
+    };
+    setQueued(request);
+    if (interrupt) {
+      setStopPhase('stopping');
+      void Promise.resolve(onInterrupt()).catch(() => {
+        setQueued((current) => (current === request ? null : current));
+        setStopPhase('idle');
+      });
+    }
+  }
+
+  useEffect(() => {
+    if (!queued) return;
+    if (
+      queued.workspace !== selectedWorkspaceId ||
+      queued.context !== contextId ||
+      queued.turn !== latest?.turnId ||
+      queued.draft !== text ||
+      queued.files !== attachments ||
+      disabled
+    ) {
+      setQueued(null);
+      return;
+    }
+    if (isBusy) return;
+    setQueued(null);
+    if (latest.status === 'completed' || queued.interrupt) send();
+  });
+
   function send(): void {
+    if (isBusy) {
+      queueReply(false);
+      return;
+    }
     if (!canSend) return;
     const parsedSlash = parseSlash(text.trim());
     if (parsedSlash?.name === 'clear') {
@@ -1882,6 +1953,48 @@ export function Composer({
               data-testid="composer-drop-target"
             >
               Drop files to attach
+            </div>
+          ) : null}
+          {isBusy && (canQueue || queued) ? (
+            <div
+              className="flex flex-wrap items-center gap-2 border-b border-border-1 px-4 py-2 text-sm"
+              data-testid="busy-reply"
+            >
+              <span className="mr-auto text-fg-2" role="status">
+                {queued
+                  ? queued.interrupt
+                    ? 'Sending when this turn stops…'
+                    : 'Queued for this tab. Editing or switching tabs cancels it.'
+                  : 'Enter queues a reply for this chat.'}
+              </span>
+              {queued ? (
+                <button
+                  type="button"
+                  className="font-medium text-accent"
+                  onClick={() => setQueued(null)}
+                >
+                  Cancel reply
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="rounded-2 border border-border-1 px-3 py-1 text-fg-1"
+                  disabled={stopPhase !== 'idle'}
+                  onClick={() => queueReply(false)}
+                >
+                  Queue
+                </button>
+              )}
+              {!queued?.interrupt && (
+                <button
+                  type="button"
+                  className="rounded-2 bg-accent px-3 py-1 font-medium text-accent-fg"
+                  disabled={stopPhase !== 'idle'}
+                  onClick={() => queueReply(true)}
+                >
+                  Stop &amp; send
+                </button>
+              )}
             </div>
           ) : null}
           <AttachmentBar

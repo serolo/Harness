@@ -179,6 +179,38 @@ afterEach(() => {
 });
 
 describe('AppLayout deep-link navigation', () => {
+  it('reports a clicked notification workspace only while focused', async () => {
+    const { listeners, api } = installApi();
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    try {
+      render(
+        <Providers>
+          <AppLayout />
+        </Providers>,
+      );
+      act(() =>
+        listeners['nav:deepLink']?.forEach((cb) =>
+          cb({ workspaceId: 'target' }),
+        ),
+      );
+      await waitFor(() =>
+        expect(api.invoke).toHaveBeenCalledWith(
+          'nav:workspaceVisible',
+          'target',
+        ),
+      );
+      api.invoke.mockClear();
+      focus.mockReturnValue(false);
+      fireEvent(window, new Event('blur'));
+      expect(api.invoke).toHaveBeenCalledWith('nav:workspaceVisible', null);
+      focus.mockReturnValue(true);
+      fireEvent(window, new Event('focus'));
+      expect(api.invoke).toHaveBeenCalledWith('nav:workspaceVisible', 'target');
+    } finally {
+      focus.mockRestore();
+    }
+  });
+
   it('selects the workspace and keeps diff in the right pane on a nav:deepLink event', async () => {
     const { listeners } = installApi();
     render(

@@ -17,3 +17,6 @@
   reopen, reply, and thread-resolution actions must also re-check current GitHub capabilities/state.
 - GitHub's web attachment uploader has no public comment-upload equivalent. Do not upload renderer
   files into the repository or invent a storage provider for PR comments.
+- Octokit may synthesize status 500 for transport failures. Distinguish DNS errors
+  using bounded cause codes only when no HTTP response exists. Saved logins do
+  not prove the CLI is currently authenticated.

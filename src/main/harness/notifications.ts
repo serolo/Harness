@@ -27,6 +27,7 @@ export interface TurnDoneInfo {
 
 export interface NotificationServiceDeps {
   settings: SettingsService;
+  setBadge?: (count: number) => void;
   /** Route a clicked deep link (reuse `index.ts`'s handler). Optional in tests. */
   onDeepLink?: (url: string) => void;
   /** Test seam; production uses the allowlisted macOS system-sound player. */
@@ -74,7 +75,30 @@ export class NotificationService {
   private readonly onDeepLink?: (url: string) => void;
   private readonly playSound: (sound: CompletionSound) => void;
 
+  private readonly pending = new Set<string>();
+  private readonly setBadge?: (count: number) => void;
+  private visible: string | null = null;
+  private readonly live = new Map<string, Notification>();
+
+  view(workspaceId: string | null): void {
+    this.visible = workspaceId;
+    if (workspaceId !== null) this.acknowledge(workspaceId);
+  }
+
+  acknowledge(workspaceId: string): void {
+    if (this.pending.delete(workspaceId)) this.refreshBadge();
+  }
+
+  private refreshBadge(): void {
+    try {
+      this.setBadge?.(this.pending.size);
+    } catch {
+      logger.warn('[notifications] could not update Dock badge');
+    }
+  }
+
   constructor(deps: NotificationServiceDeps) {
+    this.setBadge = deps.setBadge;
     this.settings = deps.settings;
     this.onDeepLink = deps.onDeepLink;
     this.playSound = deps.playSound ?? playCompletionSound;
@@ -99,6 +123,13 @@ export class NotificationService {
       if (info.status === 'completed' && !s.onTurnComplete) return;
       if (!s.onNeedsAttention) return; // the umbrella "attention" toggle
 
+      if (
+        info.workspaceId !== this.visible &&
+        !this.pending.has(info.workspaceId)
+      ) {
+        this.pending.add(info.workspaceId);
+        this.refreshBadge();
+      }
       if (!Notification.isSupported()) {
         return;
       }
@@ -108,9 +139,18 @@ export class NotificationService {
         : statusLabel(info.status);
 
       const notification = new Notification({ title, body: info.reason });
+      // Keep native callbacks alive, bounded to the latest toast per workspace.
+      const id = info.workspaceId;
+      const release = (): void => {
+        if (this.live.get(id) === notification) this.live.delete(id);
+      };
+      this.live.set(id, notification);
+      notification.on('close', release);
+      notification.on('failed', release);
       notification.on('click', () => {
+        release();
         this.onDeepLink?.(
-          `${DEEP_LINK_SCHEME}://workspace/${info.workspaceId}`,
+          `${DEEP_LINK_SCHEME}://workspace/${encodeURIComponent(id)}`,
         );
       });
       notification.show();

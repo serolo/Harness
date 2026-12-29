@@ -1524,6 +1524,20 @@ export class GithubClient {
     if (err instanceof Error && err.name === 'AbortError') {
       return new AppError('integration', 'operation was aborted');
     }
+    // Octokit synthesizes status 500 for fetch failures without an HTTP response.
+    if (!(err as { response?: unknown } | null)?.response) {
+      let cause: unknown = err;
+      for (let depth = 0; depth < 4 && cause instanceof Object; depth++) {
+        const failure = cause as { code?: unknown; cause?: unknown };
+        if (failure.code === 'ENOTFOUND' || failure.code === 'EAI_AGAIN') {
+          return new AppError(
+            'integration',
+            'DNS lookup failed. Check your network, VPN or proxy and retry.',
+          );
+        }
+        cause = failure.cause;
+      }
+    }
     const status = this.statusOf(err);
     const message =
       status !== null

@@ -781,6 +781,25 @@ describe('GithubClient PR workspace mutations', () => {
     expect(sleep).not.toHaveBeenCalled();
   });
 
+  it('distinguishes a wrapped DNS failure from an HTTP 500', async () => {
+    const octokit = fakeOctokit();
+    octokit.request
+      .mockRejectedValueOnce({
+        status: 500,
+        cause: new TypeError('fetch failed', {
+          cause: { code: 'ENOTFOUND', message: 'private hostname' },
+        }),
+      })
+      .mockRejectedValueOnce(httpError(500, {}, 'server error'));
+    const client = makeClient(octokit);
+    await expect(client.addPrComment(42, 'comment')).rejects.toMatchObject({
+      message: 'DNS lookup failed. Check your network, VPN or proxy and retry.',
+    });
+    await expect(client.addPrComment(42, 'comment')).rejects.toThrow(
+      'GitHub API request failed (500)',
+    );
+  });
+
   it('never exposes a third-party error message that contains request secrets', async () => {
     const octokit = fakeOctokit();
     octokit.request.mockRejectedValueOnce(

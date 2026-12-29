@@ -31,6 +31,7 @@ import type { ChatContextRecord } from '@shared/models';
 import type { DiffQuery, FileDiff } from '@shared/review';
 import type { ScheduledTask } from '@shared/tasks';
 import { Transcript, transcriptScrollKey } from './Transcript';
+import { ClaudeLoginRecovery, needsClaudeLogin } from './ClaudeLoginRecovery';
 import { Composer } from './Composer';
 import { useChat } from './useChat';
 import { FilePathMenu } from './FilePathMenu';
@@ -1165,8 +1166,18 @@ export function ChatPanel({
   const isActiveContextBusy =
     activeContext !== undefined && isContextBusy(activeContext);
   const latestTurn = contextTurns.at(-1);
-  const sendFollowUp = (message: string): Promise<void> => {
-    const prepared = promptForActiveContext(message);
+  const failedMessage = latestTurn?.events
+    .find((event) => event.kind === 'user_message')
+    ?.text.split('\n\n<project_knowledge>')[0];
+  const sendFollowUp = (
+    message: string,
+    history = contextTurns,
+  ): Promise<void> => {
+    const prepared = prepareSessionRecoveryPrompt(
+      message,
+      history,
+      contextSessionId,
+    );
     return sendTurn(
       prepared.prompt,
       [],
@@ -1520,6 +1531,23 @@ export function ChatPanel({
               onHandoffPlan={(plan) => void handoffPlan(plan)}
               onForkTurn={(turnId) => forkTurn(turnId)}
             />
+            {activeContextId &&
+            !isActiveContextBusy &&
+            latestTurn &&
+            needsClaudeLogin(latestTurn) ? (
+              <ClaudeLoginRecovery
+                key={latestTurn.turnId}
+                onRetry={
+                  failedMessage?.trim() &&
+                  !latestTurn.events.some(
+                    (event) => event.kind === 'user_attachments',
+                  )
+                    ? () =>
+                        sendFollowUp(failedMessage, contextTurns.slice(0, -1))
+                    : undefined
+                }
+              />
+            ) : null}
             <WorkspaceCreationTerminal workspaceId={workspaceId} />
             <WorkspaceArchiveTerminal workspaceId={workspaceId} />
             {activeContextId && canResume(activeContextId) ? (
@@ -1608,7 +1636,7 @@ export function ChatPanel({
                   isPendingFork
                     ? (activeContext?.initialHarness ?? undefined)
                     : harness,
-                  contextSessionId,
+                  contextSessionId ?? null,
                   isPendingFork
                     ? (activeContext?.initialModel ?? undefined)
                     : model,

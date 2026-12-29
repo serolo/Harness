@@ -10,6 +10,7 @@
 // than throwing or guessing. Untrusted input (an OS-delivered URL) — reject, don't
 // interpolate.
 
+import type { BrowserWindow } from 'electron';
 import type { DeepLinkTarget } from '@shared/ipc';
 
 /** The registered protocol scheme (mirrors `DEEP_LINK_SCHEME` in index.ts). */
@@ -50,5 +51,43 @@ function decodeSegment(segment: string): string | null {
     return decodeURIComponent(segment);
   } catch {
     return null;
+  }
+}
+
+/** One app window. Hold the latest click across startup, reload or window recreation. */
+export class WorkspaceLinkRouter {
+  private pending: DeepLinkTarget | null = null;
+  private send?: (target: DeepLinkTarget) => void;
+
+  reset(): void {
+    this.send = undefined;
+  }
+
+  ready(send: (target: DeepLinkTarget) => void): void {
+    this.send = send;
+    if (this.pending) {
+      send(this.pending);
+      this.pending = null;
+    }
+  }
+
+  open(
+    target: DeepLinkTarget,
+    window:
+      | Pick<BrowserWindow, 'isMinimized' | 'restore' | 'show' | 'focus'>
+      | undefined,
+    reopen: () => void,
+  ): void {
+    if (!window) {
+      this.reset();
+      this.pending = target;
+      reopen();
+      return;
+    }
+    if (this.send) this.send(target);
+    else this.pending = target;
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
   }
 }

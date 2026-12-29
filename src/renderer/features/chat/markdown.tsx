@@ -147,6 +147,7 @@ function renderProse(
         ordered ? (
           <ol
             key={`${baseKey}-ol-${key}`}
+            start={Number.parseInt(listMatch[1], 10)}
             className="my-3 list-decimal space-y-1.5 pl-6 text-md leading-relaxed text-fg-1"
           >
             {items}

@@ -32,6 +32,14 @@ describe('githubCliAuthStatus', () => {
     });
   });
 
+  it('does not claim a timed out check means logout', async () => {
+    execaMock.mockResolvedValue({ timedOut: true, stdout: '', stderr: '' });
+    await expect(githubCliAuthStatus()).resolves.toMatchObject({
+      authenticated: false,
+      message: expect.stringContaining('Check your network'),
+    });
+  });
+
   it('distinguishes an installed but unauthenticated gh', async () => {
     execaMock.mockResolvedValue({
       failed: true,

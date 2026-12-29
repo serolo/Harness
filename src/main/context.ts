@@ -11,6 +11,7 @@
 // module's runtime graph — only their types. `AppDatabase` + `SettingsService`
 // are imported type-only per the plan's Execution Strategy note.
 
+import type { NotificationService } from './harness/notifications';
 import type { AppDatabase } from './db';
 import type { SettingsService } from './settings';
 import type { GitService } from './git';
@@ -58,6 +59,7 @@ export interface AppContext {
   db: AppDatabase;
   /** Read-only layered settings (Task 7). */
   settings: SettingsService;
+  notifications: NotificationService;
   /** Git worktree/diff/refs wrapper (Phase 1/4). */
   git: GitService;
   /** Workspace lifecycle + status machine owner (Phase 1). */

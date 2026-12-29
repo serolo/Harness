@@ -1087,6 +1087,7 @@ export interface Commands {
   'update:download': { req: void; res: void };
   'update:skip': { req: void; res: void };
   'update:setAutoDownload': { req: boolean; res: void };
+  'nav:workspaceVisible': { req: string | null; res: void };
 }
 
 export type CommandChannel = keyof Commands;

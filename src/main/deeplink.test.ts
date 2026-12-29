@@ -1,8 +1,8 @@
 // Deep-link resolver (Task E1). Valid routes → targets; everything unroutable → null.
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 
-import { resolveDeepLink } from './deeplink';
+import { resolveDeepLink, WorkspaceLinkRouter } from './deeplink';
 
 describe('resolveDeepLink — valid routes', () => {
   it('resolves a bare workspace link (the notification click-through format)', () => {
@@ -66,4 +66,32 @@ describe('resolveDeepLink — unroutable → null', () => {
   it('rejects extra path segments', () => {
     expect(resolveDeepLink('harness://workspace/ws-1/diff/extra')).toBeNull();
   });
+});
+
+it('reopens a closed window and delivers the latest click once after subscription', () => {
+  const router = new WorkspaceLinkRouter();
+  const stale = vi.fn();
+  const send = vi.fn();
+  const reopen = vi.fn();
+  router.ready(stale);
+  router.open({ workspaceId: 'a' }, undefined, reopen);
+  expect(reopen).toHaveBeenCalledOnce();
+  const window = {
+    isMinimized: () => true,
+    restore: vi.fn(),
+    show: vi.fn(),
+    focus: vi.fn(),
+  };
+  router.open({ workspaceId: 'b' }, window, reopen);
+  expect(stale).not.toHaveBeenCalled();
+  expect(window.restore).toHaveBeenCalledOnce();
+  expect(window.show).toHaveBeenCalledOnce();
+  expect(window.focus).toHaveBeenCalledOnce();
+  router.ready(send);
+  router.ready(send);
+  router.open({ workspaceId: 'c' }, window, reopen);
+  expect(send.mock.calls).toEqual([
+    [{ workspaceId: 'b' }],
+    [{ workspaceId: 'c' }],
+  ]);
 });

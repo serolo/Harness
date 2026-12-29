@@ -540,11 +540,32 @@ export function AppLayout(): React.JSX.Element {
     [navigate],
   );
 
+  // Register navigation first so main can safely deliver a queued notification.
+  useEffect(() => {
+    const report = (): void => {
+      void invoke(
+        'nav:workspaceVisible',
+        document.hasFocus() ? selectedWorkspaceId : null,
+      ).catch(() => undefined);
+    };
+    report();
+    window.addEventListener('focus', report);
+    window.addEventListener('blur', report);
+    return () => {
+      window.removeEventListener('focus', report);
+      window.removeEventListener('blur', report);
+    };
+  }, [selectedWorkspaceId]);
+
   // Act on a pending deep-link target: focus the workspace and reveal the fixed right
   // work area for diff/PR targets, then clear it so the same target doesn't re-fire.
   useEffect(() => {
     if (navTarget === null) return;
     selectWorkspace(navTarget.workspaceId);
+    if (!navTarget.pane) {
+      setSettingsOpen(false);
+      setUsageOpen(false);
+    }
     if (
       navTarget.pane === 'diff' ||
       navTarget.pane === 'pr' ||

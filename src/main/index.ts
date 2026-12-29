@@ -107,7 +107,7 @@ import {
   registerIpc,
   focusRefreshWorkspaceIds,
 } from './ipc/register';
-import { resolveDeepLink } from './deeplink';
+import { resolveDeepLink, WorkspaceLinkRouter } from './deeplink';
 import {
   NATIVE_VIEW_ROLES,
   resolveShortcuts,
@@ -462,10 +462,11 @@ async function createAppContext(): Promise<AppContext> {
     delegation: workerDelegation,
   });
 
-  // Native turn notifications; clicks route the workspace deep link (log-only nav).
+  // Keep notification clicks on the same navigation path as OS links.
   const notifications = new NotificationService({
     settings,
     onDeepLink: handleDeepLink,
+    setBadge: (count) => app.dock?.setBadge(count ? String(count) : ''),
   });
 
   // Phase 5: GitHub integration + merge-readiness checks + PR lifecycle. Constructed
@@ -937,6 +938,7 @@ async function createAppContext(): Promise<AppContext> {
     log: (message) => logger.info(message),
   });
   const ctx: AppContext = {
+    notifications,
     db,
     settings,
     git,
@@ -1015,6 +1017,17 @@ function createWindow(): BrowserWindow {
   // Phase 5: on window focus, recompute merge-readiness checks for every workspace the
   // renderer has fetched (spec §5.5).
   window.on('focus', refreshChecksOnFocus);
+  const resetNavigation = (): void => {
+    linkRouter.reset();
+    appContext?.notifications.view(null);
+  };
+  window.on('closed', resetNavigation);
+  window.webContents.on(
+    'did-start-navigation',
+    (_event, _url, inPlace, mainFrame) => {
+      if (mainFrame && !inPlace) resetNavigation();
+    },
+  );
 
   if (isDev) {
     // Dev: load from the Vite dev server so HMR works. `rendererDevUrl` is defined
@@ -1051,12 +1064,8 @@ function refreshChecksOnFocus(): void {
 
 // --- Deep link (spec §5.8) -------------------------------------------------
 
-/**
- * Handle an incoming `harness://…` deep link (spec §5.8). Resolve it to a nav target
- * and broadcast `nav:deepLink` to every open renderer (the nav store selects the
- * workspace/pane). Unroutable URLs are logged and ignored. Also focus a window so the
- * jump feels responsive even if the link arrived while the app was backgrounded.
- */
+const linkRouter = new WorkspaceLinkRouter();
+
 function handleDeepLink(url: string): void {
   logger.info(`[deep-link] received: ${url}`);
   const target = resolveDeepLink(url);
@@ -1064,17 +1073,9 @@ function handleDeepLink(url: string): void {
     logger.warn(`[deep-link] unroutable, ignoring: ${url}`);
     return;
   }
-  const windows = BrowserWindow.getAllWindows();
-  emitAll(
-    windows.map((w) => w.webContents),
-    'nav:deepLink',
-    target,
-  );
-  const [existing] = windows;
-  if (existing) {
-    if (existing.isMinimized()) existing.restore();
-    existing.focus();
-  }
+  linkRouter.open(target, BrowserWindow.getAllWindows()[0], () => {
+    if (appContext) createWindow();
+  });
 }
 
 /** Pull the first `harness://` URL out of an argv array (Windows/Linux path). */
@@ -1240,7 +1241,9 @@ if (!gotSingleInstanceLock) {
           `[shutdown] teardown failed: ${sanitizeErrorMessage(err)}`,
         ),
     );
-    registerIpc(ctx);
+    registerIpc(ctx, (sender) => {
+      linkRouter.ready((target) => emitAll([sender], 'nav:deepLink', target));
+    });
     logger.info('[startup] IPC registered');
 
     await ctx.metaHarness.recover().catch((err) => {
@@ -1261,7 +1264,7 @@ if (!gotSingleInstanceLock) {
         logger.error(`[startup] scheduler start failed: ${String(err)}`),
       );
 
-    createWindow();
+    if (!BrowserWindow.getAllWindows().length) createWindow();
     logger.info('[startup] window created');
     ctx.telemetry.capture('app launched');
 

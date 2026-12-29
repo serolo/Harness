@@ -10,6 +10,8 @@
   request must use `prepareSessionRecoveryPrompt`: replay only user/assistant text,
   preserve role boundaries, keep the recovery transcript bounded, and leave the visible
   user message unchanged. Never replay tool payloads, attachments, or file contents.
+- Preserve the first Markdown number on each ordered list. Bullets, paragraphs and
+  code blocks can split a single numbered sequence across several HTML lists.
 - Render `question_request` options as full-width, keyboard-accessible selectable rows.
   Show one question at a time with explicit Back/Next navigation, preserving answers
   between steps and exposing Submit only on the final answered step. When a provider
@@ -104,3 +106,16 @@
 - Keep the radial topology entirely on semantic color tokens (`surface-*`, `fg-*`, `border-*`,
   accent, and status colors). Do not hard-code the dark reference palette: the same routes, rings,
   icons, labels, and core must retain contrast under both root dark tokens and `data-theme=light`.
+
+## Claude login recovery
+
+Offer interactive CLI login only for the latest failed manual Claude chat with an
+authentication error. Keep login output out of the transcript. Retry requires an
+explicit click after authentication and must never silently drop attachments.
+
+## Replies during a turn
+
+Queue only on explicit submission in an active manual chat. Stop & send interrupts
+that context only. Wait for the matching turn to finish before sending once.
+Changing tabs or editing the draft cancels delivery. Never persist an automatic
+send across reloads. Keep /clear out of the queue.

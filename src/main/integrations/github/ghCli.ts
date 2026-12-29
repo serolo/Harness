@@ -44,12 +44,27 @@ export async function githubCliAuthStatus(): Promise<GithubCliAuthStatus> {
       };
     }
     const output = `${result.stdout}\n${result.stderr}`.trim();
+    if (
+      result.timedOut ||
+      /no such host|lookup .*:|i\/o timeout|network is unreachable|connection timed out/i.test(
+        output,
+      )
+    ) {
+      return {
+        available: true,
+        authenticated: false,
+        message:
+          'Could not verify GitHub CLI access. Check your network and refresh.',
+      };
+    }
     if (result.exitCode !== 0) {
       return {
         available: true,
         authenticated: false,
         login: parseLogin(output),
-        message: firstLine(output) ?? 'GitHub CLI is not authenticated.',
+        message:
+          firstLine(output) ??
+          'Could not verify GitHub CLI access. Try refreshing.',
       };
     }
     return {

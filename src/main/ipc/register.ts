@@ -1682,6 +1682,7 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
         }
         await ctx.metaHarness.assertWorkspaceAvailable(arg.id);
         await ctx.workspaces.archive(arg.id, (event) => sink.push(event));
+        ctx.notifications.acknowledge(arg.id);
         ctx.telemetry.capture('workspace archived');
         sink.end();
       } catch (error) {
@@ -2400,10 +2401,21 @@ function registerStreamControl(ctx: AppContext): void {
  * for a single-window app (called once from `whenReady`); re-registering a channel
  * would throw, which is the desired signal if it is ever called twice.
  */
-export function registerIpc(ctx: AppContext): void {
+export function registerIpc(
+  ctx: AppContext,
+  onNavReady?: (sender: IpcMainInvokeEvent['sender']) => void,
+): void {
   // Test contexts can intentionally be partial; overwrite on every registration so a
   // prior test/window cannot retain a stale reporting service.
   ipcTelemetry = ctx.telemetry;
+  handle('nav:workspaceVisible', async (id, event) => {
+    if (id !== null && (typeof id !== 'string' || !id || id.length > 256)) {
+      throw new AppError('invalid_input', 'Invalid workspace ID');
+    }
+    ctx.notifications.view(id);
+    onNavReady?.(event.sender);
+  });
+
   // app:ping — the renderer health check (flips the "IPC OK" indicator).
   handle('app:ping', async () => 'ok');
 
@@ -2688,6 +2700,7 @@ export function registerIpc(ctx: AppContext): void {
   handle('workspace:archive', async (req) => {
     await ctx.metaHarness.assertWorkspaceAvailable(req.id);
     await ctx.workspaces.archive(req.id);
+    ctx.notifications.acknowledge(req.id);
     ctx.telemetry.capture('workspace archived');
   });
   handle('workspace:restore', async (req) => {

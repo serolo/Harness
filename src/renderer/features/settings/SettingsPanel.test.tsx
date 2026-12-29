@@ -438,7 +438,10 @@ describe('SettingsPanel rendering', () => {
 
   it('offers login again and logout for an expired GitHub CLI session', async () => {
     const { api } = installApi([], EFFECTIVE, {
-      accounts: [{ id: 'gh-1', login: 'octo', kind: 'github' }],
+      accounts: [
+        { id: 'gh-1', login: 'octo', kind: 'github' },
+        { id: 'gh-2', login: 'octo', kind: 'github' },
+      ],
       cli: {
         available: true,
         authenticated: false,
@@ -449,6 +452,8 @@ describe('SettingsPanel rendering', () => {
     render(<SettingsPanel />);
 
     fireEvent.click(await screen.findByTestId('settings-nav-git'));
+    expect(await screen.findByText('Saved GitHub account')).toBeTruthy();
+    expect(screen.getByText('octo')).toBeTruthy();
     fireEvent.click(
       await screen.findByRole('button', { name: 'Log in again' }),
     );

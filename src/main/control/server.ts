@@ -30,6 +30,7 @@ import {
 } from './monitor';
 import { questionMethods, questionResponses } from './questionsProtocol';
 import { createBatches, type BatchOptions } from './batches';
+import { isJiraError, jiraGuidance } from './batchDiagnostics';
 import { batchMethods } from './batchManifest';
 const operations = { ...chatMethods, ...actionMethods, ...questionMethods };
 const responses = {
@@ -825,15 +826,16 @@ export function createControlServer(options: Options) {
                 (error instanceof Error && error.message === 'invalid_input')
               ? 'invalid_request'
               : error instanceof Error &&
-                  [
-                    'not_found',
-                    'conflict',
-                    'denied',
-                    'unsupported_capability',
-                    'persistence_failed',
-                    'outcome_unknown',
-                    'unavailable',
-                  ].includes(error.message)
+                  (isJiraError(error.message) ||
+                    [
+                      'not_found',
+                      'conflict',
+                      'denied',
+                      'unsupported_capability',
+                      'persistence_failed',
+                      'outcome_unknown',
+                      'unavailable',
+                    ].includes(error.message))
                 ? error.message
                 : 'execution_failed';
       if (features.includes(method)) audit(code);
@@ -848,7 +850,9 @@ export function createControlServer(options: Options) {
           id.safeParse(error.activeTurnId).success
             ? { activeTurnId: error.activeTurnId }
             : {}),
-          message: code.replaceAll('_', ' '),
+          message: isJiraError(code)
+            ? jiraGuidance[code]
+            : code.replaceAll('_', ' '),
           retryable: code === 'unavailable',
         },
       };

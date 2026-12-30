@@ -582,3 +582,21 @@ describe('batch question recovery', () => {
     );
   });
 });
+
+it('preserves safe Jira remediation without starting an agent', async () => {
+  const f = fixture();
+  f.createWorkspace.mockRejectedValueOnce(new Error('jira_cli_missing'));
+  const run = await f.start({ items: [jira(1)] });
+  await vi.waitFor(async () =>
+    expect(await f.call('status', run)).toMatchObject({
+      items: [
+        {
+          status: 'failed',
+          error: 'jira_cli_missing',
+          remediation: expect.stringContaining('Install Atlassian CLI'),
+        },
+      ],
+    }),
+  );
+  expect(f.child).not.toHaveBeenCalled();
+});

@@ -800,6 +800,27 @@ describe.skipIf(process.platform === 'win32')(
       expect(workspaces).toHaveBeenCalledTimes(1);
     });
 
+    it('returns actionable ACLI guidance through the Desktop socket', async () => {
+      const { token } = (
+        await request('pair', { ...pair, scopes: ['workspace'] })
+      ).data!;
+      workspaces.mockRejectedValueOnce(new Error('jira_auth_required'));
+      expect(
+        await request(
+          'workspace.create',
+          { projectId: 'p1', jira: 'EX-3', setup: [] },
+          token,
+          'jira-auth',
+        ),
+      ).toMatchObject({
+        ok: false,
+        error: {
+          code: 'jira_auth_required',
+          message: expect.stringContaining('acli jira auth login --web'),
+        },
+      });
+    });
+
     // The Rust CI job supplies its debug binary; ordinary npm tests need no local Rust toolchain.
     it.runIf(cli)(
       'speaks to the native Rust CLI using a disposable HOME',
@@ -823,6 +844,14 @@ describe.skipIf(process.platform === 'win32')(
           ok: true,
           requestId: 'req1',
           data: { host: 'electron', paired: false },
+        });
+        expect(JSON.parse(stdout).data).not.toHaveProperty('automation');
+        const diagnostic = await run('doctor', '--automation');
+        expect(JSON.parse(diagnostic.stdout).data.automation).toMatchObject({
+          readTools: [],
+          writeTools: [],
+          clientApproval: 'unknown',
+          guidance: expect.stringContaining('pair'),
         });
         await expect(run('project', 'list')).rejects.toMatchObject({ code: 3 });
         await expect(

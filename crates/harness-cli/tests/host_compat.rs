@@ -1006,3 +1006,16 @@ fn batch_commands_bind_exact_plan_and_run_ids_without_falling_back_to_tauri() {
     );
     assert_output(&out, 7);
 }
+
+#[test]
+fn automation_doctor_negotiates_scopes_without_changing_default_doctor() {
+    let result = Profile::new().serve(
+        &["doctor", "--automation"],
+        "doctor",
+        json!({"includeScopes":true}),
+        None,
+    );
+    let data = &assert_output(&result, 0)["data"];
+    assert_eq!(data["automation"]["clientApproval"], "unknown");
+    assert_eq!(data["automation"]["writeTools"], json!([]));
+}

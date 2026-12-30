@@ -77,7 +77,12 @@ function loadNodePty(): Promise<NodePtyModule> {
 
 // Scope restrictions to this CLI request. Concurrent Desktop operations keep
 // their own Git settings, including the EBADF retry path.
-const restrictedGit = new AsyncLocalStorage<boolean>();
+const restrictedGit = new AsyncLocalStorage<true | 'local'>();
+// Local object inspection must never contact a promisor remote, including on
+// older Apple Git and on the PTY retry path. An empty allowlist denies all transports.
+export function withLocalGit<T>(operation: () => T): T {
+  return restrictedGit.run('local', operation);
+}
 export function withRestrictedGit<T>(operation: () => T): T {
   return restrictedGit.run(true, operation);
 }
@@ -124,7 +129,8 @@ export function gitExeca(
       ...options,
       env: {
         ...options.env,
-        GIT_ALLOW_PROTOCOL: 'https:ssh',
+        GIT_ALLOW_PROTOCOL:
+          restrictedGit.getStore() === 'local' ? '' : 'https:ssh',
         GIT_TERMINAL_PROMPT: '0',
         GIT_SSH_COMMAND: '/usr/bin/ssh -o BatchMode=yes',
         GIT_CONFIG_NOSYSTEM: '1',
@@ -611,16 +617,19 @@ async function missingCheckoutObjects(
   signal: AbortSignal,
 ): Promise<string[]> {
   const options = { env: REPAIR_ENV, cancelSignal: signal };
-  try {
-    await gitExeca(
-      ['-C', repoPath, '--no-replace-objects', 'cat-file', '-e', objectId],
-      options,
-    );
-  } catch (error) {
-    if ((error as { exitCode?: unknown } | null)?.exitCode === 1)
-      return [objectId];
-    throw error;
-  }
+  const missing = async (oid: string) => {
+    try {
+      await gitExeca(
+        ['-C', repoPath, '--no-replace-objects', 'cat-file', '-e', oid],
+        options,
+      );
+      return false;
+    } catch (error) {
+      if ((error as { exitCode?: unknown } | null)?.exitCode === 1) return true;
+      throw error;
+    }
+  };
+  if (await missing(objectId)) return [objectId];
   const commit = await gitExeca(
     ['-C', repoPath, 'cat-file', 'commit', objectId],
     options,
@@ -632,6 +641,9 @@ async function missingCheckoutObjects(
       'Git could not determine the workspace checkout tree.',
     );
   }
+  // Apple Git 2.39 aborts rev-list before --missing=print can report a
+  // missing starting tree. Repair that tree before walking its children.
+  if (await missing(tree)) return [tree];
   const { stdout } = await gitExeca(
     [
       '-C',

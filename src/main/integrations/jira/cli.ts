@@ -386,12 +386,15 @@ export function normalizeJiraCloudSite(value: string): string | undefined {
 async function requireAuthenticatedStatus(): Promise<JiraCliStatus> {
   const status = await jiraCliStatus();
   if (!status.available) {
-    throw new AppError('integration', 'Atlassian CLI is not installed');
+    throw new AppError('integration', 'Atlassian CLI is not installed', {
+      reason: 'jira_cli_missing',
+    });
   }
   if (!status.authenticated || !status.site) {
     throw new AppError(
       'integration',
       'Atlassian CLI is not authenticated with Jira',
+      { reason: 'jira_auth_required' },
     );
   }
   return status;
@@ -426,13 +429,17 @@ async function run(
       shell: false,
     });
     if (isNotFound(result)) {
-      throw new AppError('integration', 'Atlassian CLI is not installed');
+      throw new AppError('integration', 'Atlassian CLI is not installed', {
+        reason: 'jira_cli_missing',
+      });
     }
     return { exitCode: result.exitCode ?? 1, stdout: result.stdout };
   } catch (error) {
     if (error instanceof AppError) throw error;
     if (isNotFound(error)) {
-      throw new AppError('integration', 'Atlassian CLI is not installed');
+      throw new AppError('integration', 'Atlassian CLI is not installed', {
+        reason: 'jira_cli_missing',
+      });
     }
     throw new AppError('integration', `Could not ${action}`);
   }

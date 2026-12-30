@@ -38,7 +38,11 @@ enum Action {
     /// Serve approved Harness tools over MCP stdio. Pair separately with harness pair.
     Mcp,
     /// Check Desktop connectivity and pairing
-    Doctor,
+    Doctor {
+        /// Show scoped MCP tools and noninteractive Codex approval guidance
+        #[arg(long)]
+        automation: bool,
+    },
     /// Request access. Compare the code on stderr with Desktop before approving.
     Pair {
         #[arg(long, default_value = "Harness CLI")]
@@ -111,7 +115,14 @@ impl Action {
     fn params(self) -> Result<(Method, Value), Failure> {
         Ok(match self {
             Self::Mcp => unreachable!("MCP owns stdio and does not issue a CLI request"),
-            Self::Doctor => (Method::Doctor, json!({})),
+            Self::Doctor { automation } => (
+                Method::Doctor,
+                if automation {
+                    json!({"includeScopes":true})
+                } else {
+                    json!({})
+                },
+            ),
             Self::Pair {
                 label,
                 scopes,
@@ -168,6 +179,7 @@ impl Action {
 }
 
 async fn run(args: Args, id: &str) -> Result<Value, Failure> {
+    let automation = matches!(args.action, Action::Doctor { automation: true });
     let (method, params) = args.action.params()?;
     let request = Request {
         version: VERSION,
@@ -219,6 +231,15 @@ async fn run(args: Args, id: &str) -> Result<Value, Failure> {
     )
     .await?;
     if method == Method::Doctor {
+        if automation {
+            let doctor = serde_json::from_value(data.clone()).map_err(|_| Failure {
+                code: "incompatible".into(),
+                message: "Invalid Desktop response".into(),
+                retryable: false,
+                active_turn_id: None,
+            })?;
+            data["automation"] = harness_mcp::automation_report(&doctor);
+        }
         data["cliVersion"] = json!(env!("CARGO_PKG_VERSION"));
         data["executable"] = json!(
             env::current_exe()

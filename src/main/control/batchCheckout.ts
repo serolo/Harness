@@ -1,22 +1,33 @@
 import type { AppContext } from '../context';
 import { ProjectsRepo } from '../db/repos/projects';
-import { gitExeca, withRestrictedGit } from '../git';
+import { gitExeca, withLocalGit } from '../git';
 import type { BatchItem } from './batchManifest';
-import { configGuidance } from './batchDiagnostics';
+import { configGuidance, jiraGuidance } from './batchDiagnostics';
 
 // Resolve exactly once. The caller checks out this commit so a moving ref cannot
 // swap in a different tree between inspection and worktree creation.
 export async function preflightBatchCheckout(repoPath: string, ref: string) {
+  const local = (args: string[]) =>
+    withLocalGit(() => gitExeca(args, { timeout: 3000, maxBuffer: 4096 }));
+  let flags = ['--no-lazy-fetch'];
   const inspect = (args: string[]) =>
-    withRestrictedGit(() =>
-      gitExeca(['--no-lazy-fetch', '-C', repoPath, ...args], {
-        timeout: 3000,
-        maxBuffer: 4096,
-      }),
-    );
+    local([...flags, '-C', repoPath, ...args]);
   let commit: string;
   let incompatible: boolean;
   try {
+    // Probe outside the repository. Never retry a failed object lookup with
+    // weaker settings. Older Git can inspect complete repositories offline.
+    try {
+      await local([...flags, '--version']);
+    } catch (error) {
+      if (!(
+        error instanceof Error &&
+        'exitCode' in error &&
+        error.exitCode === 129
+      ))
+        throw error;
+      flags = [];
+    }
     commit = (
       await inspect([
         'rev-parse',
@@ -42,11 +53,18 @@ export async function preflightBatchCheckout(repoPath: string, ref: string) {
 }
 
 export async function batchCheckoutWarnings(
-  ctx: Pick<AppContext, 'db'>,
+  ctx: Pick<AppContext, 'db'> & { jira: Pick<AppContext['jira'], 'status'> },
   items: readonly BatchItem[],
 ) {
   const projects = new ProjectsRepo(ctx.db);
   const warnings: string[] = [];
+  let jiraWarning = '';
+  if (items.some((item) => 'jira' in item.source)) {
+    const status = await ctx.jira.status();
+    if (!status.available) jiraWarning = jiraGuidance.jira_cli_missing;
+    else if (!status.authenticated || !status.site)
+      jiraWarning = jiraGuidance.jira_auth_required;
+  }
   const cache = new Map<string, string>();
   for (const item of items) {
     // PR heads require remote confirmation. Planning is deliberately local only.
@@ -75,7 +93,9 @@ export async function batchCheckoutWarnings(
         );
       }
     }
-    const warning = cache.get(key);
+    const warning = ['jira' in item.source ? jiraWarning : '', cache.get(key)]
+      .filter(Boolean)
+      .join(' ');
     if (warning) warnings.push(item.id + ': ' + warning);
   }
   return warnings;

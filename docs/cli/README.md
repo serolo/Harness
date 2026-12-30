@@ -137,6 +137,19 @@ codex mcp add harness -- "$HARNESS" mcp
 codex mcp list
 ```
 
+#### Noninteractive Codex
+
+Run `harness doctor --automation --json` to see the read and write tools available to the current pairing. The report checks Desktop features and scopes. It cannot inspect the invoking client's approval policy. If Codex reports that interactive approval is unavailable, check chat history before retrying. Prefer an interactive session for writes.
+
+For a trusted one-off invocation with the server registered as `harness`, limit Codex to the tools you need and authorize only the specific write. Replace CHAT_ID with the intended test chat. The message can start an agent with project permissions. Desktop still asks you to confirm it.
+
+```sh
+codex exec --ephemeral --sandbox read-only \
+  -c 'mcp_servers.harness.enabled_tools=["send_message","get_turn"]' \
+  -c 'mcp_servers.harness.tools.send_message.approval_mode="approve"' \
+  'Use Harness MCP to send "Reply only OK, no tools or edits" once to CHAT_ID and check its turn status.'
+```
+
 ### Other stdio clients
 
 For clients using the mcpServers configuration format, replace the example path with your own. Use a literal absolute path since GUI clients may skip shell expansion.
@@ -181,6 +194,10 @@ Reuse the same `requestId` and identical arguments when retrying a mutation. Use
 - **Unpaired, expired or revoked.** Run `harness doctor --json`, pair again from Terminal and reconnect the client. Restart clients that cache tool lists.
 - **Missing tools or access denied.** Discovery includes only methods supported by the host and granted to the profile. Check project access and the separate grants above. Desktop checks each request again.
 - **Incompatible host.** Upgrade Desktop and reinstall its bundled launcher together. The read-only Tauri development fixture does not issue real grants.
+
+## Jira readiness
+
+Desktop uses its own Atlassian CLI session. A Jira connection in Codex alone does not provide it. For `jira_cli_missing`, install ACLI on the Desktop host and restart Harness. For `jira_auth_required`, run `acli jira auth login --web` and check the site in Settings → Integrations. For `jira_lookup_failed`, check the issue key, site, connectivity and permissions. Batch plans warn about missing login or installation and recheck when resolving the issue.
 
 ## Run a batch
 
@@ -245,4 +262,4 @@ Run `harness run resume --run "$RUN_ID"` when an answer finishes. Ready branches
 
 ### Checkout compatibility
 
-Review the warnings in the plan before starting. Desktop checks local Git sources during planning and inspects the resolved commit again before checkout. A PR head is inspected after approval. An item with `codex_project_config` cannot run in isolation. Choose a compatible source or review the repository manually. Keep the project's configuration intact. If you see `checkout_unverified`, check the base ref, local objects and Git support for `--no-lazy-fetch`. The item’s `remediation` field gives the next step.
+Review the warnings in the plan before starting. Desktop checks local Git sources during planning and inspects the resolved commit again before checkout. A PR head is inspected after approval. An item with `codex_project_config` cannot run in isolation. Choose a compatible source or review the repository manually. Keep the project's configuration intact. If you see `checkout_unverified`, check the base ref and fetch missing objects before retrying. Inspection denies all transports, including on older Apple Git without `--no-lazy-fetch`. Use a complete local clone. The item’s `remediation` field gives the next step.

@@ -6,6 +6,7 @@ import type {
   Workspace,
   WorkspaceSetupStep,
 } from '@shared/models';
+import { AppError } from '@shared/errors';
 import type { WorkspaceJiraIssue } from '@shared/jira';
 import type { AppContext } from '../context';
 import { assertNoGitFilters, gitExeca, withRestrictedGit } from '../git';
@@ -87,7 +88,20 @@ async function create(
   let expectedSha: string | undefined;
   if (jira) {
     progress('Resolving Jira issue');
-    const resolved = await ctx.jira.getIssue(jira);
+    const resolved = await ctx.jira.getIssue(jira).catch((error: unknown) => {
+      if (!(error instanceof AppError) || error.code !== 'integration')
+        throw error;
+      const details = error.details;
+      const reason =
+        details && typeof details === 'object' && 'reason' in details
+          ? details.reason
+          : undefined;
+      throw new Error(
+        reason === 'jira_cli_missing' || reason === 'jira_auth_required'
+          ? reason
+          : 'jira_lookup_failed',
+      );
+    });
     issue = ctx.jira.associationForCreate(resolved);
     req.sourceKind = 'jira_issue';
     req.sourceRef = resolved.key;

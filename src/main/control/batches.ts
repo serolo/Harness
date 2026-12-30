@@ -3,7 +3,7 @@ import { lstatSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { markBatchChat } from './batchOwnership';
-import { batchRemediation } from './batchDiagnostics';
+import { batchRemediation, isJiraError } from './batchDiagnostics';
 import { digest, manifestSchema, type BatchItem } from './batchManifest';
 export type { BatchItem } from './batchManifest';
 
@@ -330,15 +330,16 @@ export function createBatches(options: BatchOptions) {
           row.status = 'failed';
           row.error =
             error instanceof Error &&
-            [
-              'denied',
-              'conflict',
-              'unsupported_capability',
-              'codex_project_config',
-              'checkout_unverified',
-              'not_found',
-              'outcome_unknown',
-            ].includes(error.message)
+            (isJiraError(error.message) ||
+              [
+                'denied',
+                'conflict',
+                'unsupported_capability',
+                'codex_project_config',
+                'checkout_unverified',
+                'not_found',
+                'outcome_unknown',
+              ].includes(error.message))
               ? error.message
               : 'execution_failed';
           if (r.manifest.failurePolicy === 'fail-fast')

@@ -570,6 +570,8 @@ describe('WorkspaceManager.create', () => {
       code: 'conflict',
     });
     expect(await workspacesRepo.listByProject(projectId)).toEqual([]);
+    // Git installations without hook templates do not create this directory.
+    mkdirSync(join(sourceRepoPath, '.git', 'hooks'), { recursive: true });
     const hook = join(sourceRepoPath, '.git', 'hooks', 'post-checkout');
     writeFileSync(hook, '#!/bin/sh\ntouch hook-ran\n', { mode: 0o755 });
     await execa('git', [
@@ -1491,26 +1493,35 @@ describe('batch checkout preflight', () => {
       access: 'read-only',
     } as const;
     const before = await git('worktree', 'list', '--porcelain');
-    const warnings = await batchCheckoutWarnings({ db }, [
-      { ...item, dependsOn: [], source: { jira: 'DEMO-1' } },
+    const warnings = await batchCheckoutWarnings(
       {
-        ...item,
-        id: 'clean',
-        dependsOn: [],
-        source: { base: 'compatible', branch: 'review' },
+        db,
+        jira: {
+          status: async () => ({ available: false, authenticated: false }),
+        },
       },
-      {
-        ...item,
-        id: 'missing',
-        dependsOn: [],
-        source: { base: 'unknown', branch: 'check' },
-      },
-    ]);
+      [
+        { ...item, dependsOn: [], source: { jira: 'DEMO-1' } },
+        {
+          ...item,
+          id: 'clean',
+          dependsOn: [],
+          source: { base: 'compatible', branch: 'review' },
+        },
+        {
+          ...item,
+          id: 'missing',
+          dependsOn: [],
+          source: { base: 'unknown', branch: 'check' },
+        },
+      ],
+    );
     expect(warnings).toEqual([
       expect.stringContaining('inspect:'),
       expect.stringContaining('missing:'),
     ]);
     expect(warnings[0]).toContain('.codex/config.toml');
+    expect(warnings[0]).toContain('Install Atlassian CLI');
     expect(warnings.join('')).not.toContain('private configuration');
     expect(await git('worktree', 'list', '--porcelain')).toBe(before);
     expect(await git('status', '--porcelain')).toBe('');
@@ -1586,17 +1597,25 @@ describe('batch checkout preflight', () => {
       await git('rev-parse', 'HEAD'),
     );
     const before = await git('worktree', 'list', '--porcelain');
-    const warnings = await batchCheckoutWarnings({ db }, [
+    const warnings = await batchCheckoutWarnings(
       {
-        id: 'linked',
-        projectId,
-        provider: 'codex',
-        instructions: 'Review',
-        access: 'read-only',
-        dependsOn: [],
-        source: { base: 'linked', branch: 'review' },
+        db,
+        jira: {
+          status: async () => ({ available: false, authenticated: false }),
+        },
       },
-    ]);
+      [
+        {
+          id: 'linked',
+          projectId,
+          provider: 'codex',
+          instructions: 'Review',
+          access: 'read-only',
+          dependsOn: [],
+          source: { base: 'linked', branch: 'review' },
+        },
+      ],
+    );
     expect(warnings).toEqual([expect.stringContaining('.codex symlink')]);
     await expect(
       buildManager('').create(

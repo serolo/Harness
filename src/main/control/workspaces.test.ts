@@ -7,6 +7,9 @@ import { removeTestDirectory } from '../test-utils';
 import type * as Register from '../ipc/register';
 import type { AppContext } from '../context';
 import { ProjectsRepo } from '../db/repos/projects';
+import { AppError } from '@shared/errors';
+import { preflightBatchCheckout, batchCheckoutWarnings } from './batchCheckout';
+import { gitExeca, withLocalGit } from '../git';
 import { controlWorkspaces } from './workspaces';
 
 vi.mock('electron', () => ({
@@ -160,6 +163,45 @@ describe('external workspace operations', () => {
     ).rejects.toThrow('conflict');
     expect(workspaces.create).toHaveBeenCalledTimes(1);
   });
+  it.each(['jira_cli_missing', 'jira_auth_required', 'jira_lookup_failed'])(
+    'returns only safe Jira failure %s',
+    async (reason) => {
+      const { run, jira, workspaces } = host();
+      jira.getIssue.mockRejectedValueOnce(
+        new AppError('integration', 'private ACLI output', { reason }),
+      );
+      await expect(
+        run('create', { projectId, jira: 'EX-3' }),
+      ).rejects.toMatchObject({ message: reason });
+      expect(workspaces.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it('warns once per Jira item, probing ACLI only once and keeping the 16-item limit', async () => {
+    host();
+    const status = vi.fn(async () => ({
+      available: false,
+      authenticated: false,
+    }));
+    const warnings = await batchCheckoutWarnings(
+      { jira: { status } } as unknown as AppContext,
+      Array.from({ length: 16 }, (_, i) => ({
+        id: 'job' + i,
+        projectId,
+        source: { jira: 'EX-' + (i + 1) },
+        provider: 'codex',
+        access: 'read-only',
+        instructions: 'test',
+        dependsOn: [],
+      })),
+    );
+    expect(status).toHaveBeenCalledOnce();
+    expect(warnings).toHaveLength(16);
+    expect(warnings.every((w) => w.includes('Install Atlassian CLI'))).toBe(
+      true,
+    );
+  });
+
   it('uses server-resolved Jira provenance and stops before checkout on expired credentials', async () => {
     const { run, jira, workspaces } = host();
     jira.getIssue.mockRejectedValueOnce(new Error('expired'));
@@ -302,4 +344,44 @@ describe('external workspace operations', () => {
       removeTestDirectory(root);
     }
   });
+});
+
+it('pins a local commit on older Git, denies fetch transports and still rejects Codex configuration', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'harness-offline-'));
+  const git = (...args: string[]) => execa('git', ['-C', root, ...args]);
+  try {
+    await git('init', '-b', 'main');
+    const commit = () =>
+      git(
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.invalid',
+        '-c',
+        'commit.gpgsign=false',
+        'commit',
+        '--allow-empty',
+        '-m',
+        'test',
+      );
+    await commit();
+    const sha = (await git('rev-parse', 'HEAD')).stdout;
+    await expect(preflightBatchCheckout(root, 'main')).resolves.toBe(sha);
+    await expect(preflightBatchCheckout(root, 'missing')).rejects.toThrow(
+      'checkout_unverified',
+    );
+    await expect(
+      withLocalGit(() => gitExeca(['ls-remote', root])),
+    ).rejects.toThrow(/not allowed/);
+    mkdirSync(join(root, '.codex'));
+    writeFileSync(join(root, '.codex', 'config.toml'), '');
+    await git('add', '-f', '.codex/config.toml');
+    await commit();
+    await expect(preflightBatchCheckout(root, 'main')).rejects.toThrow(
+      'codex_project_config',
+    );
+    await expect(preflightBatchCheckout(root, sha)).resolves.toBe(sha);
+  } finally {
+    removeTestDirectory(root);
+  }
 });

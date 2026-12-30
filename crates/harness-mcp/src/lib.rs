@@ -40,6 +40,15 @@ fn guidance(code: &str) -> &'static str {
         "unsupported_capability" | "incompatible" => {
             "Update Harness Desktop and reinstall its matching CLI."
         }
+        "jira_cli_missing" => {
+            "Install Atlassian CLI (acli) on the Desktop host and restart Harness."
+        }
+        "jira_auth_required" => {
+            "Run acli jira auth login --web on the Desktop host and verify the site in Settings → Integrations."
+        }
+        "jira_lookup_failed" => {
+            "Check the Jira issue key, active site, network and issue permissions in Harness Desktop."
+        }
         "unavailable" => "Open Harness Desktop and enable CLI access.",
         "invalid_request" | "invalid_input" | "frame_too_large" => {
             "Check the tool's input schema and size limits."
@@ -94,6 +103,34 @@ fn available(entry: &Entry, doctor: &Doctor) -> bool {
             Method::RunStart | Method::RunResume | Method::RunRetry
         ) || ["workspace", "chat", "submit"].into_iter().all(granted))
         && doctor.features.iter().any(|f| json!(entry.method) == *f)
+}
+
+/// Report only capabilities advertised by the host and granted to this client.
+/// Approval policy belongs to the invoking client and cannot be inferred here.
+pub fn automation_report(doctor: &Doctor) -> Value {
+    let mut read = Vec::new();
+    let mut write = Vec::new();
+    if doctor.paired {
+        for entry in registry::tools()
+            .into_iter()
+            .filter(|e| available(e, doctor))
+        {
+            let list = if entry.read_only {
+                &mut read
+            } else {
+                &mut write
+            };
+            list.push(entry.tool.name.to_string());
+        }
+    }
+    let advice = if !doctor.paired || doctor.scopes.is_empty() {
+        "Enable Desktop access and pair outside MCP with the required scopes."
+    } else if !write.iter().any(|name| name == "send_message") {
+        "Sending requires the submit scope and Desktop support for chat.send."
+    } else {
+        "Noninteractive codex exec cannot prompt for tool approval. Use interactive Codex or explicitly approve only send_message for a trusted invocation. Desktop confirmation still applies."
+    };
+    json!({"readTools":read,"writeTools":write,"clientApproval":"unknown","guidance":advice})
 }
 
 impl Desktop {
@@ -270,5 +307,49 @@ pub async fn serve(profile: String, start: bool) -> Result<(), &'static str> {
     match service.waiting().await {
         Ok(rmcp::service::QuitReason::Closed | rmcp::service::QuitReason::Cancelled) => Ok(()),
         _ => Err("Transport failed."),
+    }
+}
+
+#[cfg(test)]
+mod diagnostics {
+    use super::*;
+    #[test]
+    fn noninteractive_advice_requires_both_capability_and_scope() {
+        let mut host = Doctor {
+            version: "1".into(),
+            host: "electron".into(),
+            instance_id: "test".into(),
+            paired: true,
+            scopes: vec!["submit".into()],
+            features: vec!["chat.send".into()],
+        };
+        let report = automation_report(&host);
+        assert_eq!(report["writeTools"], json!(["send_message"]));
+        assert!(
+            report["guidance"]
+                .as_str()
+                .unwrap()
+                .contains("Desktop confirmation")
+        );
+        host.scopes.clear();
+        assert_eq!(automation_report(&host)["writeTools"], json!([]));
+        host.scopes.push("submit".into());
+        host.features.clear();
+        assert_eq!(automation_report(&host)["writeTools"], json!([]));
+    }
+
+    #[test]
+    fn jira_errors_offer_static_recovery_without_host_output() {
+        for (code, hint) in [
+            ("jira_cli_missing", "Install"),
+            ("jira_auth_required", "auth login"),
+            ("jira_lookup_failed", "permissions"),
+        ] {
+            let mut err = failure(code);
+            err.message = "secret diagnostic".into();
+            let response = serde_json::to_string(&result(Err(err), None)).unwrap();
+            assert!(response.contains(hint));
+            assert!(!response.contains("secret diagnostic"));
+        }
     }
 }

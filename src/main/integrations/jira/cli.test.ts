@@ -642,3 +642,23 @@ describe('Jira ACLI boundary', () => {
     });
   });
 });
+
+it('classifies Jira readiness before looking up an issue', async () => {
+  execaMock
+    .mockReset()
+    .mockResolvedValueOnce({ code: 'ENOENT', stdout: '', stderr: '' });
+  await expect(getJiraIssue('TEAM-123')).rejects.toMatchObject({
+    details: { reason: 'jira_cli_missing' },
+  });
+  execaMock
+    .mockResolvedValueOnce({ exitCode: 0, stdout: '1', stderr: '' })
+    .mockResolvedValueOnce({
+      exitCode: 1,
+      stdout: '',
+      stderr: 'private details',
+    });
+  await expect(getJiraIssue('TEAM-123')).rejects.toMatchObject({
+    details: { reason: 'jira_auth_required' },
+  });
+  expect(execaMock).toHaveBeenCalledTimes(3);
+});

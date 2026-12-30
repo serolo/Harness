@@ -26,6 +26,7 @@ import { TurnDivider } from './TurnDivider';
 import { LimitResumeOffer } from './LimitResumeOffer';
 import { UserMessage } from './UserMessage';
 import { UserAttachments } from './UserAttachments';
+import { conversationalQuestions } from '@shared/questionAnswers';
 import { recoverQuestions } from './recoverQuestions';
 import { QuestionCard } from './QuestionCard';
 import { PermissionCard } from './PermissionCard';
@@ -48,20 +49,7 @@ import {
 } from '@renderer/features/github/prPresentation';
 import { jiraStatusPresentation } from '@renderer/features/jira/statusPresentation';
 
-function visibleUserText(text: string): string {
-  const marker = text.indexOf('\n\n<project_knowledge>');
-  return marker >= 0 ? text.slice(0, marker).trimEnd() : text;
-}
-
-function visibleModelText(text: string): string {
-  return text
-    .replace(
-      /<harness_knowledge_proposal>[\s\S]*?<\/harness_knowledge_proposal>/g,
-      '',
-    )
-    .replace(/<harness_knowledge_proposal>[\s\S]*$/g, '')
-    .trimEnd();
-}
+import { visibleUserText, visibleModelText } from '@shared/visibleChatText';
 
 function contextUsage(events: AgentEvent[]): Usage | undefined {
   for (let index = events.length - 1; index >= 0; index -= 1) {
@@ -965,9 +953,11 @@ function renderEvents(
   );
   let segmentStart = 0;
   const finalTextIndex = lastVisibleTextIndex(events);
-  const recoverProse = !events.some(
-    (event) => event.kind === 'question_request',
-  );
+  const group = conversationalQuestions(events, true, 'desktop');
+  const recoverProse = group?.inferred === true;
+  const lastQuestion = events
+    .map((event) => event.kind)
+    .lastIndexOf('question_request');
 
   function renderActivitySegment(start: number, end: number): void {
     if (start >= end) return;
@@ -1089,7 +1079,7 @@ function renderEvents(
       keyPrefix,
       toolResults.get(index),
       onOpenFile,
-      onAnswerQuestion,
+      group && index === lastQuestion ? onAnswerQuestion : undefined,
       questionDisabled,
       knowledgeSearchPositions.get(index),
       historicalKnowledgeSearchQueryByIndex.get(index),
@@ -1229,7 +1219,7 @@ export function Transcript({
                   turn.turnId,
                   workspaceId,
                   openTurnFile,
-                  index === turns.length - 1 && turn.status !== 'streaming'
+                  index === turns.length - 1 && turn.status === 'completed'
                     ? onAnswerQuestion
                     : undefined,
                   isBusy || turn.status === 'streaming',

@@ -55,6 +55,11 @@ function rowToChatContext(row: ChatContextsTable): ChatContextRecord {
 export class ChatContextsRepo {
   constructor(private readonly db: AppDatabase) {}
 
+  /** Read-only clients must never bootstrap an empty workspace. */
+  async list(workspaceId: string): Promise<ChatContextRecord[]> {
+    return (await this.selectByWorkspace(workspaceId)).map(rowToChatContext);
+  }
+
   /**
    * The workspace's tabs in `position` order, bootstrapping a single `'Untitled'` tab when
    * it has none. Bootstrapping lives HERE rather than in the renderer so the default tab

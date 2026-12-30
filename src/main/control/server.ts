@@ -1,0 +1,910 @@
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  randomUUID,
+  timingSafeEqual,
+} from 'node:crypto';
+import { lstatSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { z } from 'zod';
+import type { Events } from '@shared/ipc';
+import { AppError } from '../error';
+import { cliControlDir } from '../paths';
+import { listen, privateDirectory } from './socket';
+
+import {
+  chatMethods,
+  chatResponses,
+  chatResult,
+  accepted,
+} from './chatProtocol';
+
+import {
+  actionMethods,
+  actionResponses,
+  taskResult,
+  watchMethods,
+  Monitor,
+  type Snapshot,
+} from './monitor';
+import { questionMethods, questionResponses } from './questionsProtocol';
+import { createBatches, type BatchOptions } from './batches';
+import { batchMethods } from './batchManifest';
+const operations = { ...chatMethods, ...actionMethods, ...questionMethods };
+const responses = {
+  ...chatResponses,
+  ...actionResponses,
+  ...questionResponses,
+};
+const operationScopes = {
+  'chat.list': 'metadata',
+  'chat.get': 'metadata',
+  'session.status': 'metadata',
+  'chat.history': 'history',
+  'chat.send': 'submit',
+  'chat.create': 'chat',
+  'chat.rename': 'chat',
+  'chat.fork': 'chat',
+  'chat.close': 'chat',
+  'question.list': 'questions',
+  'question.answer': 'answer',
+  'session.stop': 'stop',
+  'session.finish': 'finish',
+  'task.list': 'tasks',
+  'task.status': 'tasks',
+  'task.run': 'run',
+} as const satisfies Record<keyof typeof operations, string>;
+
+const text = z
+  .string()
+  .min(1)
+  .max(4096)
+  .refine((s) => s.trim() !== '' && !/[\p{Cc}\p{Cf}]/u.test(s));
+const projectId = text.refine((s) => s.length <= 128);
+const id = z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/);
+const scopes = z
+  .array(
+    z.enum([
+      'metadata',
+      'register',
+      'remove',
+      'workspace',
+      'setup',
+      'archive',
+      'chat',
+      'history',
+      'submit',
+      'observe',
+      'stop',
+      'finish',
+      'questions',
+      'answer',
+      'tasks',
+      'run',
+      'orchestrate',
+    ]),
+  )
+  .min(1)
+  .max(17);
+const label = text.refine((s) => Array.from(s).length <= 80);
+const pair = z
+  .object({
+    label,
+    code: z.string().regex(/^\d{6}$/),
+    scopes,
+    projectIds: z.array(projectId).max(50),
+    expiresIn: z.number().int().min(60).max(2592000),
+  })
+  .strict();
+const methods = {
+  'project.list': z.object({}).strict(),
+  'project.get': z.object({ projectId }).strict(),
+  'project.remove': z.object({ projectId }).strict(),
+  'project.add': z.object({ path: text }).strict(),
+  'project.clone': z.object({ path: text, url: text }).strict(),
+};
+const selected = z.object({ projectId, workspaceId: projectId }).strict();
+const workspaceMethods = {
+  'workspace.list': z.object({ projectId }).strict(),
+  'workspace.get': selected,
+  'workspace.open': selected,
+  'workspace.archive': selected,
+  'workspace.create': z
+    .object({
+      projectId,
+      base: text.optional(),
+      branch: text.optional(),
+      jira: text.optional(),
+      pr: z.number().int().positive().max(2147483647).optional(),
+      current: z.literal(true).optional(),
+      name: text.optional(),
+      setup: z.array(projectId).max(12).optional(),
+      readyPort: z.number().int().min(1024).max(65535).optional(),
+    })
+    .strict()
+    .refine(
+      (p) =>
+        [p.base, p.jira, p.pr, p.current].filter((v) => v !== undefined)
+          .length === 1 &&
+        (!p.branch || p.base !== undefined) &&
+        (p.readyPort === undefined || Boolean(p.setup?.length)),
+    ),
+};
+const coreFeatures = ['doctor', 'pair', ...Object.keys(methods)];
+const envelope = z
+  .object({
+    version: z.literal(1),
+    requestId: id,
+    method: z.string(),
+    params: z.unknown(),
+    token: z.string().min(1).max(256).optional(),
+  })
+  .strict();
+const project = z.object({ projectId, name: z.string().max(4096) });
+const workspace = project.extend({
+  workspaceId: projectId,
+  status: text,
+  remediation: text.optional(),
+  progress: z.array(text).max(32).optional(),
+});
+type Project = z.infer<typeof project>;
+const stateSchema = z.object({
+  enabled: z.boolean(),
+  grants: z.array(
+    z.object({
+      clientId: id,
+      label,
+      scopes,
+      projectIds: z.array(projectId),
+      expiresAt: z.number(),
+      hash: z.string().regex(/^[a-f0-9]{64}$/),
+    }),
+  ),
+  ledger: z.array(
+    z.object({
+      key: z.string(),
+      fingerprint: z.string(),
+      creationProjectId: projectId.optional(),
+      creationFailed: z.boolean().optional(),
+      chatProjectId: projectId.optional(),
+      at: z.number(),
+      result: z
+        .union([workspace, project.strict(), chatResult, accepted, taskResult])
+        .optional(),
+    }),
+  ),
+  audit: z.array(
+    z.object({
+      clientId: z.string(),
+      method: z.string(),
+      projectId: projectId.optional(),
+      outcome: z.string(),
+      start: z.number(),
+      duration: z.number(),
+    }),
+  ),
+});
+type State = z.infer<typeof stateSchema>;
+type Grant = State['grants'][number];
+interface Options {
+  dir?: string;
+  approve: (message: string) => Promise<boolean>;
+  chats?: (
+    method: string,
+    params: Record<string, unknown>,
+    projectIds: string[],
+    approve: (detail: string) => Promise<boolean>,
+    check: (projectId?: string) => void,
+  ) => Promise<unknown>;
+  batches?: Omit<BatchOptions, 'dir'>;
+  actions?: Options['chats'];
+  questions?: Options['chats'];
+  monitor?: Monitor;
+  snapshot?: (
+    scope: 'session' | 'workspace',
+    key: string,
+    ids: string[],
+    check: (owner?: string) => void,
+  ) => Promise<Snapshot>;
+  workspaces?: (
+    method: string,
+    params: Record<string, unknown>,
+    check: () => void,
+    approve: (detail: string) => Promise<void>,
+    progress: (stage: string) => void,
+    allowSetup: boolean,
+    checkpoint?: (id: string, name: string) => void,
+    beginMutation?: () => void,
+  ) => Promise<unknown>;
+  onStage?: (event: Events['control:workspaceProgress']) => void;
+  projects: (
+    method: string,
+    params: Record<string, string>,
+    projectIds: string[],
+    checkActive: () => void,
+  ) => Promise<Project | { projects: Project[] }>;
+}
+
+function hash(token: string) {
+  return createHash('sha256').update(token).digest();
+}
+class Rejection extends Error {}
+function reject(code: string): never {
+  throw new Rejection(code);
+}
+
+export function createControlServer(options: Options) {
+  const monitor = options.monitor ?? new Monitor();
+  const creating = new Set<string>();
+  let batches: ReturnType<typeof createBatches> | undefined;
+  const features = [
+    ...(options.batches ? batchMethods : []),
+    ...coreFeatures,
+    ...(options.actions ? Object.keys(actionMethods) : []),
+    ...(options.questions ? Object.keys(questionMethods) : []),
+    ...(options.snapshot ? Object.keys(watchMethods) : []),
+    ...(options.workspaces ? Object.keys(workspaceMethods) : []),
+    ...(options.chats ? Object.keys(chatMethods) : []),
+  ];
+  const dir = options.dir ?? cliControlDir();
+  const file = join(dir, 'default.electron.json');
+  const instanceId = randomUUID();
+  function load(): State {
+    if (privateDirectory(dir, false)) {
+      const stat = lstatSync(file, { throwIfNoEntry: false });
+      if (stat) {
+        if (
+          !stat.isFile() ||
+          stat.uid !== process.getuid?.() ||
+          (stat.mode & 0o077) !== 0 ||
+          stat.size > 16 * 1024 * 1024
+        )
+          throw new Error('Unsafe CLI state');
+        return stateSchema.parse(JSON.parse(readFileSync(file, 'utf8')));
+      }
+    }
+    return { enabled: false, grants: [], ledger: [], audit: [] };
+  }
+  let state: State;
+  // Corrupt or unsafe profiles leave the optional listener offline. Explicit
+  // enable retries validation before binding and never overwrites corrupt state.
+  try {
+    state = load();
+  } catch {
+    state = { enabled: false, grants: [], ledger: [], audit: [] };
+  }
+  let stop: (() => void) | undefined;
+  let starting: Promise<void> | undefined;
+  let generation = 0;
+  function close() {
+    generation++;
+    monitor.clear();
+    stop?.();
+    stop = undefined;
+    const engine = batches;
+    batches = undefined;
+    engine?.close();
+  }
+  function save() {
+    const tmp = file + '.' + randomUUID();
+    try {
+      if (!privateDirectory(dir, false)) reject('unavailable');
+      const json = JSON.stringify(state);
+      if (Buffer.byteLength(json) > 16 * 1024 * 1024) reject('unavailable');
+      writeFileSync(tmp, json, { flag: 'wx', mode: 0o600, flush: true });
+      renameSync(tmp, file);
+    } catch {
+      close();
+      state.enabled = false;
+      reject('unavailable');
+    }
+  }
+  let prompting = false;
+  // Pairing is reachable before authentication. Bound prompts even when the
+  // caller opens a new connection for every request.
+  let prompts: number[] = [];
+  async function confirm(message: string) {
+    const now = Date.now();
+    prompts = prompts.filter((at) => now - at < 60_000);
+    if (prompting || prompts.length >= 12) reject('conflict');
+    prompts.push(now);
+    prompting = true;
+    try {
+      if (!(await options.approve(message))) reject('denied');
+    } finally {
+      prompting = false;
+    }
+  }
+  function authorized(token?: string) {
+    if (!token) return;
+    const digest = hash(token);
+    return state.grants.find(
+      (g) =>
+        g.expiresAt > Date.now() &&
+        timingSafeEqual(digest, Buffer.from(g.hash, 'hex')),
+    );
+  }
+  async function handle(
+    raw: unknown,
+    active: () => boolean,
+    sendProgress: (frame: unknown) => void,
+  ) {
+    const start = Date.now();
+    const parsed = envelope.safeParse(raw);
+    const requestId = parsed.success ? parsed.data.requestId : '';
+    const base = { version: 1, requestId };
+    const ok = (data: unknown) => ({ ...base, ok: true, data });
+    let grant: Grant | undefined;
+    let method = '';
+    let target: string | undefined;
+    function audit(outcome: string) {
+      if (!grant || !state.enabled || !stop) return;
+      state.audit.push({
+        start,
+        duration: Date.now() - start,
+        method,
+        outcome,
+        clientId: grant.clientId,
+        projectId: target,
+      });
+      state.audit = state.audit.slice(-256);
+      save();
+    }
+    try {
+      if (!parsed.success) reject('invalid_request');
+      if (!state.enabled || !stop) reject('unavailable');
+      const request = parsed.data;
+      method = request.method;
+      if (!features.includes(method)) reject('invalid_request');
+      grant = authorized(request.token);
+      if (method === 'doctor') {
+        // Older v1 clients reject unknown response fields. Only return the
+        // authenticated client's own grants on explicit discovery.
+        const { includeScopes } = z
+          .object({ includeScopes: z.literal(true).optional() })
+          .strict()
+          .parse(request.params);
+        return ok({
+          version: '1',
+          host: 'electron',
+          instanceId,
+          features,
+          paired: Boolean(grant),
+          ...(includeScopes && grant ? { scopes: grant.scopes } : {}),
+        });
+      }
+      if (method === 'pair') {
+        if (request.token) reject('invalid_request');
+        const p = pair.parse(request.params);
+        state.grants = state.grants.filter((g) => g.expiresAt > Date.now());
+        if (state.grants.length >= 64) reject('conflict');
+        const expiresAt = start + p.expiresIn * 1000;
+        await confirm(
+          `Only approve if the CLI shows ${p.code}.\nClient: ${p.label}\nScopes: ${p.scopes.join(', ')}\nExpires: ${new Date(expiresAt).toISOString()}\nProject IDs: ${p.projectIds.join(', ') || 'none'}`,
+        );
+        if (!active() || expiresAt <= Date.now()) reject('denied');
+        const token = randomBytes(32).toString('hex');
+        grant = {
+          clientId: randomUUID(),
+          label: p.label,
+          scopes: p.scopes,
+          projectIds: p.projectIds,
+          expiresAt,
+          hash: hash(token).toString('hex'),
+        };
+        state.grants.push(grant);
+        audit('paired');
+        return ok({ token, clientId: grant.clientId });
+      }
+      if (options.batches && method.startsWith('run.')) {
+        if (!grant || !grant.scopes.includes('orchestrate')) reject('denied');
+        const client = grant;
+        if (
+          ['run.start', 'run.retry', 'run.resume'].includes(method) &&
+          (!client.scopes.includes('workspace') ||
+            !client.scopes.includes('chat') ||
+            !client.scopes.includes('submit'))
+        )
+          reject('denied');
+        if (!privateDirectory(dir, false)) reject('unavailable');
+        batches ??= createBatches({
+          ...options.batches,
+          dir,
+          hasGrant: (id) =>
+            state.grants.some(
+              (g) => g.clientId === id && g.expiresAt > Date.now(),
+            ),
+        });
+        let accepted = false;
+        const check = (projectId: string) => {
+          if (
+            !stop ||
+            !state.enabled ||
+            !state.grants.includes(client) ||
+            client.expiresAt <= Date.now() ||
+            !client.projectIds.includes(projectId) ||
+            (!accepted && !active())
+          )
+            reject('denied');
+        };
+        const value = await batches.dispatch(method, request.params, {
+          clientId: client.clientId,
+          requestId,
+          check,
+          approve: async (detail) => {
+            await confirm(
+              'Client ' + client.label + ' requests batch access.\n' + detail,
+            );
+            if (!accepted && !active()) reject('denied');
+            accepted = true;
+            return true;
+          },
+        });
+        audit('ok');
+        return ok(value);
+      }
+      const watch = Object.hasOwn(watchMethods, method)
+        ? watchMethods[method as keyof typeof watchMethods].parse(
+            request.params,
+          )
+        : undefined;
+      const ws =
+        !watch && method.startsWith('workspace.')
+          ? workspaceMethods[method as keyof typeof workspaceMethods].parse(
+              request.params,
+            )
+          : undefined;
+      const chatKey = method as keyof typeof operations;
+      const chat = Object.hasOwn(operations, method)
+        ? operations[chatKey].parse(request.params)
+        : undefined;
+      const params: Record<string, string> =
+        ws || chat || watch
+          ? {}
+          : methods[method as keyof typeof methods].parse(request.params);
+      if (!grant || !request.token) reject('denied');
+      const client = grant;
+      let reserved = false;
+      const checkActive = () => {
+        if (
+          (!reserved && !active()) ||
+          !stop ||
+          !state.enabled ||
+          (ws && !client.projectIds.includes(ws.projectId)) ||
+          ((chat || watch) && target && !client.projectIds.includes(target)) ||
+          authorized(request.token) !== client
+        )
+          reject('denied');
+      };
+      target = ws?.projectId ?? params.projectId;
+      const checkOwner = (owner?: string) => {
+        if (owner) {
+          if (target && target !== owner) reject('denied');
+          target = owner;
+        }
+        checkActive();
+      };
+      if (watch) {
+        if (!client.scopes.includes('observe') || !options.snapshot)
+          reject('denied');
+        const scope =
+          'turnId' in watch
+            ? 'session'
+            : 'workspaceId' in watch
+              ? 'workspace'
+              : 'operation';
+        const key =
+          'turnId' in watch
+            ? watch.turnId
+            : 'workspaceId' in watch
+              ? watch.workspaceId
+              : [client.clientId, 'workspace.create', watch.operationId].join(
+                  '/',
+                );
+        const result = await monitor.page(
+          instanceId,
+          scope,
+          key,
+          watch.cursor,
+          async () => {
+            checkActive();
+            if ('operationId' in watch) {
+              const entry = state.ledger.find((row) => row.key === key);
+              if (!entry?.creationProjectId) reject('not_found');
+              checkOwner(entry.creationProjectId);
+              const saved =
+                entry.result &&
+                'workspaceId' in entry.result &&
+                'projectId' in entry.result
+                  ? entry.result
+                  : undefined;
+              return {
+                operationId: watch.operationId,
+                workspaceId: saved?.workspaceId,
+                status: creating.has(key)
+                  ? 'running'
+                  : entry.creationFailed
+                    ? 'error'
+                    : (saved?.status ?? 'outcome_unknown'),
+              };
+            }
+            return options.snapshot!(
+              scope === 'session' ? 'session' : 'workspace',
+              key,
+              [...client.projectIds],
+              checkOwner,
+            );
+          },
+        );
+        checkActive();
+        if (!target) reject('denied');
+        if (!watch.cursor) audit('ok');
+        return ok(result);
+      }
+      const runId = randomUUID();
+      const stages: string[] = [];
+      const allowSetup = client.scopes.includes('setup');
+      const create = method === 'workspace.create';
+      const archive = method === 'workspace.archive';
+      const needsPreview = archive || (create && ws && 'pr' in ws);
+      if (ws) {
+        checkActive();
+        if (
+          create &&
+          !allowSetup &&
+          (!('setup' in ws) ||
+            !Array.isArray(ws.setup) ||
+            ws.setup.length !== 0)
+        )
+          reject('denied');
+      }
+      const dispatchWorkspace = async (
+        reservation?: State['ledger'][number],
+        reserveAfterPreview?: () => void,
+      ) => {
+        if (!ws || !options.workspaces) reject('unavailable');
+        let approved = false;
+        const rawResult = await options.workspaces(
+          method,
+          ws,
+          checkActive,
+          async (detail) => {
+            checkActive();
+            if (!active()) reject('denied');
+            await confirm(`Allow ${method} for ${client.label}?\n${detail}`);
+            if (!active()) reject('denied');
+            checkActive();
+            approved = true;
+          },
+          (stage) => {
+            if (
+              !create ||
+              stages.length >= 32 ||
+              !text.safeParse(stage).success
+            )
+              return;
+            checkActive();
+            const message = stage.slice(0, 160);
+            if (stages.at(-1) === message) return;
+            stages.push(message);
+            monitor.publish(
+              'operation',
+              [client.clientId, 'workspace.create', requestId].join('/'),
+              {
+                type: 'progress',
+                operationId: requestId,
+                status: 'running',
+                stage: message,
+              },
+            );
+            sendProgress({ ...base, progress: message });
+            options.onStage?.({ runId, message });
+          },
+          allowSetup,
+          (workspaceId, name) => {
+            if (!reservation || !create || !reserved) reject('invalid_request');
+            checkActive();
+            // Persist identity before setup. A lost completion must not run scripts twice.
+            reservation.result = workspace.parse({
+              workspaceId,
+              projectId: ws.projectId,
+              name,
+              status: 'needs_attention',
+              remediation:
+                'Setup completion is unconfirmed. Inspect this workspace before running any scripts.',
+            });
+            save();
+          },
+          () => {
+            if (!approved || !reserveAfterPreview || reserved) reject('denied');
+            reserveAfterPreview();
+            reserved = true;
+          },
+        );
+        if (needsPreview && !reserved) reject('denied');
+        checkActive();
+        if (method === 'workspace.list') {
+          const data = z
+            .object({ workspaces: z.array(workspace) })
+            .parse(rawResult);
+          return {
+            workspaces: data.workspaces.filter(
+              (w) => w.projectId === ws.projectId,
+            ),
+          };
+        }
+        const result = workspace.parse(rawResult);
+        if (
+          result.projectId !== ws.projectId ||
+          ('workspaceId' in ws && result.workspaceId !== ws.workspaceId)
+        )
+          reject('denied');
+        if (stages.length) result.progress = stages;
+        return result;
+      };
+      const scope = chat
+        ? operationScopes[chatKey]
+        : archive
+          ? 'archive'
+          : create || method === 'workspace.open'
+            ? 'workspace'
+            : method === 'project.remove'
+              ? 'remove'
+              : params.path
+                ? 'register'
+                : 'metadata';
+      if (!client.scopes.includes(scope)) reject('denied');
+      const ids = client.projectIds;
+      const dispatchChat = async () => {
+        const dispatch = Object.hasOwn(actionMethods, method)
+          ? options.actions
+          : Object.hasOwn(questionMethods, method)
+            ? options.questions
+            : options.chats;
+        if (!chat || !dispatch) reject('unavailable');
+        checkActive();
+        const value = await dispatch(
+          method,
+          chat,
+          [...ids],
+          async (detail) => {
+            checkActive();
+            await confirm(
+              'Client ' + client.label + ' — ' + method + '\n' + detail,
+            );
+            checkActive();
+            reserved = true;
+            return true;
+          },
+          checkOwner,
+        );
+        checkActive();
+        if (!target) reject('denied');
+        return responses[chatKey].parse(value);
+      };
+      if (
+        chat &&
+        ['metadata', 'history', 'tasks', 'questions'].includes(scope)
+      ) {
+        const data = await dispatchChat();
+        audit('ok');
+        return ok(data);
+      }
+      if (scope === 'metadata') {
+        if (ws) {
+          const result = await dispatchWorkspace();
+          audit('ok');
+          return ok(result);
+        }
+        if (target && !ids.includes(target)) reject('denied');
+        const result = await options.projects(
+          method,
+          params,
+          [...ids],
+          checkActive,
+        );
+        checkActive();
+        const data =
+          'projects' in result
+            ? {
+                projects: result.projects
+                  .filter((p) => ids.includes(p.projectId))
+                  .map((p) => project.parse(p)),
+              }
+            : project.parse(result);
+        if ('projectId' in data && data.projectId !== target) reject('denied');
+        audit('ok');
+        return ok(data);
+      }
+      const key = [client.clientId, method, requestId].join('/');
+      const fingerprint = createHmac('sha256', request.token)
+        .update(JSON.stringify(chat ?? ws ?? params))
+        .digest('hex');
+      state.ledger = state.ledger.filter(
+        (entry) => start - entry.at < 7 * 86400000,
+      );
+      const previous = state.ledger.find((entry) => entry.key === key);
+      if (previous) {
+        if (previous.fingerprint !== fingerprint) reject('conflict');
+        if (!previous.result) reject('outcome_unknown');
+        if (
+          chat &&
+          (!previous.chatProjectId ||
+            !client.projectIds.includes(previous.chatProjectId))
+        )
+          reject('denied');
+        return ok(previous.result);
+      }
+      if (target && !ids.includes(target)) reject('denied');
+      if (state.ledger.length >= 1024) reject('unavailable');
+      if (
+        params.url &&
+        !/^https:\/\/[a-zA-Z0-9.-]+\/[a-zA-Z0-9._/-]+$/.test(params.url)
+      )
+        reject('invalid_request');
+      if (!needsPreview && !chat)
+        await confirm(
+          `Allow ${method} for ${client.label}?\n${JSON.stringify(ws ?? params, null, 2)}`,
+        );
+      const entry: State['ledger'][number] = { key, fingerprint, at: start };
+      const reserve = () => {
+        checkActive();
+        if (state.ledger.some((item) => item.key === key)) reject('conflict');
+        if (state.ledger.length >= 1024) reject('unavailable');
+        if (target && !client.projectIds.includes(target)) reject('denied');
+        if (create) entry.creationProjectId = ws?.projectId;
+        state.ledger.push(entry);
+        save();
+        if (create) creating.add(key);
+      };
+      // A declined or stale preview must leave no durable reservation, even
+      // across restart. Reserve synchronously just before the first mutation.
+      if (!needsPreview) reserve();
+      // Once approved, the operation belongs to Desktop even if its observer leaves.
+      if (chat) {
+        try {
+          const result = await dispatchChat();
+          entry.chatProjectId = target;
+          entry.result =
+            method === 'task.run'
+              ? taskResult.parse(result)
+              : ['submit', 'answer', 'stop', 'finish'].includes(scope)
+                ? accepted.parse(result)
+                : chatResult.parse(result);
+          audit('ok');
+          return ok(entry.result);
+        } catch (error) {
+          // Before approval no mutation is possible. Allow a safe retry.
+          if (!reserved) state.ledger = state.ledger.filter((e) => e !== entry);
+          throw error;
+        }
+      }
+      reserved = !needsPreview;
+      let result: Project | z.infer<typeof workspace>;
+      if (ws) {
+        try {
+          const value = await dispatchWorkspace(
+            entry,
+            needsPreview ? reserve : undefined,
+          );
+          if ('workspaces' in value) reject('invalid_request');
+          result = value;
+        } catch (error) {
+          if (create && reserved) entry.creationFailed = true;
+          throw error;
+        } finally {
+          if (create && reserved) creating.delete(key);
+          if (create) options.onStage?.({ runId, message: null });
+        }
+      } else {
+        result = project.parse(
+          await options.projects(method, params, [...ids], checkActive),
+        );
+      }
+      checkActive();
+      target = result.projectId;
+      if (scope === 'register' && !client.projectIds.includes(target))
+        client.projectIds.push(target);
+      if (scope === 'remove')
+        client.projectIds = client.projectIds.filter((x) => x !== target);
+      // Keep transient progress out of the durable idempotency ledger.
+      entry.result =
+        'workspaceId' in result ? { ...result, progress: undefined } : result;
+      audit('ok');
+      return ok(result);
+    } catch (error) {
+      const code =
+        error instanceof AppError &&
+        ['not_found', 'conflict'].includes(error.code)
+          ? error.code
+          : error instanceof Rejection
+            ? error.message
+            : error instanceof z.ZodError ||
+                (error instanceof AppError && error.code === 'invalid_input') ||
+                (error instanceof Error && error.message === 'invalid_input')
+              ? 'invalid_request'
+              : error instanceof Error &&
+                  [
+                    'not_found',
+                    'conflict',
+                    'denied',
+                    'unsupported_capability',
+                    'persistence_failed',
+                    'outcome_unknown',
+                    'unavailable',
+                  ].includes(error.message)
+                ? error.message
+                : 'execution_failed';
+      if (features.includes(method)) audit(code);
+      return {
+        ...base,
+        ok: false,
+        error: {
+          code,
+          ...(code === 'conflict' &&
+          error instanceof Error &&
+          'activeTurnId' in error &&
+          id.safeParse(error.activeTurnId).success
+            ? { activeTurnId: error.activeTurnId }
+            : {}),
+          message: code.replaceAll('_', ' '),
+          retryable: code === 'unavailable',
+        },
+      };
+    }
+  }
+  function enable(): Promise<void> {
+    if (starting) return starting;
+    if (stop) return Promise.resolve();
+    const epoch = ++generation;
+    starting = listen(dir, handle)
+      .then((shutdown) => {
+        if (epoch !== generation) {
+          shutdown();
+          return;
+        }
+        stop = shutdown;
+        try {
+          state = load();
+          state.enabled = true;
+          save();
+        } catch (error) {
+          close();
+          throw error;
+        }
+      })
+      .finally(() => {
+        starting = undefined;
+      });
+    return starting;
+  }
+  return {
+    enable,
+    close,
+    disable() {
+      close();
+      if (!state.enabled) return;
+      state.enabled = false;
+      state.grants = [];
+      save();
+    },
+    revoke(clientId: string) {
+      batches?.revoke(clientId);
+      state.grants = state.grants.filter((g) => g.clientId !== clientId);
+      if (state.enabled) save();
+    },
+    status() {
+      return {
+        enabled: state.enabled,
+        clients: state.grants
+          .filter((g) => g.expiresAt > Date.now())
+          .map(({ clientId, label, expiresAt }) => ({
+            clientId,
+            label,
+            expiresAt,
+          })),
+      };
+    },
+  };
+}

@@ -1,0 +1,1634 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Harness v1 request",
+  "$defs": {
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+    },
+    "projectId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+    },
+    "manifest": {
+      "type": "object",
+      "required": ["items"],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "projectId",
+              "source",
+              "provider",
+              "instructions"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,48}$"
+              },
+              "projectId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+              },
+              "source": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": ["jira"],
+                    "properties": {
+                      "jira": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}-[1-9][0-9]{0,9}$"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": ["base", "branch"],
+                    "properties": {
+                      "base": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$"
+                      },
+                      "branch": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": ["pr"],
+                    "properties": {
+                      "pr": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2147483647
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "provider": {
+                "const": "codex"
+              },
+              "instructions": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "description": "Plain text, up to 4096 UTF-16 code units. Slash commands are disabled."
+              },
+              "dependsOn": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_-]{1,48}$"
+                },
+                "minItems": 0,
+                "maxItems": 8,
+                "uniqueItems": true,
+                "default": []
+              },
+              "access": {
+                "type": "string",
+                "enum": ["read-only", "workspace-write"],
+                "default": "read-only"
+              }
+            },
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "maxItems": 16
+        },
+        "concurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2,
+          "default": 2
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 3600,
+          "default": 600
+        },
+        "maxTurns": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64,
+          "default": 32
+        },
+        "failurePolicy": {
+          "type": "string",
+          "enum": ["continue", "fail-fast"],
+          "default": "continue"
+        }
+      },
+      "additionalProperties": false,
+      "description": "At most 128 KiB of JSON. Each item targets a distinct worktree. Dependencies must form an acyclic graph."
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "doctor"
+        },
+        "params": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "includeScopes": {
+              "const": true
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "pair"
+        },
+        "params": {
+          "type": "object",
+          "required": ["label", "code", "scopes", "projectIds", "expiresIn"],
+          "properties": {
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+            },
+            "code": {
+              "type": "string",
+              "pattern": "^[0-9]{6}$"
+            },
+            "scopes": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "metadata",
+                  "register",
+                  "remove",
+                  "workspace",
+                  "setup",
+                  "archive",
+                  "chat",
+                  "history",
+                  "submit",
+                  "observe",
+                  "stop",
+                  "finish",
+                  "questions",
+                  "answer",
+                  "tasks",
+                  "run",
+                  "orchestrate"
+                ]
+              },
+              "minItems": 1,
+              "maxItems": 17
+            },
+            "projectIds": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/projectId"
+              },
+              "maxItems": 50
+            },
+            "expiresIn": {
+              "type": "integer",
+              "minimum": 60,
+              "maximum": 2592000
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "project.list"
+        },
+        "params": {
+          "type": "object",
+          "required": [],
+          "properties": {},
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "project.get"
+        },
+        "params": {
+          "type": "object",
+          "required": ["projectId"],
+          "properties": {
+            "projectId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "project.add"
+        },
+        "params": {
+          "type": "object",
+          "required": ["path"],
+          "properties": {
+            "path": {
+              "$ref": "#/$defs/text"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "project.clone"
+        },
+        "params": {
+          "type": "object",
+          "required": ["path", "url"],
+          "properties": {
+            "path": {
+              "$ref": "#/$defs/text"
+            },
+            "url": {
+              "$ref": "#/$defs/text"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "project.remove"
+        },
+        "params": {
+          "type": "object",
+          "required": ["projectId"],
+          "properties": {
+            "projectId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "workspace.list"
+        },
+        "params": {
+          "type": "object",
+          "required": ["projectId"],
+          "properties": {
+            "projectId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "workspace.get"
+        },
+        "params": {
+          "type": "object",
+          "required": ["projectId", "workspaceId"],
+          "properties": {
+            "projectId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "workspaceId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "workspace.open"
+        },
+        "params": {
+          "type": "object",
+          "required": ["projectId", "workspaceId"],
+          "properties": {
+            "projectId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "workspaceId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "workspace.archive"
+        },
+        "params": {
+          "type": "object",
+          "required": ["projectId", "workspaceId"],
+          "properties": {
+            "projectId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "workspaceId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "workspace.create"
+        },
+        "params": {
+          "type": "object",
+          "required": ["projectId"],
+          "properties": {
+            "projectId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "base": {
+              "$ref": "#/$defs/text"
+            },
+            "branch": {
+              "$ref": "#/$defs/text"
+            },
+            "jira": {
+              "$ref": "#/$defs/text"
+            },
+            "name": {
+              "$ref": "#/$defs/text"
+            },
+            "pr": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "current": {
+              "const": true
+            },
+            "readyPort": {
+              "type": "integer",
+              "minimum": 1024,
+              "maximum": 65535
+            },
+            "setup": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/text"
+              },
+              "maxItems": 12
+            }
+          },
+          "additionalProperties": false,
+          "oneOf": [
+            {
+              "required": ["base"]
+            },
+            {
+              "required": ["jira"]
+            },
+            {
+              "required": ["pr"]
+            },
+            {
+              "required": ["current"]
+            }
+          ],
+          "dependentSchemas": {
+            "readyPort": {
+              "required": ["setup"],
+              "properties": {
+                "setup": {
+                  "minItems": 1
+                }
+              }
+            }
+          },
+          "dependentRequired": {
+            "branch": ["base"]
+          }
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "chat.list"
+        },
+        "params": {
+          "type": "object",
+          "required": ["workspaceId"],
+          "properties": {
+            "workspaceId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "chat.create"
+        },
+        "params": {
+          "type": "object",
+          "required": ["workspaceId"],
+          "properties": {
+            "workspaceId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120,
+              "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+            },
+            "agent": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "chat.get"
+        },
+        "params": {
+          "type": "object",
+          "required": ["chatId"],
+          "properties": {
+            "chatId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "chat.rename"
+        },
+        "params": {
+          "type": "object",
+          "required": ["chatId", "name"],
+          "properties": {
+            "chatId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120,
+              "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "chat.close"
+        },
+        "params": {
+          "type": "object",
+          "required": ["chatId"],
+          "properties": {
+            "chatId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "chat.fork"
+        },
+        "params": {
+          "type": "object",
+          "required": ["chatId", "turnId"],
+          "properties": {
+            "chatId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "turnId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120,
+              "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "chat.send"
+        },
+        "params": {
+          "type": "object",
+          "required": ["chatId", "message"],
+          "properties": {
+            "chatId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 65536,
+              "pattern": "^(?!\\s*/)(?=[\\s\\S]*\\S)[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f]*$",
+              "description": "UTF-8 encoded size must also be at most 65536 bytes."
+            },
+            "agent": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "chat.history"
+        },
+        "params": {
+          "type": "object",
+          "required": ["chatId", "last"],
+          "properties": {
+            "chatId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "last": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "cursor": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "session.status"
+        },
+        "params": {
+          "type": "object",
+          "required": ["turnId"],
+          "properties": {
+            "turnId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "session.wait"
+        },
+        "params": {
+          "type": "object",
+          "required": ["turnId"],
+          "properties": {
+            "turnId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "cursor": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "session.watch"
+        },
+        "params": {
+          "type": "object",
+          "required": ["turnId"],
+          "properties": {
+            "turnId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "cursor": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "workspace.watch"
+        },
+        "params": {
+          "type": "object",
+          "required": ["workspaceId"],
+          "properties": {
+            "workspaceId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "cursor": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "operation.watch"
+        },
+        "params": {
+          "type": "object",
+          "required": ["operationId"],
+          "properties": {
+            "operationId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "cursor": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "session.stop"
+        },
+        "params": {
+          "type": "object",
+          "required": ["turnId"],
+          "properties": {
+            "turnId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "session.finish"
+        },
+        "params": {
+          "type": "object",
+          "required": ["turnId"],
+          "properties": {
+            "turnId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "task.run"
+        },
+        "params": {
+          "type": "object",
+          "required": ["taskId"],
+          "properties": {
+            "taskId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "task.status"
+        },
+        "params": {
+          "type": "object",
+          "required": ["taskId"],
+          "properties": {
+            "taskId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "task.list"
+        },
+        "params": {
+          "type": "object",
+          "required": ["workspaceId"],
+          "properties": {
+            "workspaceId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "question.list"
+        },
+        "params": {
+          "type": "object",
+          "required": ["chatId"],
+          "properties": {
+            "chatId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "includeInferred": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "question.answer"
+        },
+        "params": {
+          "type": "object",
+          "required": ["questionId", "answers"],
+          "properties": {
+            "questionId": {
+              "type": "string",
+              "pattern": "^q1\\.[a-zA-Z0-9_:-]{1,128}\\.[a-f0-9]{32}$"
+            },
+            "includeInferred": {
+              "type": "boolean"
+            },
+            "answers": {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": ["text"],
+                    "properties": {
+                      "text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4096
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": ["choices"],
+                    "properties": {
+                      "choices": {
+                        "type": "array",
+                        "items": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 31
+                        },
+                        "minItems": 1,
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "minItems": 1,
+              "maxItems": 32
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "run.plan"
+        },
+        "params": {
+          "type": "object",
+          "required": ["manifest"],
+          "properties": {
+            "manifest": {
+              "$ref": "#/$defs/manifest"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "run.start"
+        },
+        "params": {
+          "type": "object",
+          "required": ["planId"],
+          "properties": {
+            "planId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "run.status"
+        },
+        "params": {
+          "type": "object",
+          "required": ["runId"],
+          "properties": {
+            "runId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "run.wait"
+        },
+        "params": {
+          "type": "object",
+          "required": ["runId"],
+          "properties": {
+            "runId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "run.cancel"
+        },
+        "params": {
+          "type": "object",
+          "required": ["runId"],
+          "properties": {
+            "runId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "run.resume"
+        },
+        "params": {
+          "type": "object",
+          "required": ["runId"],
+          "properties": {
+            "runId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "run.retry"
+        },
+        "params": {
+          "type": "object",
+          "required": ["runId"],
+          "properties": {
+            "runId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    }
+  ]
+}

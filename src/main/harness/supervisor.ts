@@ -34,6 +34,7 @@ import type { EventChannel, EventPayload, HarnessInfo } from '@shared/ipc';
 import type { TurnStatus, Workspace, WorkspaceStatus } from '@shared/models';
 import { AppError } from '@shared/errors';
 import { logger } from '../logging';
+import { batchGuard, type BatchTurn } from './batchPolicy';
 import type { TurnRecorder } from './turns';
 import type { NotificationService } from './notifications';
 import { sanitizeErrorMessage } from '../security/sanitize-error';
@@ -100,7 +101,11 @@ interface LiveTurn {
   handle?: TurnHandle;
   /** Set when the user (or quit) requested an interrupt — maps the terminal to `interrupted`. */
   interrupted: boolean;
+  batchOwned: boolean;
   hasReply?: boolean;
+  replyPrefix?: string;
+  inProposal?: boolean;
+  recordingFailed?: boolean;
   finishing?: boolean;
   /** Any graceful stop request, including watchdogs, pending handle readiness. */
   stopRequested: boolean;
@@ -134,6 +139,47 @@ interface LiveTurn {
   forkSourceSessionId?: string;
   /** Main-owned, fail-open normalization state for this turn's activity evidence. */
   activity: SessionActivityTracker;
+}
+
+/** Detect a visible answer without retaining the transcript or treating a
+ * knowledge-only proposal as user-visible text. Keep at most a tag prefix. */
+function observeReply(live: LiveTurn, delta: string) {
+  if (live.hasReply) return;
+  const open = '<harness_knowledge_proposal>';
+  const close = '</harness_knowledge_proposal>';
+  let text = (live.replyPrefix ?? '') + delta;
+  live.replyPrefix = '';
+  while (text.length) {
+    if (live.inProposal) {
+      const end = text.indexOf(close);
+      if (end < 0) {
+        live.replyPrefix = text.slice(1 - close.length);
+        return;
+      }
+      live.inProposal = false;
+      text = text.slice(end + close.length);
+    } else {
+      text = text.trimStart();
+      if (open.startsWith(text)) {
+        live.replyPrefix = text;
+        return;
+      }
+      if (!text.startsWith(open)) {
+        live.hasReply = true;
+        return;
+      }
+      live.inProposal = true;
+      text = text.slice(open.length);
+    }
+  }
+}
+
+export interface TurnObservation {
+  workspaceId: string;
+  turnId: string;
+  chatId?: string;
+  type: 'started' | 'activity' | 'terminal';
+  status?: string;
 }
 
 export interface TurnWatchdogTimeouts {
@@ -181,7 +227,50 @@ export class HarnessSupervisor {
   private readonly pendingForceInterrupts = new Set<string>();
   private readonly finalizingByWorkspace = new Map<string, number>();
   private readonly startedTurnIds = new Map<string, string>();
-  private readonly pendingFinalizations = new Set<Promise<void>>();
+  private readonly pendingFinalizations = new Map<string, Promise<void>>();
+
+  // An instant turn can release its workspace before startTurn resolves.
+  // Its caller still owns the sink, even if another turn has already started.
+  private readonly sinkTurnIds = new WeakMap<StreamSink<AgentEvent>, string>();
+
+  turnIdForSink(sink: StreamSink<AgentEvent>): string | undefined {
+    return this.sinkTurnIds.get(sink);
+  }
+
+  private readonly observers = new Set<(event: TurnObservation) => void>();
+
+  /** Main-only observers receive metadata, never provider content. */
+  observeTurns(listener: (event: TurnObservation) => void): () => void {
+    this.observers.add(listener);
+    return () => {
+      this.observers.delete(listener);
+    };
+  }
+
+  private publishTurn(
+    live: LiveTurn,
+    type: TurnObservation['type'],
+    status?: string,
+  ) {
+    for (const listener of this.observers) {
+      try {
+        listener({
+          workspaceId: live.workspaceId,
+          turnId: live.turnId,
+          ...(live.contextId ? { chatId: live.contextId } : {}),
+          type,
+          ...(status ? { status } : {}),
+        });
+      } catch {
+        // Observation must never alter provider execution or finalization.
+      }
+    }
+  }
+
+  /** Wait only for a terminal turn's queued writes, never a running sibling. */
+  async waitForFinalization(turnId: string): Promise<void> {
+    await this.pendingFinalizations.get(turnId);
+  }
   private shuttingDown = false;
   private workspaceClaimGuard:
     ((workspaceId: string, metaRunId?: string) => void) | undefined;
@@ -388,6 +477,7 @@ export class HarnessSupervisor {
       workspaceId,
       contextId,
       turnId,
+      batchOwned: !!(opts as BatchTurn)[batchGuard],
       interrupted: forceInterruptRequested,
       stopRequested: forceInterruptRequested,
       interruptDelivered: false,
@@ -412,15 +502,19 @@ export class HarnessSupervisor {
     // Register + flip to `working` BEFORE the adapter can emit, so a terminal event
     // (which flips to needs_attention) can never be overtaken by a late `working`.
     this.registry.set(registryKey, live);
+    this.sinkTurnIds.set(sink, turnId);
+    this.publishTurn(live, 'started', 'running');
     this.startedTurnIds.set(registryKey, turnId);
     this.starting.delete(registryKey);
     try {
+      // Persist the exact batch turn before asynchronous startup or provider side effects.
+      (opts as BatchTurn)[batchGuard]?.();
       await this.deps.setStatus(workspaceId, 'working');
     } catch (error) {
       this.registry.delete(registryKey);
       this.startedTurnIds.delete(registryKey);
       discardPrivateState();
-      await this.safeEndTurn(turnId, 'error');
+      await this.safeEndTurn(live, live.interrupted ? 'interrupted' : 'error');
       this.deps.instrumentation?.endTurn(turnId, {
         outcome: 'error',
         errorType: 'application',
@@ -471,7 +565,9 @@ export class HarnessSupervisor {
     const wrapped: StreamSink<AgentEvent> = {
       push: (event) => {
         if (live.terminalSeen) return;
-        if (event.kind === 'text' && event.delta.trim()) live.hasReply = true;
+        if (event.kind === 'text') observeReply(live, event.delta);
+        if (event.kind !== 'turn_end' && event.kind !== 'error')
+          this.publishTurn(live, 'activity', 'running');
         // A nonzero process exit caused by explicit Finish is expected.
         if (live.finishing && event.kind === 'error')
           event = { kind: 'turn_end' };
@@ -559,14 +655,24 @@ export class HarnessSupervisor {
           }
           live.writeChain = live.writeChain
             .then(() => this.deps.recorder.record(turnId, safeEvent))
-            .catch((err) => this.logRecordError(turnId, err));
+            .catch((err) => {
+              live.recordingFailed = true;
+              this.logRecordError(turnId, err);
+            });
         }
       },
       end: () => {
         if (streamEnded) return;
         streamEnded = true;
-        if (live.finishing && !live.terminalSeen)
-          wrapped.push({ kind: 'turn_end' });
+        if (!live.terminalSeen) {
+          if (live.finishing || live.interrupted)
+            wrapped.push({ kind: 'turn_end' });
+          else
+            wrapped.push({
+              kind: 'error',
+              message: 'Provider stream closed without a terminal event.',
+            });
+        }
         for (const traceEvent of closeKnowledge()) wrapped.push(traceEvent);
         sink.end();
       },
@@ -603,7 +709,8 @@ export class HarnessSupervisor {
       wrapped.push({ kind: 'turn_end' });
       wrapped.end();
     };
-    if (live.forceInterruptRequested) this.armStopDeadline(live, true);
+    if (live.stopRequested)
+      this.armStopDeadline(live, !!live.forceInterruptRequested);
 
     activateWorkerDelegationTrace(live.workerDelegationTrace, turnId, (event) =>
       wrapped.push(event),
@@ -672,10 +779,17 @@ export class HarnessSupervisor {
         publishActivity(activity);
       }
       await live.writeChain;
+      // A stop deadline or an early terminal can win the race against a
+      // rejection from a late adapter. Never clear a replacement's registry.
+      if (this.registry.get(registryKey) !== live)
+        throw new AppError(
+          'harness',
+          sanitizeErrorMessage(err, 'failed to start turn'),
+        );
       // Spawn/start failure before any event: finalize as an error and clear.
       this.registry.delete(registryKey);
       this.startedTurnIds.delete(registryKey);
-      await this.safeEndTurn(turnId, 'error');
+      await this.safeEndTurn(live, live.interrupted ? 'interrupted' : 'error');
       this.deps.instrumentation?.endTurn(turnId, {
         outcome: 'error',
         errorType: 'provider',
@@ -752,6 +866,30 @@ export class HarnessSupervisor {
     return this.registry.get(this.registryKey(workspaceId))?.turnId;
   }
 
+  /** Check the exact turn before prompting and again after approval. A
+   * graceful interrupt may arrive before the provider handle is ready. */
+  assertControllable(
+    workspaceId: string,
+    contextId: string,
+    turnId: string,
+    finish: boolean,
+  ): void {
+    const live = this.registry.get(this.registryKey(workspaceId, contextId));
+    if (
+      !live ||
+      live.workspaceId !== workspaceId ||
+      live.contextId !== contextId ||
+      live.turnId !== turnId ||
+      live.stopRequested ||
+      live.terminalSeen ||
+      (finish && (!live.hasReply || !live.handle))
+    )
+      throw new AppError(
+        'conflict',
+        'Turn is no longer eligible for this operation.',
+      );
+  }
+
   /** Explicit recovery only. A stale confirmation must never stop a replacement turn. */
   async finishContext(
     workspaceId: string,
@@ -764,6 +902,8 @@ export class HarnessSupervisor {
       live.turnId !== turnId ||
       live.contextId !== contextId ||
       live.workspaceId !== workspaceId ||
+      // A manual finish cannot count as successful dependency completion.
+      live.batchOwned ||
       !live.hasReply ||
       !live.handle ||
       live.stopRequested ||
@@ -866,7 +1006,7 @@ export class HarnessSupervisor {
     this.startedTurnIds.clear();
     // Completed streams leave the registry before their last SQLite writes finish.
     await Promise.allSettled([
-      ...this.pendingFinalizations,
+      ...this.pendingFinalizations.values(),
       ...live.map((turn) => turn.writeChain),
     ]);
     this.deps.instrumentation?.endAll('interrupted');
@@ -959,9 +1099,9 @@ export class HarnessSupervisor {
       .then(() => this.finalize(workspaceId, live, terminal))
       .catch((err) => this.logFinalizeError(workspaceId, err))
       .finally(() => {
-        this.pendingFinalizations.delete(pending);
+        this.pendingFinalizations.delete(live.turnId);
       });
-    this.pendingFinalizations.add(pending);
+    this.pendingFinalizations.set(live.turnId, pending);
     live.writeChain = pending;
   }
 
@@ -972,7 +1112,7 @@ export class HarnessSupervisor {
   ): Promise<void> {
     const status: TurnStatus = live.interrupted
       ? 'interrupted'
-      : terminal.kind === 'error'
+      : live.recordingFailed || terminal.kind === 'error'
         ? 'error'
         : 'completed';
     const usage = terminal.kind === 'turn_end' ? terminal.usage : undefined;
@@ -1001,6 +1141,7 @@ export class HarnessSupervisor {
         await this.deps.recorder.record(live.turnId, terminal);
       }
       await this.deps.recorder.endTurn(live.turnId, status, usage);
+      this.publishTurn(live, 'terminal', status);
     } finally {
       this.deps.instrumentation?.endTurn(live.turnId, {
         outcome: spanOutcome,
@@ -1052,15 +1193,26 @@ export class HarnessSupervisor {
   }
 
   /** endTurn that never throws into the caller (used on the start-failure path). */
-  private async safeEndTurn(turnId: string, status: TurnStatus): Promise<void> {
+  private async safeEndTurn(live: LiveTurn, status: TurnStatus): Promise<void> {
+    const { turnId } = live;
+    const pending = Promise.resolve().then(() =>
+      this.deps.recorder.endTurn(turnId, status),
+    );
+    this.pendingFinalizations.set(
+      turnId,
+      pending.catch(() => {}),
+    );
     try {
-      await this.deps.recorder.endTurn(turnId, status);
+      await pending;
+      this.publishTurn(live, 'terminal', status);
     } catch (err) {
       logger.error(
         `[harness] failed to finalize turn ${turnId} after start failure: ${
           err instanceof Error ? err.message : String(err)
         }`,
       );
+    } finally {
+      this.pendingFinalizations.delete(turnId);
     }
   }
 

@@ -899,6 +899,12 @@ export class MetaHarnessService implements ControlBrokerHandler {
     this.workspaceInterrupts.set(workspaceId, pending);
     return pending;
   }
+  /** Batch attempts share the same admission barrier and scheduler release signal. */
+  claimBatchChild(workspaceId: string, attemptId: string): () => void {
+    this.claim(workspaceId, attemptId, 'child');
+    return () => this.releaseClaim(workspaceId, attemptId);
+  }
+
   private claim(
     workspaceId: string,
     runId: string,

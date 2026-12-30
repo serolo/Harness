@@ -38,6 +38,7 @@ import { migration0024ProjectArchival } from './0024_project_archival';
 import { migration0025WorkspaceWorkerMetrics } from './0025_workspace_worker_metrics';
 import { migration0026ObservabilityAnalyticsIndexes } from './0026_observability_analytics_indexes';
 import { migration0027UsageCoach } from './0027_usage_coach';
+import { migration0029QuestionAnswers } from './0029_question_answers';
 import { migration0028Reserved } from './0028_reserved';
 
 /**
@@ -87,6 +88,7 @@ const migrations: readonly Migration[] = [
   migration0026ObservabilityAnalyticsIndexes,
   migration0027UsageCoach,
   migration0028Reserved,
+  migration0029QuestionAnswers,
 ];
 
 /** Read the current schema version from `PRAGMA user_version`. */

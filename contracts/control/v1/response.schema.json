@@ -1,0 +1,891 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Harness v1 socket response",
+  "$defs": {
+    "project": {
+      "type": "object",
+      "required": ["projectId", "name"],
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 4096
+        }
+      },
+      "additionalProperties": false
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+    },
+    "workspace": {
+      "type": "object",
+      "required": ["projectId", "name", "workspaceId", "status"],
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+        },
+        "status": {
+          "$ref": "#/$defs/text"
+        },
+        "remediation": {
+          "$ref": "#/$defs/text"
+        },
+        "progress": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/text"
+          },
+          "maxItems": 32
+        }
+      },
+      "additionalProperties": false
+    },
+    "chat": {
+      "type": "object",
+      "required": ["chatId", "workspaceId", "name", "resumed"],
+      "properties": {
+        "chatId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+        },
+        "name": {
+          "type": "string"
+        },
+        "resumed": {
+          "type": "boolean"
+        },
+        "agent": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "task": {
+      "type": "object",
+      "required": ["taskId", "workspaceId", "status"],
+      "properties": {
+        "taskId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "turnId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "additionalProperties": false
+    },
+    "question": {
+      "type": "object",
+      "required": ["questionId", "turnId", "chatId", "inferred", "items"],
+      "properties": {
+        "questionId": {
+          "type": "string",
+          "pattern": "^q1\\.[a-zA-Z0-9_:-]{1,128}\\.[a-f0-9]{32}$"
+        },
+        "turnId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "chatId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "inferred": {
+          "type": "boolean"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["question", "multiSelect", "options"],
+            "properties": {
+              "question": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "header": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "multiSelect": {
+                "type": "boolean"
+              },
+              "options": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["label"],
+                  "properties": {
+                    "label": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4096
+                    },
+                    "description": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4096
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "minItems": 0,
+                "maxItems": 32
+              }
+            },
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "maxItems": 32
+        }
+      },
+      "additionalProperties": false
+    },
+    "event": {
+      "type": "object",
+      "required": ["version", "instanceId", "cursor", "sequence", "type"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "instanceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "chatId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "turnId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "stage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "questionId": {
+          "type": "string",
+          "pattern": "^q1\\.[a-zA-Z0-9_:-]{1,128}\\.[a-f0-9]{32}$"
+        },
+        "usage": {
+          "type": "object",
+          "properties": {
+            "inputTokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "outputTokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "cachedInputTokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "cacheWriteInputTokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "costMicros": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "manifest": {
+      "type": "object",
+      "required": [
+        "items",
+        "concurrency",
+        "timeoutSeconds",
+        "maxTurns",
+        "failurePolicy"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "projectId",
+              "source",
+              "provider",
+              "instructions",
+              "dependsOn",
+              "access"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,48}$"
+              },
+              "projectId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+              },
+              "source": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": ["jira"],
+                    "properties": {
+                      "jira": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}-[1-9][0-9]{0,9}$"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": ["base", "branch"],
+                    "properties": {
+                      "base": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$"
+                      },
+                      "branch": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": ["pr"],
+                    "properties": {
+                      "pr": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2147483647
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "provider": {
+                "const": "codex"
+              },
+              "instructions": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "dependsOn": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_-]{1,48}$"
+                },
+                "minItems": 0,
+                "maxItems": 8,
+                "uniqueItems": true
+              },
+              "access": {
+                "type": "string",
+                "enum": ["read-only", "workspace-write"]
+              }
+            },
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "maxItems": 16
+        },
+        "concurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 3600
+        },
+        "maxTurns": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "failurePolicy": {
+          "type": "string",
+          "enum": ["continue", "fail-fast"]
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "required": ["version", "requestId", "ok", "data"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": [
+                "host",
+                "features",
+                "instanceId",
+                "version",
+                "paired"
+              ],
+              "properties": {
+                "host": {
+                  "enum": ["tauri", "electron"]
+                },
+                "features": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "instanceId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "version": {
+                  "const": "1"
+                },
+                "scopes": {
+                  "type": "array",
+                  "maxItems": 17,
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "paired": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["token", "clientId"],
+              "properties": {
+                "token": {
+                  "type": "string",
+                  "minLength": 32,
+                  "maxLength": 256
+                },
+                "clientId": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "$ref": "#/$defs/project"
+            },
+            {
+              "type": "object",
+              "required": ["projects"],
+              "properties": {
+                "projects": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/project"
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "$ref": "#/$defs/workspace"
+            },
+            {
+              "type": "object",
+              "required": ["workspaces"],
+              "properties": {
+                "workspaces": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/workspace"
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "$ref": "#/$defs/chat"
+            },
+            {
+              "type": "object",
+              "required": ["chats"],
+              "properties": {
+                "chats": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/chat"
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["turnId"],
+              "properties": {
+                "turnId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["turnId", "workspaceId", "status"],
+              "if": {
+                "properties": {
+                  "status": {
+                    "const": "needs_input"
+                  }
+                }
+              },
+              "then": {
+                "required": ["chatId", "questionId"]
+              },
+              "else": {
+                "not": {
+                  "required": ["questionId"]
+                }
+              },
+              "properties": {
+                "questionId": {
+                  "$ref": "#/$defs/event/properties/questionId"
+                },
+                "turnId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+                },
+                "chatId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+                },
+                "workspaceId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+                },
+                "status": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["turns"],
+              "properties": {
+                "turns": {
+                  "type": "array",
+                  "maxItems": 100,
+                  "items": {
+                    "type": "object",
+                    "required": ["turnId", "user", "assistant", "status"],
+                    "properties": {
+                      "turnId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+                      },
+                      "user": {
+                        "type": "string"
+                      },
+                      "assistant": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "nextCursor": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512,
+                  "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "$ref": "#/$defs/task"
+            },
+            {
+              "type": "object",
+              "required": ["tasks"],
+              "properties": {
+                "tasks": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/task"
+                  },
+                  "minItems": 0
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["questions"],
+              "properties": {
+                "questions": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/question"
+                  },
+                  "minItems": 0,
+                  "maxItems": 1
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["events", "cursor", "done"],
+              "properties": {
+                "events": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/event"
+                  },
+                  "minItems": 0,
+                  "maxItems": 130
+                },
+                "cursor": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "done": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "planId",
+                "digest",
+                "manifest",
+                "approvals",
+                "setup"
+              ],
+              "properties": {
+                "planId": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+                },
+                "digest": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "manifest": {
+                  "$ref": "#/$defs/manifest"
+                },
+                "approvals": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "minItems": 0,
+                  "maxItems": 64
+                },
+                "setup": {
+                  "type": "array",
+                  "maxItems": 0
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["runId", "planId", "status", "items"],
+              "properties": {
+                "runId": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+                },
+                "planId": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "running",
+                    "paused",
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "interrupted"
+                  ]
+                },
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["id", "projectId", "status"],
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9_-]{1,48}$"
+                      },
+                      "projectId": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "pending",
+                          "running",
+                          "completed",
+                          "failed",
+                          "blocked",
+                          "needs_input",
+                          "cancelled",
+                          "interrupted"
+                        ]
+                      },
+                      "workspaceUrl": {
+                        "type": "string",
+                        "pattern": "^harness://workspace/[a-zA-Z0-9._:-]{1,128}$"
+                      },
+                      "remediation": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      },
+                      "costIsEstimate": { "const": true },
+                      "attemptId": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+                      },
+                      "workspaceId": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+                      },
+                      "chatId": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+                      },
+                      "turnId": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+                      },
+                      "questionId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 180
+                      },
+                      "costMicros": {
+                        "type": "number",
+                        "minimum": 0
+                      },
+                      "error": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "minItems": 1,
+                  "maxItems": 16
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "ok", "error"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "type": "object",
+          "required": ["code", "message", "retryable"],
+          "properties": {
+            "code": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+            },
+            "message": {
+              "type": "string"
+            },
+            "retryable": {
+              "type": "boolean"
+            },
+            "activeTurnId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "progress"],
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "progress": {
+          "$ref": "#/$defs/text"
+        }
+      }
+    }
+  ]
+}

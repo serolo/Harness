@@ -1,3 +1,4 @@
+import type { ControlStatus, Commands } from '@shared/ipc';
 // SettingsPanel — the settings editor surface (Phase 6, Track B/G). Renders the
 // declarative section/field catalogue (`fields.ts`) as rows, each showing the effective
 // value + a provenance badge + a write-to-(user)-layer control. Data + writes come from
@@ -2419,6 +2420,84 @@ function SettingsSection({
   );
 }
 
+function CliSettings(): React.JSX.Element {
+  const [state, setState] = useState<ControlStatus>();
+  const [error, setError] = useState('');
+  const [pending, setPending] = useState(false);
+  const manage = useCallback(async (req: Commands['control:manage']['req']) => {
+    setPending(true);
+    setError('');
+    try {
+      setState(await invoke('control:manage', req));
+    } catch (e) {
+      setError((e as Error)?.message || 'CLI unavailable');
+    } finally {
+      setPending(false);
+    }
+  }, []);
+  useEffect(() => {
+    void manage({ action: 'status' });
+  }, [manage]);
+  return (
+    <div className="py-6">
+      <h3 className="text-sm font-semibold text-fg-1">
+        Developer tools · Harness CLI
+      </h3>
+      <p className="mt-1 text-sm text-fg-3">
+        Include ~/.local/bin in PATH. Enable access and run harness pair to
+        connect a local client. Verify the code before allowing access.
+      </p>
+      {error && <p role="alert">{error}</p>}
+      {state && (
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button
+            variant="secondary"
+            disabled={pending}
+            onClick={() =>
+              void manage({ action: state.installed ? 'uninstall' : 'install' })
+            }
+          >
+            {state.installed ? 'Uninstall' : 'Install'} CLI
+          </Button>
+          <Button
+            variant="secondary"
+            disabled={pending}
+            onClick={() =>
+              void manage({ action: state.enabled ? 'disable' : 'enable' })
+            }
+          >
+            {state.enabled ? 'Disable' : 'Enable'} access
+          </Button>
+          <Button
+            variant="secondary"
+            disabled={pending}
+            onClick={() => void manage({ action: 'status' })}
+          >
+            Refresh clients
+          </Button>
+          {state.clients?.map((c) => (
+            <div
+              key={c.clientId}
+              className="flex w-full items-center gap-2 text-sm"
+            >
+              {c.label} · expires {new Date(c.expiresAt).toLocaleString()}
+              <Button
+                variant="secondary"
+                disabled={pending}
+                onClick={() =>
+                  void manage({ action: 'revoke', clientId: c.clientId })
+                }
+              >
+                Revoke
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function AdvancedSettings(): React.JSX.Element {
   const [rootPath, setRootPath] = useState('');
   const [savedPath, setSavedPath] = useState('');
@@ -2515,6 +2594,7 @@ function AdvancedSettings(): React.JSX.Element {
 
   return (
     <SettingsSection title="Advanced" testId="settings-section-advanced">
+      <CliSettings />
       <div className="py-6 first:pt-0">
         <label
           htmlFor="harness-root-directory"

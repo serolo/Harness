@@ -3,6 +3,11 @@
 // spies on the injected status writer / emit / notifications. No child process, no
 // Electron runtime.
 
+import type { AppContext } from '../context';
+import {
+  createSessionOperations,
+  sessionSnapshot,
+} from '../control/sessionOps';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   existsSync,
@@ -1626,6 +1631,171 @@ describe('HarnessSupervisor turn lifecycle', () => {
 
     expect((await h.recorder.history(h.workspace.id))[0].sessionId).toBe(
       'late-provider-session',
+    );
+  });
+});
+
+describe('external session controls', () => {
+  async function fixture(ready?: Promise<void>) {
+    db = openDb(join(tmpDir, 'test.db'));
+    const adapter = new MockHarness();
+    const providers: StreamSink<AgentEvent>[] = [];
+    const interrupt = vi.fn(async () => providers.at(-1)!.end());
+    vi.spyOn(adapter, 'startTurn').mockImplementation(async (_opts, sink) => {
+      providers.push(sink);
+      await ready;
+      return { sessionId: 'session', interrupt };
+    });
+    const h = await makeHarness(db, adapter);
+    const { id: ws, projectId } = h.workspace;
+    const chat = await new ChatContextsRepo(db).create({
+      workspaceId: ws,
+      label: 'manual',
+    });
+    const ctx = {
+      db,
+      harness: h.supervisor,
+      workspaces: { get: async () => h.workspace },
+    } as unknown as AppContext;
+    const start = async () => {
+      await h.supervisor.startContextTurn(
+        ws,
+        chat.id,
+        baseOpts,
+        collectSink().sink,
+      );
+      return h.supervisor.getContextActiveTurnId(ws, chat.id)!;
+    };
+    return {
+      ...h,
+      start,
+      chat,
+      providers,
+      interrupt,
+      projects: [projectId],
+      dispatch: createSessionOperations(ctx),
+      snapshot: (id: string) => sessionSnapshot(ctx, id, [projectId]),
+    };
+  }
+
+  it('observes metadata only and persists one manual finish after explicit consent', async () => {
+    const h = await fixture();
+    const first = vi.fn(),
+      second = vi.fn();
+    const detach = h.supervisor.observeTurns(first);
+    h.supervisor.observeTurns(second);
+    const turnId = await h.start();
+    detach();
+    const approve = vi.fn(async (_detail: string) => true);
+    const finish = () =>
+      h.dispatch('session.finish', { turnId }, h.projects, approve);
+    expect(await h.snapshot(turnId)).toMatchObject({ status: 'running' });
+    h.providers[0].push({ kind: 'text', delta: '<harness_know' });
+    h.providers[0].push({
+      kind: 'text',
+      delta: 'ledge_proposal>private</harness_knowledge_proposal>',
+    });
+    await expect(finish()).rejects.toThrow();
+    expect(approve).not.toHaveBeenCalled();
+    h.providers[0].push({ kind: 'text', delta: 'visible answer' });
+    await expect(
+      h.dispatch('session.finish', { turnId }, [], approve),
+    ).rejects.toThrow('denied');
+    await expect(
+      h.dispatch('session.finish', { turnId }, h.projects, async () => false),
+    ).rejects.toThrow('denied');
+    expect(h.interrupt).not.toHaveBeenCalled();
+    await finish();
+    expect(approve).toHaveBeenCalledWith(
+      expect.stringContaining('Child services may stop'),
+    );
+    h.providers[0].push({ kind: 'turn_end' });
+    expect(await h.snapshot(turnId)).toMatchObject({
+      turnId,
+      status: 'completed',
+    });
+    expect(h.notify.turnDone).toHaveBeenCalledTimes(1);
+    expect(first.mock.calls.some(([e]) => e.type === 'terminal')).toBe(false);
+    expect(
+      second.mock.calls.filter(([e]) => e.type === 'terminal'),
+    ).toHaveLength(1);
+    expect(JSON.stringify(second.mock.calls)).not.toMatch(
+      /private|visible answer/,
+    );
+  });
+
+  it('rejects a stale stop after approval and interrupts only the replacement on explicit request', async () => {
+    const h = await fixture();
+    const turnId = await h.start();
+    let next = '';
+    await expect(
+      h.dispatch('session.stop', { turnId }, h.projects, async () => {
+        h.providers[0].end();
+        await h.supervisor.waitForFinalization(turnId);
+        next = await h.start();
+        return true;
+      }),
+    ).rejects.toThrow();
+    expect(h.interrupt).not.toHaveBeenCalled();
+    expect(await h.snapshot(turnId)).toMatchObject({ status: 'error' });
+    await h.dispatch(
+      'session.stop',
+      { turnId: next },
+      h.projects,
+      async () => true,
+    );
+    expect(await h.snapshot(next)).toMatchObject({ status: 'interrupted' });
+  });
+
+  it('delivers a stop once even before an adapter returns its handle', async () => {
+    let release!: () => void;
+    const h = await fixture(
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    const starting = h.start();
+    await waitUntil(() => h.providers.length === 1);
+    const turnId = h.supervisor.getContextActiveTurnId(
+      h.workspace.id,
+      h.chat.id,
+    )!;
+    const stop = () =>
+      h.dispatch('session.stop', { turnId }, h.projects, async () => true);
+    await stop();
+    await expect(stop()).rejects.toThrow();
+    expect(h.interrupt).not.toHaveBeenCalled();
+    release();
+    await starting;
+    expect(h.interrupt).toHaveBeenCalledTimes(1);
+    expect(await h.snapshot(turnId)).toMatchObject({ status: 'interrupted' });
+  });
+
+  it('waits for durable usage even after the live registry clears', async () => {
+    const h = await fixture();
+    const id = await h.start();
+    const usage = {
+      inputTokens: 21,
+      outputTokens: 0,
+      cachedInputTokens: 2,
+      cacheWriteInputTokens: 1,
+    };
+    h.providers[0].push({ kind: 'turn_end', usage });
+    expect(await h.snapshot(id)).toMatchObject({ status: 'completed', usage });
+  });
+
+  it('does not report completion when the terminal write fails', async () => {
+    const h = await fixture();
+    const observer = vi.fn();
+    h.supervisor.observeTurns(observer);
+    const id = await h.start();
+    vi.spyOn(h.recorder, 'endTurn').mockRejectedValueOnce(
+      new Error('disk full'),
+    );
+    h.providers[0].push({ kind: 'turn_end' });
+    await expect(h.snapshot(id)).rejects.toThrow('persistence_failed');
+    expect(observer.mock.calls.some(([e]) => e.type === 'terminal')).toBe(
+      false,
     );
   });
 });

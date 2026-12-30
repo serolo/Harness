@@ -27,6 +27,10 @@ import { join } from 'node:path';
 import { removeTestDirectory } from '../test-utils';
 import { execa } from 'execa';
 
+import {
+  batchCheckoutWarnings,
+  preflightBatchCheckout,
+} from '../control/batchCheckout';
 import { openDb } from '../db/index';
 import { ProjectsRepo } from '../db/repos/projects';
 import { WorkspacesRepo } from '../db/repos/workspaces';
@@ -547,6 +551,40 @@ describe('WorkspaceManager.create', () => {
       'HEAD',
     ]);
     expect(checkout.stdout).toBe(expected.stdout);
+  });
+
+  it('keeps CLI checkouts isolated, skips configured setup when requested and rejects existing branches', async () => {
+    const manager = buildManager('echo unexpected > setup-ran');
+    const create = (branch: string) =>
+      manager.create(
+        { projectId, baseBranch: 'main', branch },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { check: () => {}, skipSetup: true },
+      );
+    await execa('git', ['-C', sourceRepoPath, 'branch', 'reserved']);
+    await expect(create('reserved')).rejects.toMatchObject({
+      code: 'conflict',
+    });
+    expect(await workspacesRepo.listByProject(projectId)).toEqual([]);
+    const hook = join(sourceRepoPath, '.git', 'hooks', 'post-checkout');
+    writeFileSync(hook, '#!/bin/sh\ntouch hook-ran\n', { mode: 0o755 });
+    await execa('git', [
+      '-C',
+      sourceRepoPath,
+      'config',
+      'core.hooksPath',
+      join(sourceRepoPath, '.git', 'hooks'),
+    ]);
+    const created = await create('new-topic');
+    expect(existsSync(join(created.worktreePath!, 'hook-ran'))).toBe(false);
+    expect(created.status).toBe('idle');
+    expect(created.worktreePath).not.toBe(sourceRepoPath);
+    expect(existsSync(join(created.worktreePath!, 'README.md'))).toBe(true);
+    expect(existsSync(join(created.worktreePath!, 'setup-ran'))).toBe(false);
   });
 
   it('returns a workspace with status idle and non-null port', async () => {
@@ -1414,5 +1452,191 @@ describe('WorkspaceManager.setStatus', () => {
       workspaceId: ws.id,
       status: 'working',
     });
+  });
+});
+
+describe('batch checkout preflight', () => {
+  const options = {
+    check: () => {},
+    skipSetup: true,
+    beforeCheckout: preflightBatchCheckout,
+  };
+  const git = async (...args: string[]) =>
+    (await execa('git', ['-C', sourceRepoPath, ...args])).stdout;
+  async function addConfig() {
+    mkdirSync(join(sourceRepoPath, '.codex'));
+    writeFileSync(
+      join(sourceRepoPath, '.codex', 'config.toml'),
+      '# private configuration',
+    );
+    await git('add', '-f', '.codex/config.toml');
+    await git(
+      '-c',
+      'user.email=t@t.t',
+      '-c',
+      'user.name=test',
+      'commit',
+      '-m',
+      'Add project config',
+    );
+  }
+  it('checks the Jira default, explicit source ref and unavailable refs without modifying the repository', async () => {
+    await git('branch', 'compatible');
+    await addConfig();
+    const item = {
+      id: 'inspect',
+      projectId,
+      provider: 'codex',
+      instructions: 'Review',
+      access: 'read-only',
+    } as const;
+    const before = await git('worktree', 'list', '--porcelain');
+    const warnings = await batchCheckoutWarnings({ db }, [
+      { ...item, dependsOn: [], source: { jira: 'DEMO-1' } },
+      {
+        ...item,
+        id: 'clean',
+        dependsOn: [],
+        source: { base: 'compatible', branch: 'review' },
+      },
+      {
+        ...item,
+        id: 'missing',
+        dependsOn: [],
+        source: { base: 'unknown', branch: 'check' },
+      },
+    ]);
+    expect(warnings).toEqual([
+      expect.stringContaining('inspect:'),
+      expect.stringContaining('missing:'),
+    ]);
+    expect(warnings[0]).toContain('.codex/config.toml');
+    expect(warnings.join('')).not.toContain('private configuration');
+    expect(await git('worktree', 'list', '--porcelain')).toBe(before);
+    expect(await git('status', '--porcelain')).toBe('');
+    await expect(
+      preflightBatchCheckout(sourceRepoPath, '--help'),
+    ).rejects.toThrow('checkout_unverified');
+    const manager = buildManager('');
+    await expect(
+      manager.create(
+        { projectId, sourceKind: 'jira_issue', sourceRef: 'DEMO-1' },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        options,
+      ),
+    ).rejects.toThrow('codex_project_config');
+    expect(await git('worktree', 'list', '--porcelain')).toBe(before);
+    expect(await workspacesRepo.listByProject(projectId)).toHaveLength(0);
+    const ws = await manager.create(
+      { projectId, baseBranch: 'compatible', branch: 'review' },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      options,
+    );
+    expect(ws.baseBranch).toBe('compatible');
+    expect(existsSync(join(ws.worktreePath!, '.codex', 'config.toml'))).toBe(
+      false,
+    );
+  });
+
+  it('rejects a tracked .codex symlink on another branch before allocating a workspace', async () => {
+    // Write the link directly to the index so no OS symlink privilege is needed.
+    const { stdout: blob } = await execa(
+      'git',
+      ['-C', sourceRepoPath, 'hash-object', '-w', '--stdin'],
+      { input: 'settings' },
+    );
+    await git(
+      'update-index',
+      '--add',
+      '--cacheinfo',
+      '120000,' + blob + ',.codex',
+    );
+    await git(
+      '-c',
+      'user.email=t@t.t',
+      '-c',
+      'user.name=test',
+      'commit',
+      '-m',
+      'Track config link',
+    );
+    await git('branch', 'linked');
+    await git('reset', '--hard', 'HEAD^');
+    mkdirSync(join(sourceRepoPath, '.codex'));
+    writeFileSync(join(sourceRepoPath, '.codex', 'notes.md'), 'safe');
+    await git('add', '-f', '.codex/notes.md');
+    await git(
+      '-c',
+      'user.email=t@t.t',
+      '-c',
+      'user.name=test',
+      'commit',
+      '-m',
+      'Ordinary config directory',
+    );
+    await expect(preflightBatchCheckout(sourceRepoPath, 'main')).resolves.toBe(
+      await git('rev-parse', 'HEAD'),
+    );
+    const before = await git('worktree', 'list', '--porcelain');
+    const warnings = await batchCheckoutWarnings({ db }, [
+      {
+        id: 'linked',
+        projectId,
+        provider: 'codex',
+        instructions: 'Review',
+        access: 'read-only',
+        dependsOn: [],
+        source: { base: 'linked', branch: 'review' },
+      },
+    ]);
+    expect(warnings).toEqual([expect.stringContaining('.codex symlink')]);
+    await expect(
+      buildManager('').create(
+        { projectId, baseBranch: 'linked', branch: 'review' },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        options,
+      ),
+    ).rejects.toThrow('codex_project_config');
+    expect(await git('worktree', 'list', '--porcelain')).toBe(before);
+    expect(await workspacesRepo.listByProject(projectId)).toHaveLength(0);
+  });
+
+  it('inspects the verified PR head instead of the clean base', async () => {
+    await git('switch', '-c', 'fixture');
+    await addConfig();
+    const expectedSha = await git('rev-parse', 'HEAD');
+    await git('switch', 'main');
+    vi.spyOn(GitService.prototype, 'fetchPullRequestHead').mockImplementation(
+      async () => {
+        writeFileSync(
+          join(sourceRepoPath, '.git', 'FETCH_HEAD'),
+          expectedSha + '\n',
+        );
+      },
+    );
+    await expect(
+      buildManager('').create(
+        { projectId, sourceKind: 'pr', sourceRef: '27' },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { ...options, expectedSha },
+      ),
+    ).rejects.toThrow('codex_project_config');
+    expect(await workspacesRepo.listByProject(projectId)).toHaveLength(0);
   });
 });

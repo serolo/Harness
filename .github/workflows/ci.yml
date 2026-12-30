@@ -34,5 +34,14 @@ jobs:
       - name: Rebuild native modules for Electron ABI
         run: npx @electron/rebuild -f -w better-sqlite3,node-pty
 
+      - name: Verify Rust client and host compatibility
+        working-directory: crates
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
+          cargo build --locked --bin harness
+          echo "HARNESS_TEST_CLI=$PWD/target/debug/harness" >> "$GITHUB_ENV"
+
       - name: Full gate (tsc -b && eslint && vitest run && electron-vite build)
         run: npm run check

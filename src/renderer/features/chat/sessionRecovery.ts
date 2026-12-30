@@ -1,3 +1,4 @@
+import { visibleModelText, visibleUserText } from '@shared/visibleChatText';
 import type { RenderedTurn } from '@renderer/stores/chat';
 
 const MAX_RECOVERED_TRANSCRIPT_CHARS = 24_000;
@@ -25,17 +26,28 @@ function transcriptMessages(
           : event.kind === 'text'
             ? { role: 'assistant' as const, content: event.delta }
             : undefined;
-      if (message === undefined || message.content.trim() === '') continue;
+      if (message === undefined) continue;
 
       const previous = messages.at(-1);
       if (previous?.role === message.role) {
-        previous.content += `\n${message.content}`;
+        previous.content +=
+          message.role === 'assistant'
+            ? message.content
+            : `\n${message.content}`;
       } else {
         messages.push(message);
       }
     }
   }
-  return messages;
+  // A provider switch may send recovery text to a different service. Filter
+  // after combining deltas so a split proposal tag cannot expose hidden text.
+  return messages
+    .map(({ role, content }) => ({
+      role,
+      content:
+        role === 'user' ? visibleUserText(content) : visibleModelText(content),
+    }))
+    .filter((message) => message.content.trim() !== '');
 }
 
 function fitMessageTail(

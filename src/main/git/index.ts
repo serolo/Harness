@@ -7,6 +7,7 @@
 // All operations shell out to `git -C <cwd> ...`; execa v9 (ESM-only) is used
 // for fine-grained control over `--progress` stderr streaming.
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -74,10 +75,63 @@ function loadNodePty(): Promise<NodePtyModule> {
   return nodePtyPromise;
 }
 
+// Scope restrictions to this CLI request. Concurrent Desktop operations keep
+// their own Git settings, including the EBADF retry path.
+const restrictedGit = new AsyncLocalStorage<boolean>();
+export function withRestrictedGit<T>(operation: () => T): T {
+  return restrictedGit.run(true, operation);
+}
+
+// Use all effective scopes including worktree configuration. Restricted Git
+// already excludes system and global configuration. Only exit 1 means no matches.
+export async function assertNoGitFilters(repoPath: string): Promise<void> {
+  const filters = await gitExeca(
+    [
+      '-C',
+      repoPath,
+      'config',
+      '--includes',
+      '--name-only',
+      '--get-regexp',
+      '^filter[.].*[.](clean|smudge|process)$',
+    ],
+    { reject: false },
+  );
+  if (filters.exitCode !== 1)
+    throw new AppError(
+      'conflict',
+      'Cannot safely inspect Git filters. Review the checkout in Desktop.',
+    );
+}
+
 export function gitExeca(
   args: readonly string[],
   options: Options = {},
 ): GitExecaResult {
+  if (restrictedGit.getStore()) {
+    args = [
+      '-c',
+      'core.hooksPath=/dev/null',
+      '-c',
+      'core.fsmonitor=false',
+      '-c',
+      'credential.helper=',
+      '-c',
+      'submodule.recurse=false',
+      ...args,
+    ];
+    options = {
+      ...options,
+      env: {
+        ...options.env,
+        GIT_ALLOW_PROTOCOL: 'https:ssh',
+        GIT_TERMINAL_PROMPT: '0',
+        GIT_SSH_COMMAND: '/usr/bin/ssh -o BatchMode=yes',
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+      },
+    };
+  }
   const child = execa('git', args, {
     ...options,
     stdin: 'ignore',
@@ -895,7 +949,7 @@ export class GitService {
     originUrl: string,
     destPath: string,
     onProgress?: (p: CloneProgress) => void,
-    opts: { signal?: AbortSignal } = {},
+    opts: { signal?: AbortSignal; httpsOnly?: boolean } = {},
   ): Promise<string> {
     const args = ['clone', '--progress', originUrl, destPath];
 
@@ -904,7 +958,12 @@ export class GitService {
       // one-liner because we need to attach a stderr listener BEFORE awaiting
       // the process exit.  execa v9 returns the child-process object directly
       // when called without await — we attach the listener then await.
-      const cp = gitExeca(args, { cancelSignal: opts.signal });
+      const cp = gitExeca(args, {
+        cancelSignal: opts.signal,
+        ...(opts.httpsOnly
+          ? { env: { GIT_ALLOW_PROTOCOL: 'https', GIT_TERMINAL_PROMPT: '0' } }
+          : {}),
+      });
 
       if (onProgress !== undefined) {
         cp.stderr?.on('data', (buf: Buffer | string) => {
@@ -931,7 +990,10 @@ export class GitService {
    * - Origin URL: `git remote get-url origin` (tolerates "no remote" → `''`).
    * - Default branch: resolved via {@link defaultBranch}.
    */
-  async open(repoPath: string): Promise<RepoInfo> {
+  async open(
+    repoPath: string,
+    options: { localOnly?: boolean } = {},
+  ): Promise<RepoInfo> {
     // Confirm it is actually a git repository.
     try {
       await gitExeca(['-C', repoPath, 'rev-parse', '--git-dir']);
@@ -961,7 +1023,28 @@ export class GitService {
       // Non-zero exit = no remote configured; keep originUrl as ''.
     }
 
-    const branch = await this.defaultBranch(repoPath);
+    // External registration must never probe a repository-defined remote.
+    const branch = options.localOnly
+      ? await gitExeca([
+          '-C',
+          repoPath,
+          'symbolic-ref',
+          '--short',
+          'refs/remotes/origin/HEAD',
+        ])
+          .then((result) => result.stdout.trim().replace(/^origin\//, ''))
+          .catch(async () =>
+            (
+              await gitExeca([
+                '-C',
+                repoPath,
+                'symbolic-ref',
+                '--short',
+                'HEAD',
+              ])
+            ).stdout.trim(),
+          )
+      : await this.defaultBranch(repoPath);
 
     return { originUrl, defaultBranch: branch };
   }
@@ -1095,7 +1178,7 @@ export class GitService {
   async fetchPullRequestHead(
     repoPath: string,
     prNumber: number,
-    localBranch: string,
+    localBranch: string | null,
   ): Promise<void> {
     // Defensive: the refspec embeds prNumber, so reject anything but a positive int
     // before it can shape the ref (the caller derives it from an untrusted source_ref).
@@ -1105,7 +1188,10 @@ export class GitService {
       });
     }
 
-    const refspec = `refs/pull/${prNumber}/head:refs/heads/${localBranch}`;
+    const refspec =
+      localBranch === null
+        ? `refs/pull/${prNumber}/head`
+        : `refs/pull/${prNumber}/head:refs/heads/${localBranch}`;
     const args = [
       '-C',
       repoPath,

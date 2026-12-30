@@ -54,3 +54,22 @@
   commands themselves in the existing non-interactive script runner.
 - Generated city suggestions must account for retained worktree folder names
   independently of editable workspace names and branches.
+
+## CLI workspace operations
+
+Keep CLI mutations in the main process and route creation through the shared workspace manager. Resolve Jira before Git and pin PR checkout to the approved head. Persist the workspace ID before setup so interrupted requests can be reconciled without replaying repository code. Only explicit open requests should change selection.
+
+Keep restricted Git execution scoped to the operation. Check effective filters in the actual checkout before archive status, including worktree-local config. Recheck the approved snapshot after the dialog and validate removal again after script execution and process shutdown. Retain managed-root and orphan checks.
+
+For CLI PR creation, resolve the repository and commit before asking for approval. Show the default setup status and named startup steps without exposing commands or environment values. Recheck the PR and settings after approval, pin setup to the reviewed settings and verify the fetched SHA before creating the worktree.
+
+For PR creation and archive, call the control server's mutation callback only after validating the approved preview, immediately before entering the workspace manager. That callback durably reserves the request ID. Denied or stale previews can safely retry with the same ID. After mutation begins, keep the reservation even if completion is uncertain.
+
+For Codex batches, preview available local trees without network access. Recheck
+the resolved source after fetch and before adding a worktree. Use the inspected
+commit for the checkout, retain the named base in workspace metadata and verify
+PR heads against the approved SHA. Inspect the pinned tree entry for `.codex`
+itself and reject symlink mode `120000` even when the nested configuration path
+is absent. Git does not traverse symlinks during tree inspection.
+The checked-out filesystem and its ancestors
+must still pass the Codex policy before creating a chat or running the provider.

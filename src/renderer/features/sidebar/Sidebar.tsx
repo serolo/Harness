@@ -1,5 +1,6 @@
 // Persistent project tree: project membership stays visible while each workspace list collapses independently.
 
+import { onEvent } from '@renderer/ipc';
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, ChevronDown, FolderPlus, X } from 'lucide-react';
 import { useWorkspacesStore } from '@renderer/stores/workspaces';
@@ -13,6 +14,19 @@ import { useWorkspaceCreationStore } from '@renderer/stores/workspaceCreation';
 
 export function Sidebar(): React.JSX.Element {
   useWorkspaceEvents();
+  const [cliProgress, setCliProgress] = useState<Record<string, string>>({});
+  useEffect(
+    () =>
+      onEvent('control:workspaceProgress', ({ runId, message }) => {
+        setCliProgress((previous) => {
+          const next = { ...previous };
+          if (message === null) delete next[runId];
+          else next[runId] = message;
+          return next;
+        });
+      }),
+    [],
+  );
 
   const selectedProjectId = useWorkspacesStore((s) => s.selectedProjectId);
   const selectProject = useWorkspacesStore((s) => s.selectProject);
@@ -140,6 +154,16 @@ export function Sidebar(): React.JSX.Element {
         </section>
       </div>
 
+      {Object.entries(cliProgress).map(([id, message]) => (
+        <div
+          key={id}
+          role="status"
+          className="shrink-0 rounded-2 border border-border p-3 text-xs text-fg-2"
+        >
+          <strong>CLI workspace</strong>
+          <p className="mt-1 break-words">{message}</p>
+        </div>
+      ))}
       {creation?.status === 'error' ? (
         <div
           role="alert"

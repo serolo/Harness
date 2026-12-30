@@ -429,6 +429,61 @@ describe('ChatPanel interrupted work', () => {
       },
     ],
   };
+  it.each([
+    ['codex', 'gpt-5.6-terra', 'claude-fable-5-2'],
+    ['claude_code', 'claude-fable-5-2', 'codex-gpt-5-6-terra'],
+  ] as const)(
+    'resumes an unseeded CLI chat with its %s session owner despite a different default',
+    async (harness, model, defaultModel) => {
+      writeModelPreferences({ ...DEFAULT_MODEL_PREFERENCES, defaultModel });
+      const api = installApi({
+        harnesses: [...HARNESS_LIST, { ...HARNESS_LIST[0]!, id: 'codex' }],
+        history: {
+          turns: [{ ...interrupted, status: 'completed', harness, model }],
+        },
+      });
+      render(<ChatPanel workspaceId="ws1" />);
+      await screen.findByText('I checked the files');
+      fireEvent.change(screen.getByTestId('composer-input'), {
+        target: { value: 'Continue review' },
+      });
+      fireEvent.click(screen.getByTestId('composer-send'));
+      await waitFor(() => expect(api.stream).toHaveBeenCalledTimes(1));
+      expect(api.stream.mock.calls[0]?.[1]).toMatchObject({
+        harness,
+        sessionId: interrupted.sessionId,
+        contextId: interrupted.contextId,
+      });
+    },
+  );
+  it('drops the previous session when explicitly switching to a different provider', async () => {
+    const api = installApi({
+      harnesses: [...HARNESS_LIST, { ...HARNESS_LIST[0]!, id: 'codex' }],
+      history: {
+        turns: [
+          { ...interrupted, status: 'completed', model: 'claude-fable-5-2' },
+        ],
+      },
+    });
+    render(<ChatPanel workspaceId="ws1" />);
+    await screen.findByText('I checked the files');
+    fireEvent.click(screen.getByTestId('composer-model'));
+    fireEvent.click(
+      await screen.findByTestId('composer-model-option-codex-gpt-5-6-sol'),
+    );
+    fireEvent.change(screen.getByTestId('composer-input'), {
+      target: { value: 'Use Codex' },
+    });
+    fireEvent.click(screen.getByTestId('composer-send'));
+    await waitFor(() => expect(api.stream).toHaveBeenCalledTimes(1));
+    expect(api.stream.mock.calls[0]?.[1]).toMatchObject({
+      harness: 'codex',
+      prompt: expect.stringContaining('I checked the files'),
+      displayPrompt: 'Use Codex',
+      sessionId: null,
+      contextId: interrupted.contextId,
+    });
+  });
   it('reauthenticates Claude inline and retries only on request in the original tab', async () => {
     const api = installApi({ history: { turns: [expired] } });
     render(<ChatPanel workspaceId="ws1" />);
@@ -2728,6 +2783,7 @@ describe('ChatPanel reconstruction', () => {
     await waitFor(() => expect(api.stream).toHaveBeenCalled());
     expect(api.stream.mock.calls[0]?.[1]).toMatchObject({
       prompt: 'PostgreSQL',
+      questionSourceTurnId: 't-direct-question',
       sessionId: 'sess-question',
       mode: 'plan',
     });
@@ -7565,4 +7621,67 @@ describe('ChatPanel session activity map', () => {
       screen.queryByRole('dialog', { name: /Session activity/ }),
     ).not.toBeInTheDocument();
   });
+});
+
+it('routes external turns once per context and repairs sequence gaps without acknowledging history', async () => {
+  const api = installApi({});
+  render(<ChatPanel workspaceId="ws1" />);
+  await screen.findByText('Untitled');
+  const receive = api.on.mock.calls.find(
+    ([key]) => key === 'control:chatFrame',
+  )?.[1];
+  expect(receive).toBeTypeOf('function');
+  const first = {
+    workspaceId: 'ws1',
+    contextId: 'ctx-ws1-1',
+    turnId: 'external-1',
+  };
+  const second = { ...first, contextId: 'other', turnId: 'external-2' };
+  const started = {
+    kind: 'started',
+    sessionId: 's',
+    mode: 'plan',
+    sequence: 1,
+  };
+  const delta = {
+    kind: 'event',
+    sequence: 2,
+    event: { kind: 'text', delta: 'External response' },
+  };
+  act(() => {
+    receive({ ...first, ...started, prompt: 'External prompt' });
+    receive({ ...second, ...started, prompt: 'Different prompt' });
+    receive({ ...first, ...delta });
+    receive({ ...first, ...delta });
+    receive({ ...second, ...delta, sequence: 3 });
+  });
+  expect(screen.getAllByText('External prompt')).toHaveLength(1);
+  expect(screen.getAllByText('External response')).toHaveLength(1);
+  expect(screen.queryByText('Different prompt')).toBeNull();
+  expect(api.invoke).toHaveBeenCalledWith('control:chatSnapshot', {
+    workspaceId: 'ws1',
+    turnId: 'external-2',
+  });
+  expect(
+    api.invoke.mock.calls.filter(([key]) => key === 'chat:history'),
+  ).toHaveLength(1);
+  act(() =>
+    receive({
+      ...first,
+      sequence: 3,
+      kind: 'event',
+      event: { kind: 'turn_end', usage: {} },
+    }),
+  );
+  // Transport can close before the recorder commits its final status.
+  api.invoke.mockResolvedValueOnce({
+    turns: [{ id: first.turnId, status: 'streaming', events: [] }],
+  });
+  await act(async () => {
+    receive({ ...first, sequence: 4, kind: 'ended', failed: false });
+  });
+  expect(useChatStore.getState().byWorkspace.ws1.map((t) => t.status)).toEqual([
+    'completed',
+    'streaming',
+  ]);
 });

@@ -94,6 +94,15 @@ import { PricingService } from './billing/pricing';
 import { SecretStore } from './integrations/secrets';
 import { PrWorkflow } from './integrations/github/pr';
 import { IntegrationsRepo } from './db/repos/integrations';
+import { Monitor } from './control/monitor';
+import { desktopBatches } from './control/desktopBatches';
+import { createSessionOperations, sessionSnapshot } from './control/sessionOps';
+import { createQuestionOperations } from './control/questions';
+import { chatHub } from './control/chatHub';
+import { createChatOperations } from './control/chats';
+import { controlWorkspaces } from './control/workspaces';
+import { desktopControl } from './control/desktop';
+import { controlProjects } from './control/projects';
 import { ProjectsRepo } from './db/repos/projects';
 import { WorkspacesRepo } from './db/repos/workspaces';
 import * as naming from './workspace/naming';
@@ -105,6 +114,8 @@ import type { AppContext } from './context';
 import {
   consumeDevelopmentResetRequest,
   registerIpc,
+  removeInactiveProject,
+  nextProjectDirectoryName,
   focusRefreshWorkspaceIds,
 } from './ipc/register';
 import { resolveDeepLink, WorkspaceLinkRouter } from './deeplink';
@@ -297,6 +308,8 @@ function installCsp(): void {
  * only constructor arg); every remaining subsystem is still a no-arg Phase-0 stub.
  * Later phases inject their own collaborators here.
  */
+const controlMonitor = new Monitor();
+
 async function createAppContext(): Promise<AppContext> {
   // openDb() → default path via paths.dbPath(); pragmas (WAL, FK) + migrations run
   // synchronously inside openDb, so by the time it returns the schema is current.
@@ -364,6 +377,21 @@ async function createAppContext(): Promise<AppContext> {
     event: K,
     payload: EventPayload<K>,
   ): void => {
+    if (event === 'workspace:status') {
+      const { workspaceId, status } =
+        payload as EventPayload<'workspace:status'>;
+      controlMonitor.publish('workspace', workspaceId, {
+        type: 'status',
+        workspaceId,
+        status,
+      });
+    } else if (event === 'notify:needsAttention') {
+      const { workspaceId } = payload as EventPayload<'notify:needsAttention'>;
+      controlMonitor.publish('workspace', workspaceId, {
+        type: 'notification',
+        workspaceId,
+      });
+    }
     emitAll(
       BrowserWindow.getAllWindows().map((w) => w.webContents),
       event,
@@ -1230,10 +1258,84 @@ if (!gotSingleInstanceLock) {
 
     const ctx = await createAppContext();
     appContext = ctx;
+    const chats = createChatOperations(
+      ctx,
+      chatHub((frame) =>
+        emitAll(
+          BrowserWindow.getAllWindows().map((w) => w.webContents),
+          'control:chatFrame',
+          frame,
+        ),
+      ),
+      (workspaceId) =>
+        emitAll(
+          BrowserWindow.getAllWindows().map((w) => w.webContents),
+          'control:contextsChanged',
+          { workspaceId },
+        ),
+    );
+    const detachObserver = ctx.harness.observeTurns((event) => {
+      if (event.type !== 'terminal')
+        controlMonitor.publish('session', event.turnId, event);
+      if (event.type !== 'activity')
+        controlMonitor.publish('workspace', event.workspaceId, event);
+    });
+    const control =
+      process.platform === 'darwin' &&
+      app.isPackaged &&
+      !isE2E &&
+      !process.env['AGENTAPP_USER_DATA']
+        ? desktopControl(
+            controlProjects(
+              ctx,
+              (id, check) => removeInactiveProject(ctx, id, check),
+              nextProjectDirectoryName,
+              () =>
+                emitAll(
+                  BrowserWindow.getAllWindows().map((w) => w.webContents),
+                  'control:projectsChanged',
+                  null,
+                ),
+            ),
+            {
+              chats,
+              actions: createSessionOperations(ctx),
+              batches: desktopBatches(ctx),
+              questions: createQuestionOperations(ctx, chats),
+              monitor: controlMonitor,
+              snapshot: async (scope, key, ids, check) => {
+                if (scope === 'workspace') {
+                  const ws = await ctx.workspaces.get(key);
+                  if (!ws) throw new Error('not_found');
+                  check(ws.projectId);
+                  return { workspaceId: key, status: ws.status };
+                }
+                return sessionSnapshot(ctx, key, ids, check);
+              },
+              workspaces: controlWorkspaces(ctx, (workspaceId) =>
+                linkRouter.open(
+                  { workspaceId },
+                  BrowserWindow.getAllWindows()[0],
+                  () => {
+                    if (appContext) createWindow();
+                  },
+                ),
+              ),
+              onStage: (event) =>
+                emitAll(
+                  BrowserWindow.getAllWindows().map((w) => w.webContents),
+                  'control:workspaceProgress',
+                  event,
+                ),
+            },
+          )
+        : undefined;
     registerShutdown(
       app,
       async () => {
         appContext = undefined;
+        detachObserver();
+        control?.close();
         await shutdown(ctx);
       },
       (err) =>
@@ -1241,9 +1343,16 @@ if (!gotSingleInstanceLock) {
           `[shutdown] teardown failed: ${sanitizeErrorMessage(err)}`,
         ),
     );
-    registerIpc(ctx, (sender) => {
-      linkRouter.ready((target) => emitAll([sender], 'nav:deepLink', target));
-    });
+    registerIpc(
+      ctx,
+      (sender) => {
+        linkRouter.ready((target) => emitAll([sender], 'nav:deepLink', target));
+      },
+      control,
+    );
+    await control
+      ?.start()
+      .catch(() => logger.warn('[startup] CLI unavailable'));
     logger.info('[startup] IPC registered');
 
     await ctx.metaHarness.recover().catch((err) => {

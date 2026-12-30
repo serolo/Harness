@@ -125,6 +125,9 @@ export function useWorkspaceEvents(): void {
       });
     }
 
+    const unsubProjects = onEvent('control:projectsChanged', () => {
+      void queryClient.invalidateQueries({ queryKey: ['projects'] });
+    });
     const unsubCreated = onEvent('workspace:created', ({ workspace }) => {
       if (!active) return;
       upsertInCache(workspace);
@@ -168,6 +171,7 @@ export function useWorkspaceEvents(): void {
 
     return () => {
       active = false;
+      unsubProjects();
       unsubCreated();
       unsubUpdated();
       unsubStatus();

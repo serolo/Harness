@@ -55,6 +55,14 @@ import type { StreamSink } from '@shared/ipc';
 import { logger } from '../logging';
 import { preparePtyCommand } from '../process/pty-command';
 import { providerLaunch } from './executable';
+import { treeKillEscalate, treeKillForce } from '../process/kill';
+import {
+  batchArgs,
+  batchOutput,
+  batchEnvironment,
+  batchGuard,
+  type BatchTurn,
+} from './batchPolicy';
 import { createJsonLineSplitter } from './parser';
 import type { RawPtyHandle, RawPtySpawner } from './raw-terminal';
 import {
@@ -177,6 +185,10 @@ export class CodexHarness implements Harness {
     opts: StartTurnOpts,
     sink: StreamSink<AgentEvent>,
   ): Promise<TurnHandle> {
+    // Batch permissions are supported only by the isolated exec path. PTYs
+    // merge the parent environment and app-server can inherit user configuration.
+    if ((opts as BatchTurn)[batchGuard])
+      return this.startChildProcessTurn(opts, sink);
     if (this.rawPtySpawner !== undefined) {
       if (this.rawPtySpawner.bidirectional === true) {
         // A failed negotiation is not retried through exec-json: once turn/start has
@@ -191,10 +203,15 @@ export class CodexHarness implements Harness {
   }
 
   private async startChildProcessTurn(
-    opts: StartTurnOpts,
+    opts: BatchTurn,
     sink: StreamSink<AgentEvent>,
   ): Promise<TurnHandle> {
-    const { command, env } = await providerLaunch('codex', this.loginPath);
+    const check = opts[batchGuard];
+    check?.();
+    const launch = await providerLaunch('codex', this.loginPath);
+    const { command } = launch;
+    const env = check ? await batchEnvironment(command, opts) : launch.env;
+    check?.();
     const preparedMcp = prepareCodexMcpConfig(opts.mcpConfig);
     let args: string[];
     try {
@@ -222,6 +239,8 @@ export class CodexHarness implements Harness {
       );
     }
 
+    // Recent exec versions wait for EOF on piped stdin even with a positional prompt.
+    if (check) child.stdin?.end();
     const splitter = createJsonLineSplitter((msg) =>
       logger.warn(`[harness:codex] ${msg}`),
     );
@@ -230,6 +249,7 @@ export class CodexHarness implements Harness {
       opts.forkSession === true ? opts.sessionId : undefined;
     let sessionId =
       forkSourceSessionId === undefined ? (opts.sessionId ?? '') : '';
+    let deferredTerminal: AgentEvent | undefined;
     let terminalEmitted = false;
     let textEmitted = false;
     let settled = false;
@@ -242,7 +262,8 @@ export class CodexHarness implements Harness {
         // SIGINT lets `codex` flush a clean result; the 'close' handler guarantees a
         // terminal event regardless of whether it did.
         if (child.exitCode === null && !child.killed) {
-          child.kill('SIGINT');
+          if (check && child.pid) await treeKillEscalate(child.pid);
+          else child.kill('SIGINT');
         }
       };
 
@@ -250,8 +271,24 @@ export class CodexHarness implements Harness {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        resolve({ sessionId, interrupt });
+        const forceInterrupt = async () => {
+          if (child.pid && child.exitCode === null && child.signalCode === null)
+            await treeKillForce(child.pid);
+        };
+        if (check) {
+          resolve({
+            get sessionId() {
+              return sessionId;
+            },
+            interrupt,
+            forceInterrupt,
+          });
+        } else resolve({ sessionId, interrupt });
       }
+
+      // A batch can expire during the first network handshake. Hand off
+      // cancellation now and let finalization capture the eventual session id.
+      if (check) resolveHandle();
 
       function endStream(): void {
         if (ended) return;
@@ -274,10 +311,18 @@ export class CodexHarness implements Harness {
               sessionId = result.sessionId;
               resolveHandle(); // session known → the handle is now authoritative
             } else {
+              if (check) result.event = batchOutput(result.event);
               if (
                 result.event.kind === 'turn_end' ||
                 result.event.kind === 'error'
               ) {
+                // Keep the reservation, timeout and cancellation handle until
+                // the batch provider has actually exited, even after JSON success.
+                if (check) {
+                  if (!deferredTerminal || result.event.kind === 'error')
+                    deferredTerminal = result.event;
+                  continue;
+                }
                 terminalEmitted = true;
               }
               if (result.event.kind === 'text') {
@@ -318,7 +363,18 @@ export class CodexHarness implements Harness {
         consume(splitter.flush());
         if (!terminalEmitted) {
           // Synthesize a terminal event so the turn never hangs (interrupt or crash).
-          if (signal !== null || (code !== null && code !== 0)) {
+          if (check) {
+            sink.push(
+              deferredTerminal &&
+                (deferredTerminal.kind === 'error' || (code === 0 && !signal))
+                ? deferredTerminal
+                : {
+                    kind: 'error',
+                    message:
+                      'Batch provider exited without successful completion.',
+                  },
+            );
+          } else if (signal !== null || (code !== null && code !== 0)) {
             sink.push({
               kind: signal !== null ? 'turn_end' : 'error',
               ...(signal !== null
@@ -364,6 +420,7 @@ export class CodexHarness implements Harness {
     try {
       const launch = await preparePtyCommand({
         privateDirectory: captureDir,
+        rawStdin: true,
         command,
         args,
         env,
@@ -1731,7 +1788,10 @@ export function buildArgs(
     ? ['exec', opts.forkSession === true ? 'fork' : 'resume', '--json']
     : ['exec', '--json'];
 
-  if (opts.readOnlyMode) {
+  if ((opts as BatchTurn)[batchGuard]) {
+    if (mcpConfigOverride) throw new Error('unsupported_capability');
+    args.push(...batchArgs(opts));
+  } else if (opts.readOnlyMode) {
     // Read-only is a sandbox policy, not Codex plan mode. Deny escalation requests
     // non-interactively so review/investigation roles cannot modify the worktree.
     args.push('--sandbox', 'read-only', '-c', 'approval_policy="never"');

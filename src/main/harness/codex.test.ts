@@ -8,7 +8,17 @@
 // against a real CLI to become a true drift detector; until then they only prove the
 // mapping logic, not fidelity to the current CLI output.
 
-import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseToml } from 'smol-toml';
 import { describe, it, expect, vi } from 'vitest';
@@ -18,6 +28,8 @@ import type {
   McpServerConfig,
   StartTurnOpts,
 } from '@shared/harness';
+import { ProcessRegistry } from '../process';
+import { PtyService } from '../pty';
 import { createJsonLineSplitter } from './parser';
 import {
   buildArgs,
@@ -795,6 +807,67 @@ describe('Codex adapter — fork session capture', () => {
 });
 
 describe('Codex adapter — app-server v2 transport', () => {
+  it.skipIf(process.platform === 'win32')(
+    'delivers a long UTF-8 turn/start intact through a real PTY after resume',
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'harness-resume-'));
+      const pty = new PtyService(new ProcessRegistry());
+      const prompt = 'Review '.repeat(190) + '中文🧪'.repeat(600);
+      // Keep the adapter, launcher and terminal real. Only replace the provider
+      // with a local line-based peer that records what arrived on stdin.
+      const peer = `
+        const lines = require('node:readline').createInterface({ input: process.stdin });
+        lines.on('line', line => {
+          const { id, method, params } = JSON.parse(line);
+          if (method === 'initialized') return;
+          if (method === 'turn/start') {
+            require('node:fs').writeFileSync('received', params.input[0].text);
+            console.log(JSON.stringify({ id, result: { turn: { id: 'turn' } } }));
+            process.exit(0);
+          }
+          console.log(JSON.stringify({ id, result: { thread: { id: 'source-thread' } } }));
+        });
+      `;
+      const harness = new CodexHarness({
+        bidirectional: true,
+        spawn: async (options) => {
+          const path = options.env!.HARNESS_PTY_COMMAND_CONFIG!;
+          const config = JSON.parse(readFileSync(path, 'utf8')) as Record<
+            string,
+            unknown
+          >;
+          writeFileSync(
+            path,
+            JSON.stringify({
+              ...config,
+              command: process.execPath,
+              args: ['-e', peer],
+              env: { ELECTRON_RUN_AS_NODE: '1' },
+            }),
+          );
+          return pty.spawnRaw({
+            ...options,
+            args: [
+              fileURLToPath(
+                new URL('../pty-command-launcher.ts', import.meta.url),
+              ),
+            ],
+          });
+        },
+      });
+      try {
+        await harness.startTurn(
+          opts({ workspaceDir: dir, sessionId: 'source-thread', prompt }),
+          { push: vi.fn(), end: vi.fn(), error: vi.fn() },
+        );
+        expect(readFileSync(join(dir, 'received'), 'utf8')).toBe(prompt);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    12_000,
+  );
+
   it('reports the lifecycle signals supported by the production transport', () => {
     const fake = fakeAppServerSpawner();
     expect(

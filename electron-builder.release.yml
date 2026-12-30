@@ -10,6 +10,9 @@ publish:
   releaseType: draft
 
 mac:
+  extraResources:
+    - from: crates/target/release/harness
+      to: bin/harness
   target:
     - dmg
     - zip

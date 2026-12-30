@@ -1,0 +1,305 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { join } from 'node:path';
+import { execa } from 'execa';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { removeTestDirectory } from '../test-utils';
+import type * as Register from '../ipc/register';
+import type { AppContext } from '../context';
+import { ProjectsRepo } from '../db/repos/projects';
+import { controlWorkspaces } from './workspaces';
+
+vi.mock('electron', () => ({
+  app: {
+    isPackaged: false,
+    getName: () => 'test',
+    getVersion: () => '0',
+    getPath: () => '/tmp',
+  },
+  dialog: {},
+  ipcMain: {},
+  BrowserWindow: { getAllWindows: () => [] },
+  clipboard: {},
+  shell: {},
+  nativeImage: {},
+  Menu: {},
+  MessageChannelMain: class {},
+}));
+vi.mock('../ipc/register', async (importOriginal) => ({
+  ...(await importOriginal<typeof Register>()),
+  settingsForProject: async () => ({ scripts: { run: [] } }),
+}));
+
+describe('external workspace operations', () => {
+  const projectId = 'p1';
+  const ids = { projectId, workspaceId: 'w1' };
+  const workspace = {
+    projectId,
+    id: 'w1',
+    name: 'Topic',
+    branch: 'topic',
+    location: 'worktree',
+    status: 'idle',
+    worktreePath: null as string | null,
+  };
+  const sha = 'a'.repeat(40);
+  function host() {
+    vi.spyOn(ProjectsRepo.prototype, 'getById').mockResolvedValue({
+      id: projectId,
+      name: 'demo',
+      originUrl: 'https://github.com/team/demo.git',
+      directoryName: 'demo',
+      defaultBranch: 'main',
+      repoPath: '/demo',
+      createdAt: 1,
+    });
+    const issue = { key: 'EX-3', summary: 'trusted' };
+    const jira = {
+      getIssue: vi.fn(async () => issue),
+      associationForCreate: vi.fn(() => issue),
+    };
+    const pull = {
+      state: 'open',
+      head: { sha, repo: { id: 1 } },
+      base: { ref: 'main', repo: { id: 1, full_name: 'team/demo' } },
+    };
+    const request = vi.fn(async () => ({ data: pull }));
+    const git = {
+      open: vi.fn(async () => ({
+        originUrl: 'https://github.com/team/demo.git',
+      })),
+      status: vi.fn(async () => ({ files: [{ path: 'dirty.txt' }] })),
+    };
+    const workspaces = {
+      create: vi.fn(
+        async (
+          _req: unknown,
+          _chunk: unknown,
+          saved: (ws: typeof workspace) => void,
+          ..._extra: unknown[]
+        ) => {
+          saved(workspace);
+          return workspace;
+        },
+      ),
+      get: vi.fn(async () => workspace),
+      archive: vi.fn(),
+      setStatus: vi.fn(),
+      archivePreview: vi.fn(async () => ({
+        hasUncommittedChanges: true,
+        changedFileCount: 1,
+        willDeleteWorktree: true,
+      })),
+    };
+    const ctx = {
+      workspaces,
+      git,
+      integrations: { github: async () => ({ request }) },
+      jira,
+      notifications: { acknowledge: vi.fn() },
+      process: {
+        registry: { list: () => [{ id: 'term1', kind: 'terminal' }] },
+      },
+      metaHarness: { assertWorkspaceAvailable: vi.fn() },
+    };
+    const open = vi.fn();
+    const operations = controlWorkspaces(ctx as unknown as AppContext, open);
+    const approve = vi.fn(async (_detail: string) => {});
+    const progress = vi.fn();
+    function run(
+      method: string,
+      params: Record<string, unknown>,
+      setup = true,
+    ) {
+      return operations(
+        'workspace.' + method,
+        params,
+        () => {},
+        approve,
+        progress,
+        setup,
+      );
+    }
+    return {
+      run,
+      workspaces,
+      jira,
+      git,
+      request,
+      pull,
+      open,
+      approve,
+      progress,
+    };
+  }
+  afterEach(() => vi.restoreAllMocks());
+  it('forwards manual checkout intent and makes skipping setup explicit', async () => {
+    const { run, workspaces } = host();
+    await run(
+      'create',
+      { projectId, base: 'main', branch: 'topic', setup: [] },
+      false,
+    );
+    const args = workspaces.create.mock.calls[0]!;
+    expect(args[0]).toMatchObject({
+      location: 'worktree',
+      baseBranch: 'main',
+      branch: 'topic',
+    });
+    expect(args[6]).toMatchObject({ skipSetup: true });
+    await expect(
+      run('create', { projectId, base: 'main' }, false),
+    ).rejects.toThrow();
+    expect(workspaces.create).toHaveBeenCalledTimes(1);
+  });
+  it('propagates branch collisions and never silently changes branch', async () => {
+    const { run, workspaces } = host();
+    workspaces.create.mockRejectedValueOnce(new Error('conflict'));
+    await expect(
+      run('create', { projectId, base: 'main', branch: 'taken' }),
+    ).rejects.toThrow('conflict');
+    expect(workspaces.create).toHaveBeenCalledTimes(1);
+  });
+  it('uses server-resolved Jira provenance and stops before checkout on expired credentials', async () => {
+    const { run, jira, workspaces } = host();
+    jira.getIssue.mockRejectedValueOnce(new Error('expired'));
+    await expect(run('create', { projectId, jira: 'EX-3' })).rejects.toThrow(
+      'expired',
+    );
+    expect(workspaces.create).not.toHaveBeenCalled();
+    await run('create', {
+      projectId,
+      jira: 'https://example.atlassian.net/browse/EX-3',
+    });
+    const args = workspaces.create.mock.calls[0]!;
+    expect(args[0]).toMatchObject({
+      sourceKind: 'jira_issue',
+      sourceRef: 'EX-3',
+    });
+    expect(args[4]).toMatchObject({ key: 'EX-3', summary: 'trusted' });
+  });
+  it('shows the resolved PR repository, SHA and setup before creation', async () => {
+    const { run, approve, workspaces } = host();
+    await run('create', { projectId, pr: 22, setup: [] });
+    expect(approve).toHaveBeenCalledTimes(1);
+    const [detail] = approve.mock.calls[0]!;
+    expect(detail).toContain('team/demo');
+    expect(detail).toContain(sha);
+    expect(detail).toMatch(/setup/i);
+    expect(approve.mock.invocationCallOrder[0]).toBeLessThan(
+      workspaces.create.mock.invocationCallOrder[0]!,
+    );
+    expect(workspaces.create.mock.calls[0]![6]).toMatchObject({
+      expectedSha: sha,
+    });
+  });
+  it('rejects a PR push during approval before setup or checkout', async () => {
+    const { run, approve, workspaces, pull } = host();
+    approve.mockImplementationOnce(async () => {
+      pull.head.sha = 'b'.repeat(40);
+    });
+    await expect(run('create', { projectId, pr: 22 })).rejects.toThrow();
+    expect(approve).toHaveBeenCalledTimes(1);
+    expect(workspaces.create).not.toHaveBeenCalled();
+  });
+  it('pins a same-repo pull request and declines forks', async () => {
+    const { run, workspaces, pull } = host();
+    await run('create', { projectId, pr: 22 });
+    const args = workspaces.create.mock.calls[0]!;
+    expect(args[0]).toMatchObject({ sourceKind: 'pr', sourceRef: '22' });
+    expect(args[6]).toMatchObject({ expectedSha: sha });
+    pull.head.repo.id = 2;
+    await expect(run('create', { projectId, pr: 23 })).rejects.toThrow();
+    expect(workspaces.create).toHaveBeenCalledTimes(1);
+  });
+  it('returns the persisted identity when setup fails and keeps stderr private', async () => {
+    const { run, workspaces, progress } = host();
+    workspaces.create.mockImplementationOnce(async (_req, _chunk, saved) => {
+      saved(workspace);
+      throw new Error('yarn missing secret-text');
+    });
+    const result = await run('create', { projectId, base: 'main' });
+    expect(result).toMatchObject({
+      workspaceId: 'w1',
+      status: 'needs_attention',
+      remediation: expect.any(String),
+    });
+    expect(JSON.stringify([result, progress.mock.calls])).not.toContain(
+      'secret-text',
+    );
+    expect(workspaces.create).toHaveBeenCalledTimes(1);
+  });
+  it('only navigates to explicitly opened workspaces in the granted project', async () => {
+    const { run, open } = host();
+    await run('get', ids);
+    await expect(
+      run('open', { ...ids, projectId: 'foreign' }),
+    ).rejects.toThrow();
+    expect(open).not.toHaveBeenCalled();
+    await run('open', ids);
+    expect(open).toHaveBeenCalledWith('w1');
+  });
+  it('refuses worktree-local filters before probing status or displaying archive approval', async () => {
+    const { run, workspaces, approve } = host();
+    const root = mkdtempSync(join(tmpdir(), 'harness-cli-filter-'));
+    try {
+      await execa('git', ['init', '-b', 'main', root]);
+      await execa('git', [
+        '-C',
+        root,
+        'config',
+        'extensions.worktreeConfig',
+        'true',
+      ]);
+      await execa('git', [
+        '-C',
+        root,
+        'config',
+        '--worktree',
+        'filter.example.clean',
+        'cat',
+      ]);
+      workspaces.get.mockResolvedValue({ ...workspace, worktreePath: root });
+      await expect(run('archive', ids, false)).rejects.toMatchObject({
+        code: 'conflict',
+      });
+      expect(workspaces.archivePreview).not.toHaveBeenCalled();
+      expect(approve).not.toHaveBeenCalled();
+    } finally {
+      removeTestDirectory(root);
+    }
+  });
+  it('binds approval to dirty checkout state even if file count stays unchanged', async () => {
+    const { run, workspaces, approve } = host();
+    const root = mkdtempSync(join(tmpdir(), 'harness-cli-dirty-'));
+    try {
+      workspaces.get.mockResolvedValue({ ...workspace, worktreePath: root });
+      await execa('git', ['init', '-b', 'main', root]);
+      mkdirSync(join(root, 'nested'));
+      const path = join(root, 'nested', 'dirty.txt');
+      writeFileSync(path, 'dirty');
+      approve.mockImplementationOnce(async () => {
+        writeFileSync(path, 'different');
+      });
+      await expect(run('archive', ids)).rejects.toThrow('conflict');
+      expect(approve).toHaveBeenCalledWith(
+        expect.stringContaining('dirty.txt'),
+      );
+      expect(workspaces.archive).not.toHaveBeenCalled();
+      approve.mockImplementationOnce(async () => {
+        await execa('git', [
+          '-C',
+          root,
+          'symbolic-ref',
+          'HEAD',
+          'refs/heads/changed',
+        ]);
+      });
+      await expect(run('archive', ids)).rejects.toThrow('conflict');
+      await run('archive', ids);
+      expect(workspaces.archive).toHaveBeenCalledTimes(1);
+    } finally {
+      removeTestDirectory(root);
+    }
+  });
+});

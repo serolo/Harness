@@ -303,3 +303,20 @@ export function builtinAgentsDir(options?: {
   // appPath. Walk back to the checkout while keeping normal dev/package paths stable.
   return join(appPath, '..', '..', 'resources', 'builtin-agents');
 }
+
+// External protocol discovery is shared with the independent Rust launcher.
+export function cliControlDir(): string {
+  return join(app.getPath('home'), '.harness', 'control');
+}
+
+export function cliLocations(): {
+  binary: string;
+  link: string;
+  receipt: string;
+} {
+  return {
+    receipt: join(userDataRoot(), 'cli-install.json'),
+    binary: join(process.resourcesPath, 'bin', 'harness'),
+    link: join(app.getPath('home'), '.local', 'bin', 'harness'),
+  };
+}

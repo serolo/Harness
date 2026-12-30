@@ -11,6 +11,7 @@
 // boot-time state fixups in a SINGLE transaction (design doc §5.2) and returns the
 // affected workspace ids so the caller can emit one `task:changed` per workspace.
 
+import { isDeepStrictEqual } from 'node:util';
 import { v7 as uuidv7 } from 'uuid';
 import { AppError } from '@shared/errors';
 import type {
@@ -200,12 +201,54 @@ export class ScheduledTasksRepo {
       set.state = patch.scheduledAt !== null ? 'scheduled' : 'pending';
     }
 
-    await this.db
+    const result = await this.db
       .updateTable('scheduled_tasks')
       .set(set)
       .where('id', '=', id)
-      .execute();
+      .where('state', '=', existing.state)
+      .executeTakeFirst();
+    if (!result.numUpdatedRows)
+      throw new AppError('conflict', 'Task state changed during edit.');
     return rowToTask({ ...existing, ...set });
+  }
+
+  /** Claim the exact saved definition observed by a tick, queue drain or
+   * Desktop approval. A concurrent edit or another start invalidates it.
+   * Never attribute an earlier attempt's turn to a new execution. */
+  async claim(
+    task: ScheduledTask,
+    state: 'queued' | 'running',
+    check?: () => void,
+  ): Promise<void> {
+    await this.db.transaction().execute(async (trx) => {
+      const row = await trx
+        .selectFrom('scheduled_tasks')
+        .selectAll()
+        .where('id', '=', task.id)
+        .executeTakeFirst();
+      if (
+        !row ||
+        !isDeepStrictEqual(rowToTask(row), task) ||
+        (!EDITABLE_STATES.has(task.state) &&
+          !(state === 'running' && task.state === 'queued'))
+      )
+        throw new AppError(
+          'conflict',
+          'Task changed before it could be claimed.',
+        );
+      check?.();
+      await trx
+        .updateTable('scheduled_tasks')
+        .set({
+          state,
+          updated_at: Date.now(),
+          turn_id: null,
+          meta_run_id: null,
+          error_message: null,
+        })
+        .where('id', '=', task.id)
+        .execute();
+    });
   }
 
   /**
@@ -216,7 +259,11 @@ export class ScheduledTasksRepo {
   async setState(
     id: string,
     state: TaskState,
-    extra: { turnId?: string; errorMessage?: string | null } = {},
+    extra: {
+      turnId?: string;
+      errorMessage?: string | null;
+      expectedState?: TaskState;
+    } = {},
   ): Promise<ScheduledTask> {
     const existing = await this.requireRow(id);
     const set: Partial<ScheduledTasksTable> = {
@@ -227,11 +274,15 @@ export class ScheduledTasksRepo {
     if (extra.errorMessage !== undefined)
       set.error_message = extra.errorMessage;
 
-    await this.db
+    let update = this.db
       .updateTable('scheduled_tasks')
       .set(set)
-      .where('id', '=', id)
-      .execute();
+      .where('id', '=', id);
+    if (extra.expectedState !== undefined)
+      update = update.where('state', '=', extra.expectedState);
+    const result = await update.executeTakeFirst();
+    if (extra.expectedState !== undefined && !result.numUpdatedRows)
+      throw new AppError('conflict', 'Task state changed.');
     return rowToTask({ ...existing, ...set });
   }
 
@@ -307,7 +358,13 @@ export class ScheduledTasksRepo {
     if (existing.state === 'running') {
       throw new AppError('conflict', 'cannot delete a running task', { id });
     }
-    await this.db.deleteFrom('scheduled_tasks').where('id', '=', id).execute();
+    const result = await this.db
+      .deleteFrom('scheduled_tasks')
+      .where('id', '=', id)
+      .where('state', '!=', 'running')
+      .executeTakeFirst();
+    if (!result.numDeletedRows)
+      throw new AppError('conflict', 'Task changed during deletion.');
   }
 
   /** Due tasks: `state='scheduled' AND scheduled_at <= now`, `scheduled_at ASC`. */

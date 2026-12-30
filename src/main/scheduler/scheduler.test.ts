@@ -9,6 +9,11 @@
 // stop() halts ticking; and opts assembly (fresh sessions with mode/model/harness
 // passthrough).
 
+import type { AppContext } from '../context';
+import {
+  createSessionOperations,
+  sessionSnapshot,
+} from '../control/sessionOps';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -259,6 +264,15 @@ describe('TaskScheduler.runNow — fire path', () => {
     await vi.waitFor(async () =>
       expect((await repo.get(task.id)).state).toBe('done'),
     );
+  });
+
+  it('rejects a stale Desktop mark done after a run claim', async () => {
+    const task = await repo.create({ workspaceId, prompt: 'go' });
+    await repo.claim(task, 'running');
+    await expect(
+      repo.setState(task.id, 'done', { expectedState: task.state }),
+    ).rejects.toMatchObject({ code: 'conflict' });
+    expect((await repo.get(task.id)).state).toBe('running');
   });
 
   it('queues instead of firing when the workspace is busy', async () => {
@@ -734,5 +748,136 @@ describe('TaskScheduler.stop — halts ticking', () => {
       scheduler.stop();
       scheduler.stop();
     }).not.toThrow();
+  });
+});
+
+describe('external scheduled task controls', () => {
+  function context() {
+    return {
+      db,
+      tasks: repo,
+      scheduler,
+      harness: Object.assign(harness, {
+        waitForFinalization: vi.fn(async () => {}),
+      }),
+      workspaces: { get: (id: string) => new WorkspacesRepo(db).getById(id) },
+    } as unknown as AppContext;
+  }
+  function operations() {
+    return createSessionOperations(context());
+  }
+  it('observes the task.run turn through completion without enabling manual controls', async () => {
+    const ctx = context();
+    const dispatch = createSessionOperations(ctx);
+    const approve = vi.fn(async () => true);
+    const task = await repo.create({ workspaceId, prompt: 'private task' });
+    const result = await dispatch(
+      'task.run',
+      { taskId: task.id },
+      [projectId],
+      approve,
+    );
+    expect(result).toMatchObject({ turnId: fakeTurnId });
+    const turnId = fakeTurnId;
+    const snapshot = () => sessionSnapshot(ctx, turnId, [projectId]);
+    await expect(snapshot()).resolves.toEqual({
+      turnId,
+      workspaceId,
+      status: 'running',
+    });
+    await expect(sessionSnapshot(ctx, turnId, ['another'])).rejects.toThrow(
+      'denied',
+    );
+    for (const action of ['session.stop', 'session.finish']) {
+      await expect(
+        dispatch(action, { turnId }, [projectId], approve),
+      ).rejects.toThrow('not_found');
+    }
+    expect(approve).toHaveBeenCalledTimes(1);
+    harness.activeTurnId.delete(workspaceId);
+    harness.active.delete(workspaceId);
+    await new TurnsRepo(db).setStatus(turnId, 'completed', {
+      outputTokens: 42,
+    });
+    harness.calls[0]!.sink.push({ kind: 'turn_end' });
+    await vi.waitFor(async () =>
+      expect((await repo.get(task.id)).state).toBe('done'),
+    );
+    await expect(snapshot()).resolves.toEqual({
+      turnId,
+      workspaceId,
+      status: 'completed',
+      usage: { outputTokens: 42 },
+    });
+  });
+  it('scopes metadata, excludes prompts, and admits one concurrent saved run', async () => {
+    const task = await repo.create({
+      workspaceId,
+      prompt: 'private definition',
+    });
+    const dispatch = operations();
+    const approve = vi.fn(async (_detail: string) => true);
+    const params = { taskId: task.id };
+    await expect(dispatch('task.status', params, [], approve)).rejects.toThrow(
+      'denied',
+    );
+    expect(
+      await dispatch('task.list', { workspaceId }, [projectId], approve),
+    ).toEqual({ tasks: [{ ...params, workspaceId, status: task.state }] });
+    expect(approve).not.toHaveBeenCalled();
+    const run = () => dispatch('task.run', params, [projectId], approve);
+    const outcomes = await Promise.allSettled([run(), run()]);
+    expect(outcomes.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
+    expect(harness.calls).toHaveLength(1);
+    expect(approve).toHaveBeenCalledWith(
+      expect.stringContaining('private definition'),
+    );
+    expect(await dispatch('task.status', params, [projectId], approve)).toEqual(
+      {
+        ...params,
+        workspaceId,
+        status: 'running',
+        runId: fakeTurnId,
+        turnId: fakeTurnId,
+      },
+    );
+  });
+  it('keeps the exact immediate turn ID and refuses a start race without queuing', async () => {
+    const task = await repo.create({ workspaceId, prompt: 'go' });
+    harness.conflictOnce = true;
+    await expect(scheduler.runApproved(task, () => {})).rejects.toMatchObject({
+      code: 'conflict',
+    });
+    const retry = await repo.get(task.id);
+    expect(retry.state).toBe('error');
+    Object.assign(harness, { turnIdForSink: () => fakeTurnId });
+    harness.onStart = (sink) => {
+      sink.push({ kind: 'turn_end' });
+      harness.activeTurnId.set(workspaceId, 'replacement');
+    };
+    expect(await scheduler.runApproved(retry, () => {})).toMatchObject({
+      state: 'done',
+      turnId: fakeTurnId,
+    });
+  });
+  it('rejects changed definitions and never queues a busy workspace after approval', async () => {
+    const task = await repo.create({ workspaceId, prompt: 'original' });
+    const dispatch = operations();
+    const run = (approve: () => Promise<boolean>) =>
+      dispatch('task.run', { taskId: task.id }, [projectId], approve);
+    await expect(
+      run(async () => {
+        await repo.update(task.id, { prompt: 'changed' });
+        return true;
+      }),
+    ).rejects.toThrow();
+    await expect(
+      run(async () => {
+        harness.active.add(workspaceId);
+        return true;
+      }),
+    ).rejects.toThrow();
+    expect((await repo.get(task.id)).state).toBe(task.state);
+    expect(harness.calls).toHaveLength(0);
   });
 });

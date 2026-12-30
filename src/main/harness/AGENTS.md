@@ -45,6 +45,10 @@
 - A force-stop for a reserved manual context must survive until its provider handle exists. Tab
   close revalidates context ownership immediately before reservation so a request prepared during
   close cannot spawn a model behind the closed tab.
+- Only the Codex app-server launcher opts into `rawStdin`. Set raw mode before spawning the
+  server so the terminal cannot discard long JSON lines. Keep the initial handshake small
+  and wait for the server response before sending a prompt. Preserve normal terminal input
+  for Git and other providers.
 - Production Codex turns use the official bidirectional app-server v2 protocol over the managed raw
   PTY, with `approvalPolicy: never` and explicit decline responses for blocking requests. Do not
   retry a failed app-server negotiation through `exec --json`: a lost `turn/start` response is an
@@ -124,3 +128,38 @@ A quiet assistant reply or an outstanding Claude task after two minutes is diagn
 Log counts and result presence without stream content. Retire task IDs on terminal progress or
 notification. Finish turn requires a visible reply and an exact live workspace, context and turn
 match. Use normal completed finalization once, even if stopping produces an exit error or no exit.
+
+## External manual turns
+
+Keep Desktop and CLI launches on `startManualTurn`. The CLI sink lives in main and broadcasts only external turns. Sequence frames per turn and never depend on an open socket or renderer for completion. Check current project ownership before execution and on acknowledgement replay. Keep prompt bodies out of the control ledger.
+
+Use the chat-scoped recorder projection for external history. Apply the shared visible-text filters after joining deltas. The normal Desktop history handler acknowledges notifications. Gap repair uses a separate snapshot that waits for the specified turn's pending finalization and must never move a terminal turn back to streaming.
+
+For a manual tab resume, verify the session ID and provider against the latest visible turn
+before preparation and again at launch. Never inherit another tab's session. A provider
+change requires a fresh session. Keep one-shot fork claims on their own validation path.
+
+## External session controls
+
+- The supervisor publishes metadata only. Publish terminal status after the recorder
+  commits. An empty live registry alone never means that a turn completed.
+- Revalidate workspace, context and turn after consent. Stop can arrive before
+  handle readiness. Finish requires visible text and explicit child-service consent.
+- External task runs claim the approved saved definition atomically. A busy
+  workspace must not turn one-time approval into a deferred queued run.
+
+- Question cards and external answers share a durable claim in migration 0029.
+  Check the latest completed manual turn and reserve it before starting the
+  ordinary follow-up. An ambiguous startup failure keeps the reservation to
+  prevent replay. External callers need the exact question ID, separate
+  consent and explicit opt-in to inferred prose. Permission requests,
+  sign-in prompts and security decisions must never become automation input.
+- Batch turns use the main-only batch guard for durable ownership and cancellation checks.
+  Keep them on Codex exec with a minimal environment, a probed restricted filesystem profile
+  and no MCP tools. Use the explicit batch question format. Never fall back to ordinary user configuration, a
+  PTY, a broad read-only sandbox or approval bypass. A manual Finish cannot satisfy a dependency.
+- A manual turn in a batch-owned chat requires a separate native handoff
+  confirmation for each request, including ordinary messages and inferred or
+  nested answers. Keep cancellation the default. Explain project permissions,
+  independent limits and how to stop the manual turn. Confirm before manual
+  integration preparation and the durable answer claim, then revalidate.

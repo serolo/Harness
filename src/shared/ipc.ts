@@ -1505,3 +1505,49 @@ export interface TerminalActionInfo {
   /** Saved groups, in project settings. Lifecycle actions never have groups. */
   groups?: string[];
 }
+
+export interface ControlStatus {
+  enabled: boolean;
+  installed: boolean;
+  clients: { clientId: string; label: string; expiresAt: number }[];
+}
+export interface Commands {
+  'control:manage': {
+    req:
+      | { action: 'status' | 'enable' | 'disable' | 'install' | 'uninstall' }
+      | { action: 'revoke'; clientId: string };
+    res: ControlStatus;
+  };
+}
+export interface Events {
+  'control:projectsChanged': null;
+}
+
+export interface Events {
+  'control:workspaceProgress': { runId: string; message: string | null };
+}
+
+export interface Commands {
+  'control:chatSnapshot': {
+    req: { workspaceId: string; turnId: string };
+    res: ChatHistory;
+  };
+}
+export interface Events {
+  'control:contextsChanged': { workspaceId: string };
+  'control:chatFrame': {
+    workspaceId: string;
+    contextId: string;
+    turnId: string;
+    sequence: number;
+  } & (
+    | { kind: 'started'; prompt: string; sessionId: string; mode: AgentMode }
+    | { kind: 'event'; event: AgentEvent }
+    | { kind: 'ended'; failed: boolean }
+  );
+}
+
+export interface TurnStartArg {
+  /** Source of a submitted question card. Revalidated in main before launch. */
+  questionSourceTurnId?: string;
+}

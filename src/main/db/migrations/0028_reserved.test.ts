@@ -14,7 +14,7 @@ describe('reserved migration 0028', () => {
   it('advances the schema version without creating the preview table', () => {
     runMigrations(db);
 
-    expect(db.pragma('user_version', { simple: true })).toBe(28);
+    expect(db.pragma('user_version', { simple: true })).toBe(29);
     expect(
       db
         .prepare(
@@ -34,7 +34,7 @@ describe('reserved migration 0028', () => {
 
     runMigrations(db);
 
-    expect(db.pragma('user_version', { simple: true })).toBe(28);
+    expect(db.pragma('user_version', { simple: true })).toBe(29);
     expect(db.prepare('SELECT id FROM evidence_review_runs').all()).toEqual([
       { id: 'previous-review' },
     ]);

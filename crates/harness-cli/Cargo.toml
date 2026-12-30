@@ -1,0 +1,22 @@
+[package]
+name = "harness-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+harness-protocol.workspace = true
+harness-client.workspace = true
+harness-mcp = { path = "../harness-mcp" }
+tokio.workspace = true
+clap = { version = "4", features = ["derive"] }
+uuid = { version = "1", features = ["v4"] }
+
+[[bin]]
+name = "harness"
+path = "src/main.rs"
+
+[dev-dependencies]
+harness-tauri-dev = { path = "../harness-tauri-dev" }

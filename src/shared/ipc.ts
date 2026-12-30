@@ -1526,3 +1526,23 @@ export interface Events {
 export interface Events {
   'control:workspaceProgress': { runId: string; message: string | null };
 }
+
+export interface Commands {
+  'control:chatSnapshot': {
+    req: { workspaceId: string; turnId: string };
+    res: ChatHistory;
+  };
+}
+export interface Events {
+  'control:contextsChanged': { workspaceId: string };
+  'control:chatFrame': {
+    workspaceId: string;
+    contextId: string;
+    turnId: string;
+    sequence: number;
+  } & (
+    | { kind: 'started'; prompt: string; sessionId: string; mode: AgentMode }
+    | { kind: 'event'; event: AgentEvent }
+    | { kind: 'ended'; failed: boolean }
+  );
+}

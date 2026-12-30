@@ -94,6 +94,8 @@ import { PricingService } from './billing/pricing';
 import { SecretStore } from './integrations/secrets';
 import { PrWorkflow } from './integrations/github/pr';
 import { IntegrationsRepo } from './db/repos/integrations';
+import { chatHub } from './control/chatHub';
+import { createChatOperations } from './control/chats';
 import { controlWorkspaces } from './control/workspaces';
 import { desktopControl } from './control/desktop';
 import { controlProjects } from './control/projects';
@@ -1253,6 +1255,22 @@ if (!gotSingleInstanceLock) {
                 ),
             ),
             {
+              chats: createChatOperations(
+                ctx,
+                chatHub((frame) =>
+                  emitAll(
+                    BrowserWindow.getAllWindows().map((w) => w.webContents),
+                    'control:chatFrame',
+                    frame,
+                  ),
+                ),
+                (workspaceId) =>
+                  emitAll(
+                    BrowserWindow.getAllWindows().map((w) => w.webContents),
+                    'control:contextsChanged',
+                    { workspaceId },
+                  ),
+              ),
               workspaces: controlWorkspaces(ctx, (workspaceId) =>
                 linkRouter.open(
                   { workspaceId },

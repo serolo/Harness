@@ -178,6 +178,30 @@ describe('external workspace operations', () => {
     });
     expect(args[4]).toMatchObject({ key: 'EX-3', summary: 'trusted' });
   });
+  it('shows the resolved PR repository, SHA and setup before creation', async () => {
+    const { run, approve, workspaces } = host();
+    await run('create', { projectId, pr: 22, setup: [] });
+    expect(approve).toHaveBeenCalledTimes(1);
+    const [detail] = approve.mock.calls[0]!;
+    expect(detail).toContain('team/demo');
+    expect(detail).toContain(sha);
+    expect(detail).toMatch(/setup/i);
+    expect(approve.mock.invocationCallOrder[0]).toBeLessThan(
+      workspaces.create.mock.invocationCallOrder[0]!,
+    );
+    expect(workspaces.create.mock.calls[0]![6]).toMatchObject({
+      expectedSha: sha,
+    });
+  });
+  it('rejects a PR push during approval before setup or checkout', async () => {
+    const { run, approve, workspaces, pull } = host();
+    approve.mockImplementationOnce(async () => {
+      pull.head.sha = 'b'.repeat(40);
+    });
+    await expect(run('create', { projectId, pr: 22 })).rejects.toThrow();
+    expect(approve).toHaveBeenCalledTimes(1);
+    expect(workspaces.create).not.toHaveBeenCalled();
+  });
   it('pins a same-repo pull request and declines forks', async () => {
     const { run, workspaces, pull } = host();
     await run('create', { projectId, pr: 22 });

@@ -13,6 +13,13 @@ import { AppError } from '../error';
 import { cliControlDir } from '../paths';
 import { listen, privateDirectory } from './socket';
 
+import {
+  chatMethods,
+  chatResponses,
+  chatResult,
+  accepted,
+} from './chatProtocol';
+
 const text = z
   .string()
   .min(1)
@@ -22,10 +29,20 @@ const projectId = text.refine((s) => s.length <= 128);
 const id = z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/);
 const scopes = z
   .array(
-    z.enum(['metadata', 'register', 'remove', 'workspace', 'setup', 'archive']),
+    z.enum([
+      'metadata',
+      'register',
+      'remove',
+      'workspace',
+      'setup',
+      'archive',
+      'chat',
+      'history',
+      'submit',
+    ]),
   )
   .min(1)
-  .max(6);
+  .max(9);
 const label = text.refine((s) => Array.from(s).length <= 80);
 const pair = z
   .object({
@@ -104,8 +121,11 @@ const stateSchema = z.object({
     z.object({
       key: z.string(),
       fingerprint: z.string(),
+      chatProjectId: projectId.optional(),
       at: z.number(),
-      result: z.union([workspace, project.strict()]).optional(),
+      result: z
+        .union([workspace, project.strict(), chatResult, accepted])
+        .optional(),
     }),
   ),
   audit: z.array(
@@ -124,6 +144,13 @@ type Grant = State['grants'][number];
 interface Options {
   dir?: string;
   approve: (message: string) => Promise<boolean>;
+  chats?: (
+    method: string,
+    params: Record<string, unknown>,
+    projectIds: string[],
+    approve: (detail: string) => Promise<boolean>,
+    check: (projectId?: string) => void,
+  ) => Promise<unknown>;
   workspaces?: (
     method: string,
     params: Record<string, unknown>,
@@ -132,6 +159,7 @@ interface Options {
     progress: (stage: string) => void,
     allowSetup: boolean,
     checkpoint?: (id: string, name: string) => void,
+    beginMutation?: () => void,
   ) => Promise<unknown>;
   onStage?: (event: Events['control:workspaceProgress']) => void;
   projects: (
@@ -151,9 +179,11 @@ function reject(code: string): never {
 }
 
 export function createControlServer(options: Options) {
-  const features = options.workspaces
-    ? [...coreFeatures, ...Object.keys(workspaceMethods)]
-    : coreFeatures;
+  const features = [
+    ...coreFeatures,
+    ...(options.workspaces ? Object.keys(workspaceMethods) : []),
+    ...(options.chats ? Object.keys(chatMethods) : []),
+  ];
   const dir = options.dir ?? cliControlDir();
   const file = join(dir, 'default.electron.json');
   const instanceId = randomUUID();
@@ -299,9 +329,14 @@ export function createControlServer(options: Options) {
             request.params,
           )
         : undefined;
-      const params: Record<string, string> = ws
-        ? {}
-        : methods[method as keyof typeof methods].parse(request.params);
+      const chatKey = method as keyof typeof chatMethods;
+      const chat = Object.hasOwn(chatMethods, method)
+        ? chatMethods[chatKey].parse(request.params)
+        : undefined;
+      const params: Record<string, string> =
+        ws || chat
+          ? {}
+          : methods[method as keyof typeof methods].parse(request.params);
       if (!grant || !request.token) reject('denied');
       const client = grant;
       let reserved = false;
@@ -311,6 +346,7 @@ export function createControlServer(options: Options) {
           !stop ||
           !state.enabled ||
           (ws && !client.projectIds.includes(ws.projectId)) ||
+          (chat && target && !client.projectIds.includes(target)) ||
           authorized(request.token) !== client
         )
           reject('denied');
@@ -321,6 +357,7 @@ export function createControlServer(options: Options) {
       const allowSetup = client.scopes.includes('setup');
       const create = method === 'workspace.create';
       const archive = method === 'workspace.archive';
+      const needsPreview = archive || (create && ws && 'pr' in ws);
       if (ws) {
         checkActive();
         if (
@@ -334,8 +371,10 @@ export function createControlServer(options: Options) {
       }
       const dispatchWorkspace = async (
         reservation?: State['ledger'][number],
+        reserveAfterPreview?: () => void,
       ) => {
         if (!ws || !options.workspaces) reject('unavailable');
+        let approved = false;
         const rawResult = await options.workspaces(
           method,
           ws,
@@ -343,9 +382,10 @@ export function createControlServer(options: Options) {
           async (detail) => {
             checkActive();
             if (!active()) reject('denied');
-            await confirm(detail);
+            await confirm(`Allow ${method} for ${client.label}?\n${detail}`);
             if (!active()) reject('denied');
             checkActive();
+            approved = true;
           },
           (stage) => {
             if (
@@ -363,7 +403,7 @@ export function createControlServer(options: Options) {
           },
           allowSetup,
           (workspaceId, name) => {
-            if (!reservation || !create) reject('invalid_request');
+            if (!reservation || !create || !reserved) reject('invalid_request');
             checkActive();
             // Persist identity before setup. A lost completion must not run scripts twice.
             reservation.result = workspace.parse({
@@ -376,7 +416,13 @@ export function createControlServer(options: Options) {
             });
             save();
           },
+          () => {
+            if (!approved || !reserveAfterPreview || reserved) reject('denied');
+            reserveAfterPreview();
+            reserved = true;
+          },
         );
+        if (needsPreview && !reserved) reject('denied');
         checkActive();
         if (method === 'workspace.list') {
           const data = z
@@ -397,17 +443,58 @@ export function createControlServer(options: Options) {
         if (stages.length) result.progress = stages;
         return result;
       };
-      const scope = archive
-        ? 'archive'
-        : create || method === 'workspace.open'
-          ? 'workspace'
-          : method === 'project.remove'
-            ? 'remove'
-            : params.path
-              ? 'register'
-              : 'metadata';
+      const scope = chat
+        ? method === 'chat.send'
+          ? 'submit'
+          : method === 'chat.history'
+            ? 'history'
+            : ['chat.list', 'chat.get', 'session.status'].includes(method)
+              ? 'metadata'
+              : 'chat'
+        : archive
+          ? 'archive'
+          : create || method === 'workspace.open'
+            ? 'workspace'
+            : method === 'project.remove'
+              ? 'remove'
+              : params.path
+                ? 'register'
+                : 'metadata';
       if (!client.scopes.includes(scope)) reject('denied');
       const ids = client.projectIds;
+      const dispatchChat = async () => {
+        if (!chat || !options.chats) reject('unavailable');
+        checkActive();
+        const value = await options.chats(
+          method,
+          chat,
+          [...ids],
+          async (detail) => {
+            checkActive();
+            await confirm(
+              'Client ' + client.label + ' — ' + method + '\n' + detail,
+            );
+            checkActive();
+            reserved = true;
+            return true;
+          },
+          (owner) => {
+            if (owner) {
+              if (target && target !== owner) reject('denied');
+              target = owner;
+            }
+            checkActive();
+          },
+        );
+        checkActive();
+        if (!target) reject('denied');
+        return chatResponses[chatKey].parse(value);
+      };
+      if (chat && (scope === 'metadata' || scope === 'history')) {
+        const data = await dispatchChat();
+        audit('ok');
+        return ok(data);
+      }
       if (scope === 'metadata') {
         if (ws) {
           const result = await dispatchWorkspace();
@@ -436,7 +523,7 @@ export function createControlServer(options: Options) {
       }
       const key = [client.clientId, method, requestId].join('/');
       const fingerprint = createHmac('sha256', request.token)
-        .update(JSON.stringify(ws ?? params))
+        .update(JSON.stringify(chat ?? ws ?? params))
         .digest('hex');
       state.ledger = state.ledger.filter(
         (entry) => start - entry.at < 7 * 86400000,
@@ -445,6 +532,12 @@ export function createControlServer(options: Options) {
       if (previous) {
         if (previous.fingerprint !== fingerprint) reject('conflict');
         if (!previous.result) reject('outcome_unknown');
+        if (
+          chat &&
+          (!previous.chatProjectId ||
+            !client.projectIds.includes(previous.chatProjectId))
+        )
+          reject('denied');
         return ok(previous.result);
       }
       if (target && !ids.includes(target)) reject('denied');
@@ -454,24 +547,47 @@ export function createControlServer(options: Options) {
         !/^https:\/\/[a-zA-Z0-9.-]+\/[a-zA-Z0-9._/-]+$/.test(params.url)
       )
         reject('invalid_request');
-      if (!archive)
+      if (!needsPreview && !chat)
         await confirm(
           `Allow ${method} for ${client.label}?\n${JSON.stringify(ws ?? params, null, 2)}`,
         );
-      checkActive();
-      if (state.ledger.some((entry) => entry.key === key)) reject('conflict');
-      if (target && !client.projectIds.includes(target)) reject('denied');
-      // Reserve before the first external side effect. A crash retains an
-      // unknown outcome, so retrying cannot silently repeat the mutation.
       const entry: State['ledger'][number] = { key, fingerprint, at: start };
-      state.ledger.push(entry);
-      save();
+      const reserve = () => {
+        checkActive();
+        if (state.ledger.some((item) => item.key === key)) reject('conflict');
+        if (state.ledger.length >= 1024) reject('unavailable');
+        if (target && !client.projectIds.includes(target)) reject('denied');
+        state.ledger.push(entry);
+        save();
+      };
+      // A declined or stale preview must leave no durable reservation, even
+      // across restart. Reserve synchronously just before the first mutation.
+      if (!needsPreview) reserve();
       // Once approved, the operation belongs to Desktop even if its observer leaves.
-      reserved = true;
+      if (chat) {
+        try {
+          const result = await dispatchChat();
+          entry.chatProjectId = target;
+          entry.result =
+            method === 'chat.send'
+              ? accepted.parse(result)
+              : chatResult.parse(result);
+          audit('ok');
+          return ok(entry.result);
+        } catch (error) {
+          // Before approval no mutation is possible. Allow a safe retry.
+          if (!reserved) state.ledger = state.ledger.filter((e) => e !== entry);
+          throw error;
+        }
+      }
+      reserved = !needsPreview;
       let result: Project | z.infer<typeof workspace>;
       if (ws) {
         try {
-          const value = await dispatchWorkspace(entry);
+          const value = await dispatchWorkspace(
+            entry,
+            needsPreview ? reserve : undefined,
+          );
           if ('workspaces' in value) reject('invalid_request');
           result = value;
         } finally {
@@ -510,6 +626,8 @@ export function createControlServer(options: Options) {
                     'conflict',
                     'denied',
                     'unsupported_capability',
+                    'outcome_unknown',
+                    'unavailable',
                   ].includes(error.message)
                 ? error.message
                 : 'execution_failed';
@@ -519,6 +637,12 @@ export function createControlServer(options: Options) {
         ok: false,
         error: {
           code,
+          ...(code === 'conflict' &&
+          error instanceof Error &&
+          'activeTurnId' in error &&
+          id.safeParse(error.activeTurnId).success
+            ? { activeTurnId: error.activeTurnId }
+            : {}),
           message: code.replaceAll('_', ' '),
           retryable: code === 'unavailable',
         },

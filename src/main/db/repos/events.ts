@@ -1,3 +1,4 @@
+import { visibleUserText, visibleModelText } from '@shared/visibleChatText';
 // Events repository — typed append/read over the `events` table (migration 0003),
 // returning the shared `TurnEventRecord` DTO (src/shared/models.ts). IDs are UUIDv7;
 // timestamps are epoch-millis. Each row stores a frozen `AgentEvent` as opaque JSON
@@ -78,6 +79,31 @@ export class EventsRepo {
       kind: row.kind,
       event: input.event,
       ts: row.ts,
+    };
+  }
+
+  /** Exclude tool input, hidden context, usage and other private metadata at source. */
+  async transcriptText(turnId: string) {
+    const events = await this.db
+      .selectFrom('events')
+      .selectAll()
+      .where('turn_id', '=', turnId)
+      .where('kind', 'in', ['user_message', 'text'])
+      .orderBy('ts', 'asc')
+      .orderBy('id', 'asc')
+      .execute();
+    let user = '';
+    let assistant = '';
+    for (const row of events) {
+      const event = rowToEvent(row)?.event;
+      if (event?.kind === 'user_message' && typeof event.text === 'string')
+        user = event.text;
+      if (event?.kind === 'text' && typeof event.delta === 'string')
+        assistant += event.delta;
+    }
+    return {
+      user: visibleUserText(user),
+      assistant: visibleModelText(assistant),
     };
   }
 

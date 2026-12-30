@@ -60,6 +60,37 @@
         }
       },
       "additionalProperties": false
+    },
+    "chat": {
+      "type": "object",
+      "required": ["chatId", "workspaceId", "name", "resumed"],
+      "properties": {
+        "chatId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+        },
+        "name": {
+          "type": "string"
+        },
+        "resumed": {
+          "type": "boolean"
+        },
+        "agent": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
     }
   },
   "oneOf": [
@@ -158,6 +189,108 @@
                 }
               },
               "additionalProperties": false
+            },
+            {
+              "$ref": "#/$defs/chat"
+            },
+            {
+              "type": "object",
+              "required": ["chats"],
+              "properties": {
+                "chats": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/chat"
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["turnId"],
+              "properties": {
+                "turnId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["turnId", "chatId", "workspaceId", "status"],
+              "properties": {
+                "turnId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+                },
+                "chatId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+                },
+                "workspaceId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+                },
+                "status": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["turns"],
+              "properties": {
+                "turns": {
+                  "type": "array",
+                  "maxItems": 100,
+                  "items": {
+                    "type": "object",
+                    "required": ["turnId", "user", "assistant", "status"],
+                    "properties": {
+                      "turnId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+                      },
+                      "user": {
+                        "type": "string"
+                      },
+                      "assistant": {
+                        "type": "string"
+                      },
+                      "status": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "nextCursor": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512,
+                  "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+                }
+              },
+              "additionalProperties": false
             }
           ]
         }
@@ -191,6 +324,12 @@
             },
             "retryable": {
               "type": "boolean"
+            },
+            "activeTurnId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
             }
           },
           "additionalProperties": false

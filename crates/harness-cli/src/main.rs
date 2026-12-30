@@ -1,3 +1,4 @@
+mod chat;
 mod workspace;
 use clap::{Parser, Subcommand};
 use harness_protocol::{Failure, Method, Request, VERSION};
@@ -37,7 +38,7 @@ enum Action {
     Pair {
         #[arg(long, default_value = "Harness CLI")]
         label: String,
-        #[arg(long = "scope", default_value = "metadata", value_parser = ["metadata", "register", "remove","workspace","setup","archive"])]
+        #[arg(long = "scope", default_value = "metadata", value_parser = ["metadata", "register", "remove","workspace","setup","archive","chat","history","submit"])]
         scopes: Vec<String>,
         #[arg(long = "project")]
         projects: Vec<String>,
@@ -50,6 +51,12 @@ enum Action {
     /// Manage workspaces in a granted project
     #[command(subcommand)]
     Workspace(workspace::Workspace),
+    /// Manage manual chats and send instructions
+    #[command(subcommand)]
+    Chat(chat::Chat),
+    /// Inspect agent turns
+    #[command(subcommand)]
+    Session(chat::Session),
 }
 #[derive(Subcommand)]
 enum Project {
@@ -70,6 +77,7 @@ fn path_arg(path: String) -> Result<String, Failure> {
         .ok()
         .and_then(|p| p.into_os_string().into_string().ok())
         .ok_or_else(|| Failure {
+            active_turn_id: None,
             code: "invalid_request".into(),
             message: "Invalid project path".into(),
             retryable: false,
@@ -91,6 +99,10 @@ impl Action {
                     Method::Pair,
                     json!({"label":label,"code":code,"scopes":scopes,"projectIds":projects,"expiresIn":expires_in}),
                 )
+            }
+            Self::Chat(command) => command.params()?,
+            Self::Session(chat::Session::Status { turn }) => {
+                (Method::SessionStatus, json!({"turnId":turn}))
             }
             Self::Workspace(command) => command.params(),
             Self::Project(project) => match project {
@@ -207,6 +219,9 @@ async fn main() -> ExitCode {
                     err.message.escape_default(),
                     id.escape_default()
                 )
+            }
+            if !machine && let Some(turn) = err.active_turn_id {
+                eprintln!("Active turn {}", turn.escape_default());
             }
             ExitCode::from(exit)
         }

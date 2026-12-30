@@ -124,3 +124,13 @@ A quiet assistant reply or an outstanding Claude task after two minutes is diagn
 Log counts and result presence without stream content. Retire task IDs on terminal progress or
 notification. Finish turn requires a visible reply and an exact live workspace, context and turn
 match. Use normal completed finalization once, even if stopping produces an exit error or no exit.
+
+## External manual turns
+
+Keep Desktop and CLI launches on `startManualTurn`. The CLI sink lives in main and broadcasts only external turns. Sequence frames per turn and never depend on an open socket or renderer for completion. Check current project ownership before execution and on acknowledgement replay. Keep prompt bodies out of the control ledger.
+
+Use the chat-scoped recorder projection for external history. Apply the shared visible-text filters after joining deltas. The normal Desktop history handler acknowledges notifications. Gap repair uses a separate snapshot that waits for the specified turn's pending finalization and must never move a terminal turn back to streaming.
+
+For a manual tab resume, verify the session ID and provider against the latest visible turn
+before preparation and again at launch. Never inherit another tab's session. A provider
+change requires a fresh session. Keep one-shot fork claims on their own validation path.

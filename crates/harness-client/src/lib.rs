@@ -19,6 +19,7 @@ use tokio::{
 
 fn failure(code: &str, message: &str) -> Failure {
     Failure {
+        active_turn_id: None,
         code: code.into(),
         message: message.into(),
         retryable: false,
@@ -311,6 +312,15 @@ async fn exchange(
             validate_workspace(&request, &w)?;
             Ok(w)
         }
+        Method::ChatList
+        | Method::ChatGet
+        | Method::ChatCreate
+        | Method::ChatRename
+        | Method::ChatClose
+        | Method::ChatFork
+        | Method::ChatHistory
+        | Method::ChatSend
+        | Method::SessionStatus => chat_response(&request, data),
         _ => checked::<Project>(data),
     }
 }
@@ -321,6 +331,50 @@ fn peer_pid(stream: &UnixStream) -> Result<i32, Failure> {
         .map_err(|_| denied())?
         .pid()
         .ok_or_else(denied)
+}
+
+// Reject unexpected fields and mismatched targets before displaying agent data.
+fn chat_response(request: &Request, data: Value) -> Result<Value, Failure> {
+    use harness_protocol::{Accepted, Chat, Chats, History, SessionStatus, valid_text};
+    let id = |s: &Value| {
+        s.as_str()
+            .is_some_and(|v| valid_text(v) && v.encode_utf16().count() <= 128)
+    };
+    let chat = |v: &Value| id(&v["chatId"]) && id(&v["workspaceId"]);
+    let p = &request.params;
+    let result = match request.method {
+        Method::ChatList => checked::<Chats>(data)?,
+        Method::ChatHistory => checked::<History>(data)?,
+        Method::ChatSend => checked::<Accepted>(data)?,
+        Method::SessionStatus => checked::<SessionStatus>(data)?,
+        _ => checked::<Chat>(data)?,
+    };
+    let ok = match request.method {
+        Method::ChatList => result["chats"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .all(|row| chat(row) && row["workspaceId"] == p["workspaceId"])
+        }),
+        Method::ChatHistory => {
+            result["turns"].as_array().is_some_and(|rows| {
+                rows.len() as u64 <= p["last"].as_u64().unwrap_or(0)
+                    && rows
+                        .iter()
+                        .all(|row| id(&row["turnId"]) && id(&row["status"]))
+            }) && result.get("nextCursor").is_none_or(|cursor| {
+                cursor
+                    .as_str()
+                    .is_some_and(|s| valid_text(s) && s.encode_utf16().count() <= 512)
+            })
+        }
+        Method::ChatSend => id(&result["turnId"]),
+        Method::SessionStatus => {
+            chat(&result) && result["turnId"] == p["turnId"] && id(&result["status"])
+        }
+        Method::ChatCreate => chat(&result) && result["workspaceId"] == p["workspaceId"],
+        Method::ChatFork => chat(&result) && result["chatId"] != p["chatId"],
+        _ => chat(&result) && result["chatId"] == p["chatId"],
+    };
+    ok.then_some(result).ok_or_else(invalid)
 }
 
 fn validate_workspace(request: &Request, w: &Value) -> Result<(), Failure> {
@@ -396,6 +450,15 @@ async fn send(
         (true, Some(data), None) => data,
         (false, None, Some(error)) => {
             if !harness_protocol::valid_request_id(&error.code)
+                || error.active_turn_id.as_ref().is_some_and(|turn| {
+                    error.code != "conflict"
+                        || !matches!(
+                            request.method,
+                            Method::ChatSend | Method::ChatFork | Method::ChatClose
+                        )
+                        || !harness_protocol::valid_request_id(turn)
+                        || request.token.as_ref().is_some_and(|t| turn.contains(t))
+                })
                 || request.method == Method::Pair
                 || request
                     .token

@@ -29,6 +29,24 @@ pub enum Method {
     WorkspaceOpen,
     #[serde(rename = "workspace.archive")]
     WorkspaceArchive,
+    #[serde(rename = "chat.list")]
+    ChatList,
+    #[serde(rename = "chat.create")]
+    ChatCreate,
+    #[serde(rename = "chat.get")]
+    ChatGet,
+    #[serde(rename = "chat.rename")]
+    ChatRename,
+    #[serde(rename = "chat.fork")]
+    ChatFork,
+    #[serde(rename = "chat.close")]
+    ChatClose,
+    #[serde(rename = "chat.send")]
+    ChatSend,
+    #[serde(rename = "chat.history")]
+    ChatHistory,
+    #[serde(rename = "session.status")]
+    SessionStatus,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -61,6 +79,16 @@ pub fn valid_text(s: &str) -> bool {
                 GeneralCategory::Format | GeneralCategory::Control
             )
         })
+}
+
+pub const MAX_MESSAGE: usize = 64 * 1024;
+pub fn valid_message(s: &str) -> bool {
+    s.len() <= MAX_MESSAGE
+        && !s.trim().is_empty()
+        && !s.trim_start().starts_with('/')
+        && !s
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
 }
 
 impl Request {
@@ -115,6 +143,47 @@ impl Request {
                         _ => false,
                     })
             }
+            Method::ChatList => p.len() == 1 && project_id(string("workspaceId")),
+            Method::SessionStatus => p.len() == 1 && project_id(string("turnId")),
+            Method::ChatGet | Method::ChatClose => p.len() == 1 && project_id(string("chatId")),
+            Method::ChatCreate
+            | Method::ChatSend
+            | Method::ChatRename
+            | Method::ChatFork
+            | Method::ChatHistory => {
+                let target = if self.method == Method::ChatCreate {
+                    "workspaceId"
+                } else {
+                    "chatId"
+                };
+                let required = match self.method {
+                    Method::ChatSend => p.contains_key("message"),
+                    Method::ChatRename => p.contains_key("name"),
+                    Method::ChatFork => p.contains_key("turnId"),
+                    Method::ChatHistory => p.contains_key("last"),
+                    _ => true,
+                };
+                let bounded =
+                    |k: &str, n| valid_text(string(k)) && string(k).encode_utf16().count() <= n;
+                required
+                    && project_id(string(target))
+                    && p.iter().all(|(k, v)| match (self.method, k.as_str()) {
+                        (_, key) if key == target => true,
+                        (Method::ChatCreate | Method::ChatRename | Method::ChatFork, "name") => {
+                            bounded(k, 120)
+                        }
+                        (Method::ChatCreate | Method::ChatSend, "agent" | "model") => {
+                            bounded(k, 200)
+                        }
+                        (Method::ChatSend, "message") => valid_message(string(k)),
+                        (Method::ChatFork, "turnId") => project_id(string(k)),
+                        (Method::ChatHistory, "last") => {
+                            v.as_u64().is_some_and(|n| (1..=100).contains(&n))
+                        }
+                        (Method::ChatHistory, "cursor") => bounded(k, 512),
+                        _ => false,
+                    })
+            }
             Method::Pair => {
                 p.len() == 5
                     && self.token.is_none()
@@ -126,7 +195,7 @@ impl Request {
                         .and_then(Value::as_u64)
                         .is_some_and(|s| (60..=2592000).contains(&s))
                     && p.get("scopes").and_then(Value::as_array).is_some_and(|a| {
-                        (1..=6).contains(&a.len())
+                        (1..=9).contains(&a.len())
                             && a.iter().all(|x| {
                                 matches!(
                                     x.as_str(),
@@ -137,6 +206,9 @@ impl Request {
                                             | "workspace"
                                             | "setup"
                                             | "archive"
+                                            | "chat"
+                                            | "history"
+                                            | "submit"
                                     )
                                 )
                             })
@@ -156,6 +228,8 @@ pub struct Failure {
     pub code: String,
     pub message: String,
     pub retryable: bool,
+    #[serde(rename = "activeTurnId", skip_serializing_if = "Option::is_none")]
+    pub active_turn_id: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -212,4 +286,50 @@ pub struct Progress {
     pub version: u8,
     pub request_id: String,
     pub progress: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Chat {
+    pub chat_id: String,
+    pub workspace_id: String,
+    pub name: String,
+    pub resumed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Chats {
+    pub chats: Vec<Chat>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Accepted {
+    pub turn_id: String,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionStatus {
+    pub turn_id: String,
+    pub chat_id: String,
+    pub workspace_id: String,
+    pub status: String,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HistoryTurn {
+    pub turn_id: String,
+    pub user: String,
+    pub assistant: String,
+    pub status: String,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct History {
+    pub turns: Vec<HistoryTurn>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }

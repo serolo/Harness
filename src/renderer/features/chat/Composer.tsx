@@ -778,7 +778,12 @@ export function Composer({
   const [modelOpen, setModelOpen] = useState(false);
   const [modelSwitchNotice, setModelSwitchNotice] = useState(false);
   const [modelTrial, setModelTrial] = useState<
-    (ChatModelSelection & { key: string; notice?: string }) | null
+    | (ChatModelSelection & {
+        key: string;
+        notice?: string;
+        selectedAtTurn?: string;
+      })
+    | null
   >(null);
   const [effortOpen, setEffortOpen] = useState(false);
   const [effort, setEffort] = useState<EffortOption>(CLAUDE_EFFORT_OPTIONS[2]);
@@ -813,7 +818,7 @@ export function Composer({
   };
   const [issueOptions, setIssueOptions] = useState<ComposerIssue[]>([]);
   const [modelSelections, setModelSelections] = useState<
-    Record<string, ChatModelSelection>
+    Record<string, ChatModelSelection & { selectedAtTurn?: string }>
   >({});
   const modelPickerRef = useRef<HTMLDivElement>(null);
   const effortPickerRef = useRef<HTMLDivElement>(null);
@@ -1059,7 +1064,7 @@ export function Composer({
       defaultEffort: preferences.defaultEffort,
     };
   }, [modelSelectionKey, selectedWorkspace?.harness]);
-  const forkSelection =
+  const contextSelection =
     initialHarness === undefined
       ? undefined
       : {
@@ -1073,23 +1078,35 @@ export function Composer({
             initialModel ??
             defaultModelIdForHarness(initialHarness),
         };
+  const latest = turns?.at(-1);
   const activeModelTrial =
-    modelTrial?.key === modelSelectionKey ? modelTrial : null;
+    modelTrial?.key === modelSelectionKey &&
+    modelTrial?.selectedAtTurn === latest?.turnId
+      ? modelTrial
+      : null;
   const coachTrialNotice = activeModelTrial?.notice;
+  // A saved picker preference can predate an external CLI turn. Only
+  // allow a different provider when explicitly selected for this turn.
+  const chosen =
+    modelSelectionKey === null ? undefined : modelSelections[modelSelectionKey];
+  const preference = chosen ?? savedModelSelection;
+  const staleProvider =
+    latest?.sessionId &&
+    latest.harness &&
+    preference?.harness !== latest.harness &&
+    chosen?.selectedAtTurn !== latest.turnId;
   const { harness: selectedHarness, model: selectedProviderModel } =
-    forkSelection ??
+    (modelSelectionLocked ? contextSelection : undefined) ??
     activeModelTrial ??
-    (modelSelectionKey === null
-      ? undefined
-      : modelSelections[modelSelectionKey]) ??
-    savedModelSelection ??
+    (staleProvider ? undefined : preference) ??
+    contextSelection ??
     defaultSelection;
 
   function rememberModelSelection(selection: ChatModelSelection): void {
     if (modelSelectionKey === null) return;
     setModelSelections((previous) => ({
       ...previous,
-      [modelSelectionKey]: selection,
+      [modelSelectionKey]: { ...selection, selectedAtTurn: latest?.turnId },
     }));
     writeChatModelSelection(modelSelectionKey, selection);
   }
@@ -1232,6 +1249,7 @@ export function Composer({
     if (trial === undefined) return;
     setModelTrial({
       key: modelSelectionKey,
+      selectedAtTurn: latest?.turnId,
       harness: trial.harness,
       model: option.id,
       notice: `${option.label} is selected for this next unsent turn only. Saved defaults are unchanged.`,
@@ -1244,6 +1262,7 @@ export function Composer({
     contextId,
     harnessInfoById,
     isBusy,
+    latest?.turnId,
     modelSelectionLocked,
     modelSelectionKey,
     pendingModelTrial,
@@ -1412,7 +1431,6 @@ export function Composer({
 
   // Providers own one live turn per manual chat. Wait for its terminal event,
   // not the interrupt acknowledgement, before using the normal send path.
-  const latest = turns?.at(-1);
   const [queued, setQueued] = useState<{
     workspace: typeof selectedWorkspaceId;
     context: string;
@@ -1551,7 +1569,8 @@ export function Composer({
     sentTextHistoryRef.current.push(text);
     sentTextHistoryIndexRef.current = -1;
     preHistoryDraftRef.current = '';
-    if (forkSelection) rememberModelSelection(forkSelection);
+    if (modelSelectionLocked && contextSelection)
+      rememberModelSelection(contextSelection);
     if (activeModelTrial) setModelTrial(null);
     void onSend(
       prompt,

@@ -20,7 +20,7 @@ export function desktopControl(
   projects: Parameters<typeof createControlServer>[0]['projects'],
   workspaceOptions: Pick<
     Parameters<typeof createControlServer>[0],
-    'workspaces' | 'onStage'
+    'workspaces' | 'onStage' | 'chats'
   > = {},
 ) {
   const server = createControlServer({

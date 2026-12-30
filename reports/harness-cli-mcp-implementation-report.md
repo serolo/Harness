@@ -44,3 +44,34 @@ The phase2_review agent reviewed Git execution, process ownership and archive ap
 The Tauri adapter exercises read-only workspace operations and rejects unsupported writes. Tests used disposable sockets, real local Git and SQLite, and simulated external integrations. Signed macOS pairing, live Jira and GitHub accounts and a production Tauri listener remain unverified.
 
 All blocking repository gates passed, including the Electron build and dependency verification. npm audit reported non-blocking findings.
+
+## Phase 3 — Chat management and instructions
+
+Phase 2 was committed locally as `c3dd921`. See the [chat guide](../docs/cli/README.md#chats-and-instructions) for pairing and examples.
+
+- Task 10 adds manual chat list, create, get, rename, fork and close. Existing context columns store provider and model defaults. No schema migration is needed.
+- Task 11 shares the manual start service between Desktop IPC and CLI submissions. Desktop owns accepted turns after the client disconnects. Chat grants separate metadata, mutations, submission and history. The retry ledger binds acknowledgements to the project.
+- Task 12 validates plain text and returns paginated, chat-scoped user and assistant history without acknowledging badges. Internal knowledge text is filtered after joining deltas.
+- Task 13 routes external turns through a sequenced main-process sink and the existing chat store. Snapshot repair waits for pending finalization and ignores stale snapshots. Tab invalidation preserves selection. Session status uses the active supervisor and stored turn.
+
+### Verification and limitations
+
+The 226 focused checks passed with the debug CLI enabled. Coverage includes socket disconnect, concurrent attempts, restart replay, provider failure, fork consumption, SQLite reopen across two tabs, hidden text filtering and stale snapshots. The full suite passed 2,379 tests with three skips. Rust formatting, Clippy, 16 process tests and the release build passed. The release binary displayed chat, send, fork and history help.
+
+The review3 code reviewer passed the IPC, privacy and lifecycle follow-up after fixes for hidden knowledge text, stale streaming snapshots and replay after loss of project access. New shared IPC declarations are append-only. The preload is unchanged. The referenced .Codex/rules directory was absent.
+
+Provider execution was simulated. Live signed macOS pairing and end-to-end execution with real provider credentials remain unverified. The disposable Tauri adapter advertises chat list and get only. Electron owns live writes. Session waiting and MCP tools remain in later phases.
+
+All blocking repository checks passed, including the Electron build. The dependency audit remains advisory.
+
+## Follow-up on the Phases 1–3 review
+
+The three [review findings](harness-cli-mcp-review.md) were reproduced before the fixes. The independent test author verified the initial failures. The workspace and chat implementations were reviewed again by `cli_review`, which passed all three changes.
+
+- PR creation previews the resolved repository, commit and setup plan. It rechecks them after approval and still verifies the fetched head at checkout.
+- Archive records its durable reservation after preview validation and before mutation. Denials and stale previews allow same-key retries across restarts. An uncertain mutation still blocks automatic replay.
+- Desktop restores the session owner for unseeded chats. Main checks provider and session identity before preparation and launch. Explicit provider changes start fresh with bounded transcript recovery.
+
+No migration, new credential storage or renderer privileges were needed. The regression suite uses simulated GitHub and agent responses. The nine initial regression cases passed in a 194-test focused run. Rust formatting, Clippy and 16 integration tests passed.
+
+A tenth regression reproduced hidden knowledge in cross-provider recovery. Filtering after joining deltas fixed it. All 199 focused tests and the final blocking repository gates passed, including the Electron build. The npm audit findings remain advisory.

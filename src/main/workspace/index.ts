@@ -271,7 +271,12 @@ export class WorkspaceManager {
     trustedJiraIssue?: WorkspaceJiraIssue,
     onGitRepair?: () => void,
     // Main-only authorization. Never read these privileges from a renderer DTO.
-    control?: { check: () => void; skipSetup: boolean; expectedSha?: string },
+    control?: {
+      check: () => void;
+      skipSetup: boolean;
+      expectedSha?: string;
+      approvedPrSettings?: EffectiveSettings;
+    },
   ): Promise<Workspace> {
     const run = () =>
       this.createCheckout(
@@ -383,9 +388,12 @@ export class WorkspaceManager {
         'worktree name must be 1-63 lowercase letters, numbers, or hyphens',
       );
     }
-    const settings = this.deps.settingsForProject
-      ? await this.deps.settingsForProject(project)
-      : this.deps.settings.get();
+    // Run the approved setup snapshot even if settings change during checkout.
+    const settings =
+      control?.approvedPrSettings ??
+      (this.deps.settingsForProject
+        ? await this.deps.settingsForProject(project)
+        : this.deps.settings.get());
     const baseRef = req.baseBranch ?? project.defaultBranch;
     const requestedBranch = req.branch?.trim();
     if (

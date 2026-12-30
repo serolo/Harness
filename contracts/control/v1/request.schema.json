@@ -81,11 +81,14 @@
                   "remove",
                   "workspace",
                   "setup",
-                  "archive"
+                  "archive",
+                  "chat",
+                  "history",
+                  "submit"
                 ]
               },
               "minItems": 1,
-              "maxItems": 6
+              "maxItems": 9
             },
             "projectIds": {
               "type": "array",
@@ -473,12 +476,367 @@
           "dependentSchemas": {
             "readyPort": {
               "required": ["setup"],
-              "properties": { "setup": { "minItems": 1 } }
+              "properties": {
+                "setup": {
+                  "minItems": 1
+                }
+              }
             }
           },
           "dependentRequired": {
             "branch": ["base"]
           }
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "chat.list"
+        },
+        "params": {
+          "type": "object",
+          "required": ["workspaceId"],
+          "properties": {
+            "workspaceId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "chat.create"
+        },
+        "params": {
+          "type": "object",
+          "required": ["workspaceId"],
+          "properties": {
+            "workspaceId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120,
+              "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+            },
+            "agent": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "chat.get"
+        },
+        "params": {
+          "type": "object",
+          "required": ["chatId"],
+          "properties": {
+            "chatId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "chat.rename"
+        },
+        "params": {
+          "type": "object",
+          "required": ["chatId", "name"],
+          "properties": {
+            "chatId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120,
+              "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "chat.close"
+        },
+        "params": {
+          "type": "object",
+          "required": ["chatId"],
+          "properties": {
+            "chatId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "chat.fork"
+        },
+        "params": {
+          "type": "object",
+          "required": ["chatId", "turnId"],
+          "properties": {
+            "chatId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "turnId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120,
+              "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "chat.send"
+        },
+        "params": {
+          "type": "object",
+          "required": ["chatId", "message"],
+          "properties": {
+            "chatId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 65536,
+              "pattern": "^(?!\\s*/)(?=[\\s\\S]*\\S)[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f]*$",
+              "description": "UTF-8 encoded size must also be at most 65536 bytes."
+            },
+            "agent": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "chat.history"
+        },
+        "params": {
+          "type": "object",
+          "required": ["chatId", "last"],
+          "properties": {
+            "chatId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "last": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "cursor": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "session.status"
+        },
+        "params": {
+          "type": "object",
+          "required": ["turnId"],
+          "properties": {
+            "turnId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
         },
         "token": {
           "type": "string",

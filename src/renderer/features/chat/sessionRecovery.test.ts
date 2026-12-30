@@ -46,6 +46,44 @@ describe('missing-session recovery', () => {
     expect(result.prompt).not.toContain('/private/screenshot.png');
   });
 
+  it('recovers only visible text when switching away from a saved provider session', () => {
+    const result = prepareSessionRecoveryPrompt(
+      'Continue with Codex',
+      [
+        {
+          ...turn(
+            [
+              {
+                kind: 'user_message',
+                text: 'Review public changes\n\n<project_knowledge>private context</project_knowledge>',
+              },
+              { kind: 'text', delta: 'Visible response<harness_know' },
+              {
+                kind: 'text',
+                delta:
+                  'ledge_proposal>hidden proposal</harness_knowledge_proposal> and follow-up',
+              },
+              {
+                kind: 'text',
+                delta: '<harness_knowledge_proposal>incomplete proposal',
+              },
+            ],
+            'claude-session',
+          ),
+          harness: 'claude_code',
+        },
+      ],
+      null,
+    );
+    expect(result.recovered).toBe(true);
+    expect(result.prompt).toContain('Review public changes');
+    expect(result.prompt).toContain('Visible response');
+    expect(result.prompt).toContain('and follow-up');
+    expect(result.prompt).not.toMatch(
+      /private context|proposal|project_knowledge|claude-session/,
+    );
+  });
+
   it('does not synthesize context when a resumable session id exists', () => {
     const result = prepareSessionRecoveryPrompt(
       'Continue',

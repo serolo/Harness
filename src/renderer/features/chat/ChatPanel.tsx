@@ -613,33 +613,48 @@ export function ChatPanel({
     setEditingContextId(null);
     if (!workspaceId) return;
     let active = true;
-    void invoke('chat:contexts:list', { workspaceId })
-      .then((records) => {
-        if (!active) return;
-        const manual = records.map(toChatContext);
-        const remembered =
-          lastActiveChatTabByWorkspace.current.get(workspaceId);
-        const restored = manual.some((context) => context.id === remembered)
-          ? remembered!
-          : (manual[0]?.id ?? null);
-        // The task-list hydration effect races this one; keep whatever it already added.
-        setChatContexts((current) => [
-          ...manual,
-          ...current.filter((context) => context.id.startsWith('task:')),
-        ]);
-        // Likewise, don't clobber a task tab `task:turnStarted` may have just selected.
-        setActiveTab((current) => {
-          if (current !== null) return current;
-          if (restored) {
-            lastActiveChatTabByWorkspace.current.set(workspaceId, restored);
-          }
-          return restored;
+    let revision = 0;
+    const refresh = () => {
+      const request = ++revision;
+      void invoke('chat:contexts:list', { workspaceId })
+        .then((records) => {
+          if (!active || request !== revision) return;
+          const manual = records.map(toChatContext);
+          const remembered =
+            lastActiveChatTabByWorkspace.current.get(workspaceId);
+          const restored = manual.some((context) => context.id === remembered)
+            ? remembered!
+            : (manual[0]?.id ?? null);
+          // The task-list hydration effect races this one; keep whatever it already added.
+          setChatContexts((current) => [
+            ...manual,
+            ...current.filter((context) => context.id.startsWith('task:')),
+          ]);
+          // Likewise, don't clobber a task tab `task:turnStarted` may have just selected.
+          setActiveTab((current) => {
+            if (
+              current !== null &&
+              (current.startsWith('task:') ||
+                manual.some((tab) => tab.id === current) ||
+                current.startsWith('file:'))
+            )
+              return current;
+            if (restored) {
+              lastActiveChatTabByWorkspace.current.set(workspaceId, restored);
+            }
+            return restored;
+          });
+        })
+        .catch(() => {
+          /* Leaves an empty tab bar; the next workspace switch retries. */
         });
-      })
-      .catch(() => {
-        /* Leaves an empty tab bar; the next workspace switch retries. */
-      });
+    };
+    refresh();
+    const unsubscribe = onEvent('control:contextsChanged', (event) => {
+      if (event.workspaceId === workspaceId) refresh();
+    });
     return () => {
+      unsubscribe();
       active = false;
     };
   }, [workspaceId]);
@@ -1520,9 +1535,9 @@ export function ChatPanel({
                   prepared.prompt,
                   [],
                   'default',
-                  undefined,
-                  contextSessionId,
-                  undefined,
+                  latestTurn?.harness,
+                  contextSessionId ?? null,
+                  latestTurn?.model,
                   undefined,
                   activeContextId,
                   prepared.recovered ? approval : undefined,
@@ -1589,14 +1604,16 @@ export function ChatPanel({
               defaultModeRevision={defaultModeRevision}
               turns={contextTurns}
               initialHarness={
-                isPendingFork
-                  ? (activeContext?.initialHarness ?? undefined)
-                  : undefined
+                contextSessionId
+                  ? (latestTurn?.harness ??
+                    activeContext?.initialHarness ??
+                    undefined)
+                  : (activeContext?.initialHarness ?? undefined)
               }
               initialModel={
-                isPendingFork
-                  ? (activeContext?.initialModel ?? undefined)
-                  : undefined
+                contextSessionId && latestTurn
+                  ? latestTurn.model
+                  : (activeContext?.initialModel ?? undefined)
               }
               modelSelectionLocked={isPendingFork}
               onSend={(
@@ -1609,7 +1626,19 @@ export function ChatPanel({
                 displayPrompt,
               ) => {
                 nameContextFromFirstMessage(displayPrompt ?? prompt);
-                const prepared = promptForActiveContext(prompt);
+                // An explicit provider switch needs a fresh session. Reuse the
+                // bounded transcript recovery path used for missing sessions.
+                const resumeId =
+                  harness &&
+                  latestTurn?.harness &&
+                  harness !== latestTurn.harness
+                    ? null
+                    : (contextSessionId ?? null);
+                const prepared = prepareSessionRecoveryPrompt(
+                  prompt,
+                  contextTurns,
+                  resumeId,
+                );
                 if (isPendingFork && activeContextId !== undefined) {
                   // Main consumes the durable seed atomically when this request is
                   // accepted. Mirror that one-shot transition immediately so local
@@ -1636,7 +1665,7 @@ export function ChatPanel({
                   isPendingFork
                     ? (activeContext?.initialHarness ?? undefined)
                     : harness,
-                  contextSessionId ?? null,
+                  resumeId,
                   isPendingFork
                     ? (activeContext?.initialModel ?? undefined)
                     : model,

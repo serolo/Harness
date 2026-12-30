@@ -116,15 +116,120 @@ export function useChat(workspaceId: string | null): UseChat {
   useEffect(() => {
     if (!workspaceId) return;
     let active = true;
+    const sequences = new Map<string, number>();
+    const current = () =>
+      useChatStore.getState().byWorkspace[workspaceId] ?? [];
+    const repair = async (turnId: string, sequence: number) => {
+      const history = await invoke('control:chatSnapshot', {
+        workspaceId,
+        turnId,
+      });
+      if (!active || sequences.get(turnId) !== sequence) return;
+      const [turn] = historyToTurns(history);
+      if (!turn || turn.turnId !== turnId) return;
+      const turns = current();
+      const index = turns.findIndex((t) => t.turnId === turnId);
+      if (
+        turn.status === 'streaming' &&
+        index >= 0 &&
+        turns[index].status !== 'streaming'
+      )
+        return;
+      hydrate(
+        workspaceId,
+        index < 0
+          ? [...turns, turn]
+          : turns.map((t) => (t.turnId === turnId ? turn : t)),
+      );
+    };
+    // Subscribe before hydration. An external turn may start while the initial
+    // history request is in flight. Preserve concurrent local sends as well.
+    const before = current();
+    const unsubscribe = onEvent('control:chatFrame', (frame) => {
+      if (frame.workspaceId !== workspaceId) return;
+      const { turnId, sequence } = frame;
+      const last = sequences.get(turnId) ?? 0;
+      if (sequence <= last) return;
+      sequences.set(turnId, sequence);
+      const store = useChatStore.getState();
+      if (frame.kind === 'started') {
+        // Never replace a sibling tab's optimistic pending message.
+        store.startTurn(
+          workspaceId,
+          turnId,
+          frame.sessionId,
+          { kind: 'user_message', text: frame.prompt },
+          undefined,
+          frame.mode,
+          undefined,
+          undefined,
+          frame.contextId,
+          turnId,
+        );
+      } else if (frame.kind === 'event') {
+        const event = frame.event;
+        if (event.kind === 'turn_end')
+          store.endTurn(
+            workspaceId,
+            'completed',
+            event.usage,
+            undefined,
+            undefined,
+            turnId,
+          );
+        else {
+          store.appendEvent(workspaceId, event, turnId);
+          if (event.kind === 'error')
+            store.endTurn(
+              workspaceId,
+              'error',
+              undefined,
+              undefined,
+              undefined,
+              turnId,
+            );
+        }
+      } else if (
+        current().some((t) => t.turnId === turnId && t.status === 'streaming')
+      ) {
+        store.endTurn(
+          workspaceId,
+          frame.failed ? 'error' : 'completed',
+          undefined,
+          undefined,
+          undefined,
+          turnId,
+        );
+      }
+      // Terminal provider events may precede transport shutdown. Recover the
+      // durable session owner now so Desktop can follow up before sink.end().
+      if (
+        sequence !== last + 1 ||
+        frame.kind === 'ended' ||
+        (frame.kind === 'event' &&
+          (frame.event.kind === 'turn_end' || frame.event.kind === 'error'))
+      ) {
+        void repair(turnId, sequence).catch(() => {
+          /* Reopening restores persisted history. */
+        });
+      }
+    });
     void invoke('chat:history', { workspaceId })
       .then((history) => {
-        if (active) hydrate(workspaceId, historyToTurns(history));
+        if (!active) return;
+        const changed = current().filter((t) => !before.includes(t));
+        const ids = new Set(changed.map((t) => t.turnId));
+        hydrate(workspaceId, [
+          ...historyToTurns(history).filter((t) => !ids.has(t.turnId)),
+          ...changed,
+        ]);
       })
       .catch(() => {
         /* surfaced elsewhere; an empty transcript is a safe fallback */
       });
     return () => {
       active = false;
+      unsubscribe();
     };
   }, [workspaceId, hydrate]);
 

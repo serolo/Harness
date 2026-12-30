@@ -1,5 +1,6 @@
 import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import type {
   CreateWorkspaceReq,
   Workspace,
@@ -31,6 +32,8 @@ async function create(
   check: Check,
   progress: Progress,
   allowSetup: boolean,
+  approve: (detail: string) => Promise<void>,
+  beginMutation: () => void,
   checkpoint?: Checkpoint,
 ) {
   const { projectId, name, base, branch, current, jira, pr, setup, readyPort } =
@@ -69,9 +72,10 @@ async function create(
         ? { scriptName, waitFor: 'port', port: readyPort }
         : { scriptName, waitFor: 'exit' },
   );
-  const settings = setupSteps?.length
-    ? await settingsForProject(ctx, projectId)
-    : undefined;
+  const settings =
+    setupSteps?.length || (pr !== undefined && !skipSetup)
+      ? await settingsForProject(ctx, projectId)
+      : undefined;
   const steps = resolveSetupSteps(
     setupSteps ?? [],
     settings?.scripts.run ?? [],
@@ -88,6 +92,39 @@ async function create(
   } else if (pr !== undefined) {
     progress('Checking pull request');
     const head = await resolveCliPullRequest(ctx, project, pr);
+    check();
+    await approve(
+      [
+        `Create PR #${pr} from ${head.repository}?`,
+        `Project: ${projectId} (${JSON.stringify(project.repoPath)})`,
+        `Head SHA: ${head.sha}`,
+        `Base: ${JSON.stringify(head.base)}`,
+        `Workspace: ${JSON.stringify(name ?? 'PR ' + pr)}`,
+        // Keep script bodies and environment values out of approval dialogs.
+        skipSetup
+          ? 'Setup: disabled'
+          : `Default setup: ${settings?.scripts.setup !== undefined ? 'run' : 'none'}`,
+        ...steps.map(
+          (step) =>
+            `Startup script: ${JSON.stringify(step.scriptName)} (wait for ${step.waitFor === 'port' ? 'port ' + step.port : 'exit'})`,
+        ),
+      ].join('\n'),
+    );
+    check();
+    // Re-resolve after the dialog. The Git fetch independently verifies
+    // FETCH_HEAD against this exact approved commit before checkout.
+    const currentProject = await new ProjectsRepo(ctx.db).getById(projectId);
+    if (
+      !currentProject ||
+      currentProject.repoPath !== project.repoPath ||
+      !isDeepStrictEqual(
+        head,
+        await resolveCliPullRequest(ctx, currentProject, pr),
+      ) ||
+      (settings &&
+        !isDeepStrictEqual(settings, await settingsForProject(ctx, projectId)))
+    )
+      throw new Error('conflict');
     expectedSha = head.sha;
     req.sourceKind = 'pr';
     req.sourceRef = String(pr);
@@ -101,6 +138,7 @@ async function create(
     if (branch) req.branch = branch;
   }
   check();
+  if (pr !== undefined) beginMutation();
   progress('Preparing checkout');
   let saved: Workspace | undefined;
   try {
@@ -115,7 +153,12 @@ async function create(
       undefined,
       issue,
       () => progress('Recovering Git objects'),
-      { check, skipSetup, expectedSha },
+      {
+        check,
+        skipSetup,
+        expectedSha,
+        ...(expectedSha && settings ? { approvedPrSettings: settings } : {}),
+      },
     );
     saved = ws;
     if (ws.status === 'needs_attention')
@@ -262,6 +305,7 @@ export function controlWorkspaces(ctx: AppContext, open: (id: string) => void) {
     progress: Progress,
     allowSetup = false,
     checkpoint?: Checkpoint,
+    beginMutation: () => void = check,
   ) => {
     check();
     const projectId = params.projectId as string;
@@ -275,7 +319,16 @@ export function controlWorkspaces(ctx: AppContext, open: (id: string) => void) {
       };
     }
     if (method === 'workspace.create')
-      return create(ctx, params, check, progress, allowSetup, checkpoint);
+      return create(
+        ctx,
+        params,
+        check,
+        progress,
+        allowSetup,
+        approve,
+        beginMutation,
+        checkpoint,
+      );
     const ws = await ctx.workspaces.get(id);
     if (!ws || ws.projectId !== projectId || ws.status === 'archived')
       throw new Error('not_found');
@@ -314,6 +367,7 @@ export function controlWorkspaces(ctx: AppContext, open: (id: string) => void) {
       )
         throw new Error('conflict');
       check();
+      beginMutation();
       progress('Archiving workspace');
       await ctx.workspaces.archive(id, undefined, {
         check,

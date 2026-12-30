@@ -122,3 +122,8 @@ send across reloads. Keep /clear out of the queue.
 
 Finish turn is explicit, confirmed recovery for a streaming manual reply. Target its exact turn ID,
 warn about stopping child processes, and never submit the draft. Cancel queued replies first.
+
+- Prefer the resumed session's provider over stale picker preferences, including when the
+  first turn came from the CLI. An explicit provider switch sends a null session ID and
+  bounded text recovery. Refresh external session metadata at terminal events even when
+  the transport remains open.

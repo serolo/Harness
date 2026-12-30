@@ -211,6 +211,50 @@ export class TurnRecorder {
     return turns;
   }
 
+  /** Desktop-only gap repair. Never load sibling transcripts or change badge state. */
+  async chatSnapshot(
+    workspaceId: string,
+    turnId: string,
+  ): Promise<TurnRecord[]> {
+    const turn = await this.turns.visibleChatTurn(turnId);
+    if (!turn || turn.workspaceId !== workspaceId) return [];
+    return [{ ...turn, events: await this.events.listByTurn(turn.id) }];
+  }
+
+  /** A cursor points at the oldest included turn. Reserve room in the 1 MiB
+   * frame for response metadata and never silently cut a message in half. */
+  async chatHistory(
+    workspaceId: string,
+    contextId: string,
+    last: number,
+    cursor?: string,
+  ) {
+    const rows = await this.turns.chatPage(
+      workspaceId,
+      contextId,
+      last + 1,
+      cursor,
+    );
+    const turns = [];
+    let remaining = 900 * 1024;
+    for (const row of rows.slice(0, last)) {
+      const turn = {
+        turnId: row.id,
+        status: row.status,
+        ...(await this.events.transcriptText(row.id)),
+      };
+      remaining -= Buffer.byteLength(JSON.stringify(turn)) + 1;
+      if (remaining < 0) {
+        if (!turns.length) throw new Error('invalid_input');
+        break;
+      }
+      turns.push(turn);
+    }
+    const nextCursor =
+      turns.length < rows.length ? turns.at(-1)?.turnId : undefined;
+    return { turns: turns.reverse(), ...(nextCursor ? { nextCursor } : {}) };
+  }
+
   /** Clear persisted turns and discard buffered text belonging to this workspace. */
   async clear(workspaceId: string): Promise<void> {
     for (const [turnId] of this.state) {

@@ -1,6 +1,6 @@
 //! Migration adapter for disposable fixtures only. Never supply production projects.
 //! This handler has no desktop dependencies, database access, credentials or mutation API.
-use harness_protocol::{Method, Project, Request, VERSION, Workspace};
+use harness_protocol::{Chat, Method, Project, Request, VERSION, Workspace};
 use serde_json::{Value, json};
 
 /// The caller must pass only the synthetic records in the current fixture grant.
@@ -13,6 +13,15 @@ pub fn respond_with_workspaces(
     granted: &[Project],
     workspaces: &[Workspace],
 ) -> Value {
+    respond_with_chats(request, granted, workspaces, &[])
+}
+
+pub fn respond_with_chats(
+    request: &Request,
+    granted: &[Project],
+    workspaces: &[Workspace],
+    chats: &[Chat],
+) -> Value {
     let failure = |code: &str| json!({"version":VERSION,"requestId":request.request_id,"ok":false,"error":{"code":code,"message":"Unsupported fixture request","retryable":false}});
     if !request.validate() {
         return failure("invalid_request");
@@ -22,7 +31,7 @@ pub fn respond_with_workspaces(
     }
     let data = match request.method {
         Method::Doctor => {
-            json!({"host":"tauri","instanceId":"disposable","version":"1","paired":false,"features":["doctor","project.list","workspace.list","workspace.get"]})
+            json!({"host":"tauri","instanceId":"disposable","version":"1","paired":false,"features":["doctor","project.list","workspace.list","workspace.get","chat.list","chat.get"]})
         }
         Method::ProjectList => json!({"projects":granted}),
         Method::WorkspaceList | Method::WorkspaceGet => {
@@ -37,6 +46,27 @@ pub fn respond_with_workspaces(
                 json!({"workspaces":rows.collect::<Vec<_>>()})
             } else if let Some(w) = rows.find(|w| request.params["workspaceId"] == w.workspace_id) {
                 json!(w)
+            } else {
+                return failure("not_found");
+            }
+        }
+        Method::ChatList | Method::ChatGet => {
+            let visible = |id: &str| {
+                workspaces.iter().any(|w| {
+                    w.workspace_id == id && granted.iter().any(|p| p.project_id == w.project_id)
+                })
+            };
+            if request.method == Method::ChatList {
+                let id = request.params["workspaceId"].as_str().unwrap_or_default();
+                if !visible(id) {
+                    return failure("denied");
+                }
+                json!({"chats":chats.iter().filter(|c|c.workspace_id==id).collect::<Vec<_>>()})
+            } else if let Some(c) = chats
+                .iter()
+                .find(|c| request.params["chatId"] == c.chat_id && visible(&c.workspace_id))
+            {
+                json!(c)
             } else {
                 return failure("not_found");
             }

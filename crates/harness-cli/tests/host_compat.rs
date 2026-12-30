@@ -72,6 +72,14 @@ impl Profile {
                 remediation: None,
                 progress: None,
             }];
+            let chats = [harness_protocol::Chat {
+                workspace_id: "w1".into(),
+                chat_id: "c1".into(),
+                name: "Example".into(),
+                resumed: false,
+                agent: None,
+                model: None,
+            }];
             let mut negotiated = false;
             loop {
                 let (mut stream, _) = listener.accept().unwrap();
@@ -83,7 +91,7 @@ impl Profile {
                 // The test driver sends a blank line on exit if negotiation ended early.
                 if line.trim().is_empty() {
                     return negotiated
-                        && matches!(method, "project.remove" | "workspace.archive")
+                        && matches!(method, "project.remove" | "workspace.archive" | "chat.send")
                         && response.is_none();
                 }
                 let parsed: Request = serde_json::from_str(&line).unwrap();
@@ -95,8 +103,12 @@ impl Profile {
                     assert!(!negotiated);
                     assert_eq!(raw["method"], "doctor");
                     assert_eq!(raw["params"], json!({}));
-                    let mut hello =
-                        harness_tauri_dev::respond_with_workspaces(&parsed, &granted, &workspaces);
+                    let mut hello = harness_tauri_dev::respond_with_chats(
+                        &parsed,
+                        &granted,
+                        &workspaces,
+                        &chats,
+                    );
                     // Malformed-reply tests simulate a host that advertises the requested method.
                     if response.is_some() {
                         hello["data"]["features"] = json!(["doctor", method]);
@@ -113,13 +125,18 @@ impl Profile {
                     assert!(
                         matches!(
                             method,
-                            "doctor" | "project.list" | "workspace.list" | "workspace.get"
+                            "doctor"
+                                | "project.list"
+                                | "workspace.list"
+                                | "workspace.get"
+                                | "chat.list"
+                                | "chat.get"
                         ),
                         "unsupported mutation sent to adapter"
                     );
                 }
                 let reply = response.unwrap_or_else(|| {
-                    harness_tauri_dev::respond_with_workspaces(&parsed, &granted, &workspaces)
+                    harness_tauri_dev::respond_with_chats(&parsed, &granted, &workspaces, &chats)
                 });
                 if method == "workspace.create" {
                     let frame = json!({"version":1,"requestId":"req1","progress":"Checkout ready"});
@@ -160,7 +177,14 @@ fn tauri_fixture_negotiates_and_lists_the_granted_project() {
     assert_eq!(result["data"]["paired"], false);
     assert_eq!(
         result["data"]["features"],
-        json!(["doctor", "project.list", "workspace.list", "workspace.get"])
+        json!([
+            "doctor",
+            "project.list",
+            "workspace.list",
+            "workspace.get",
+            "chat.list",
+            "chat.get"
+        ])
     );
     let output = Profile::new().serve(&["project", "list"], "project.list", json!({}), None);
     let result = assert_output(&output, 0);
@@ -365,4 +389,172 @@ fn jsonl_keeps_progress_separate_from_the_terminal_response() {
         json!({"version":1,"requestId":"req1","progress":"Checkout ready"})
     );
     assert_eq!(frames[1]["data"]["workspaceId"], "w1");
+}
+
+#[test]
+fn tauri_reads_chat_metadata_but_never_receives_instructions() {
+    let list = Profile::new().serve(
+        &["chat", "list", "--workspace", "w1"],
+        "chat.list",
+        json!({"workspaceId":"w1"}),
+        None,
+    );
+    assert_eq!(assert_output(&list, 0)["data"]["chats"][0]["chatId"], "c1");
+    let get = Profile::new().serve(
+        &["chat", "get", "--chat", "c1"],
+        "chat.get",
+        json!({"chatId":"c1"}),
+        None,
+    );
+    assert_eq!(assert_output(&get, 0)["data"]["resumed"], false);
+    let send = Profile::new().serve(
+        &["chat", "send", "--chat", "c1", "test"],
+        "chat.send",
+        Value::Null,
+        None,
+    );
+    assert_eq!(
+        assert_output(&send, 7)["error"]["code"],
+        "unsupported_capability"
+    );
+}
+
+#[test]
+fn chat_messages_are_bounded_and_never_echoed_on_invalid_input() {
+    let profile = Profile::new();
+    for args in [
+        vec![],
+        vec!["--stdin", "private"],
+        vec![" "],
+        vec!["/clear"],
+        vec!["\u{7}private"],
+    ] {
+        let out = profile.cli(&[&["chat", "send", "--chat", "c1"][..], &args].concat());
+        assert_output(&out, 2);
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("private"));
+    }
+    for bytes in [
+        vec![b'a'; 65537],
+        vec![255],
+        vec![0],
+        vec![],
+        b"\t /clear".to_vec(),
+        b"hello\nworld".to_vec(),
+        vec![b'b'; 65536],
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_harness"))
+            .env_clear()
+            .env("HOME", &profile.0)
+            .env("HARNESS_TEST_FIXTURE", "2")
+            .args([
+                "chat",
+                "send",
+                "--chat",
+                "c1",
+                "--stdin",
+                "--profile",
+                "dev",
+                "--no-start",
+                "--json",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&bytes).unwrap();
+        // Valid input passes validation and tries to reach the absent host.
+        assert_output(
+            &child.wait_with_output().unwrap(),
+            if bytes.len() == 65536 || bytes.starts_with(b"hello") {
+                7
+            } else {
+                2
+            },
+        );
+    }
+}
+
+#[test]
+fn send_returns_turn_and_busy_conflict_reports_active_turn() {
+    let args = [
+        "chat", "send", "--chat", "c1", "Review", "--agent", "claude",
+    ];
+    let params = json!({"chatId":"c1","message":"Review","agent":"claude"});
+    let out = Profile::new().serve(
+        &args,
+        "chat.send",
+        params.clone(),
+        Some(json!({"version":1,"requestId":"req1","ok":true,"data":{"turnId":"t1"}})),
+    );
+    assert_eq!(assert_output(&out, 0)["data"]["turnId"], "t1");
+    let busy=Profile::new().serve(&args,"chat.send",params,Some(json!({"version":1,"requestId":"req1","ok":false,"error":{"code":"conflict","message":"Busy","retryable":false,"activeTurnId":"t1"}})));
+    assert_eq!(assert_output(&busy, 5)["error"]["activeTurnId"], "t1");
+}
+
+#[test]
+fn reject_hidden_history_fields_and_mismatched_turn() {
+    let turn = json!({"turnId":"t1","user":"Hello","assistant":"OK","status":"completed"});
+    for extra in [false, true] {
+        let mut data = json!({"turns":[turn],"nextCursor":"older"});
+        if extra {
+            data["turns"][0]["hiddenPrompt"] = json!("private");
+        }
+        let out = Profile::new().serve(
+            &[
+                "chat", "history", "--chat", "c1", "--last", "1", "--cursor", "current",
+            ],
+            "chat.history",
+            json!({"chatId":"c1","last":1,"cursor":"current"}),
+            Some(json!({"version":1,"requestId":"req1","ok":true,"data":data})),
+        );
+        assert_output(&out, if extra { 7 } else { 0 });
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("private"));
+    }
+    let out=Profile::new().serve(&["session","status","--turn","t1"],"session.status",json!({"turnId":"t1"}),Some(json!({"version":1,"requestId":"req1","ok":true,"data":{"turnId":"t2","chatId":"c1","workspaceId":"w1","status":"running"}})));
+    assert_output(&out, 7);
+}
+
+#[test]
+fn context_mutations_keep_explicit_targets_and_provider_defaults() {
+    let chat = json!({"chatId":"c1","workspaceId":"w1","name":"Fix","agent":"codex","model":"example","resumed":false});
+    for (args, method, params) in [
+        (
+            vec![
+                "create",
+                "--workspace",
+                "w1",
+                "--name",
+                "Fix",
+                "--agent",
+                "codex",
+                "--model",
+                "example",
+            ],
+            "chat.create",
+            json!({"workspaceId":"w1","name":"Fix","agent":"codex","model":"example"}),
+        ),
+        (
+            vec!["rename", "--chat", "c1", "--name", "Fix"],
+            "chat.rename",
+            json!({"chatId":"c1","name":"Fix"}),
+        ),
+        (
+            vec!["fork", "--chat", "c0", "--turn", "t1"],
+            "chat.fork",
+            json!({"chatId":"c0","turnId":"t1"}),
+        ),
+        (
+            vec!["close", "--chat", "c1"],
+            "chat.close",
+            json!({"chatId":"c1"}),
+        ),
+    ] {
+        let out = Profile::new().serve(
+            &[&["chat"][..], &args].concat(),
+            method,
+            params,
+            Some(json!({"version":1,"requestId":"req1","ok":true,"data":chat})),
+        );
+        assert_eq!(assert_output(&out, 0)["data"], chat);
+    }
 }

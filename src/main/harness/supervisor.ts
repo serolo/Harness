@@ -181,7 +181,12 @@ export class HarnessSupervisor {
   private readonly pendingForceInterrupts = new Set<string>();
   private readonly finalizingByWorkspace = new Map<string, number>();
   private readonly startedTurnIds = new Map<string, string>();
-  private readonly pendingFinalizations = new Set<Promise<void>>();
+  private readonly pendingFinalizations = new Map<string, Promise<void>>();
+
+  /** Wait only for a terminal turn's queued writes, never a running sibling. */
+  async waitForFinalization(turnId: string): Promise<void> {
+    await this.pendingFinalizations.get(turnId);
+  }
   private shuttingDown = false;
   private workspaceClaimGuard:
     ((workspaceId: string, metaRunId?: string) => void) | undefined;
@@ -866,7 +871,7 @@ export class HarnessSupervisor {
     this.startedTurnIds.clear();
     // Completed streams leave the registry before their last SQLite writes finish.
     await Promise.allSettled([
-      ...this.pendingFinalizations,
+      ...this.pendingFinalizations.values(),
       ...live.map((turn) => turn.writeChain),
     ]);
     this.deps.instrumentation?.endAll('interrupted');
@@ -959,9 +964,9 @@ export class HarnessSupervisor {
       .then(() => this.finalize(workspaceId, live, terminal))
       .catch((err) => this.logFinalizeError(workspaceId, err))
       .finally(() => {
-        this.pendingFinalizations.delete(pending);
+        this.pendingFinalizations.delete(live.turnId);
       });
-    this.pendingFinalizations.add(pending);
+    this.pendingFinalizations.set(live.turnId, pending);
     live.writeChain = pending;
   }
 

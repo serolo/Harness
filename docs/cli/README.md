@@ -34,10 +34,29 @@ harness workspace archive "$WORKSPACE_ID" --project "$PROJECT_ID" --timeout 90
 ```
 
 - Metadata permits list and get. Workspace access permits create and open. Only open selects the workspace in Desktop.
-- Choose one source. Use `--base REF` with an optional `--branch NAME`, `--jira KEY_OR_URL` with an authenticated ACLI, or `--pr NUMBER` for an open same-repository GitHub PR. Desktop checks the fetched PR head against the approved commit. Forks are refused. These sources create isolated worktrees. Use `--current` alone to work in the project checkout.
+- Choose one source. Use `--base REF` with an optional `--branch NAME`, `--jira KEY_OR_URL` with an authenticated ACLI, or `--pr NUMBER` for an open same-repository GitHub PR. Before approving a PR, review the repository, full commit SHA and setup steps in Desktop. Desktop checks the PR again after approval and verifies the fetched commit before checkout. If the head changes, request a new preview. Forks are refused. These sources create isolated worktrees. Use `--current` alone to work in the project checkout.
 - Add `--scope setup` when pairing to run project defaults or select up to 12 saved scripts with repeated `--setup NAME`. Use `--ready-port PORT` to wait for the last named script on loopback. Omitting setup uses defaults. Explicit `--no-setup` skips scripts and restricts Git hooks and helpers. Configured Git filters can block restricted operations.
 - Creation waits by default with a 660-second timeout. Use `--jsonl` for bounded progress and the final result or `--json` for the final result alone. If setup stops after creation, inspect the returned workspace ID and remediation in Desktop. Reusing the request ID avoids replaying setup.
-- Archive requires separate archive access and setup access for configured archive scripts. Check the dirty paths, processes and removal target in Desktop before approving. Approval expires after 60 seconds. Changes to the preview require a fresh request. The project checkout is retained.
+- Archive requires separate archive access and setup access for configured archive scripts. Check the dirty paths, processes and removal target in Desktop before approving. Approval expires after 60 seconds. After a denial or a stale preview, retry with the same request ID to see a fresh preview. If the archive already started and returns `outcome_unknown`, inspect the workspace before taking any further action. The project checkout is retained.
+
+## Chats and instructions
+
+Pair with the project that owns the workspace. The example uses `jq` to capture IDs. Desktop asks for approval before each mutation.
+
+```sh
+harness pair --label "Chat automation" --project "$PROJECT_ID" --scope metadata --scope chat --scope submit --scope history
+harness chat list --workspace "$WORKSPACE_ID" --json
+CHAT_ID=$(harness chat create --workspace "$WORKSPACE_ID" --name Review --agent claude --json | jq -er .data.chatId)
+TURN_ID=$(printf '%s\n' 'Review the changes and suggest tests.' | harness chat send --chat "$CHAT_ID" --stdin --request-id "review-$CHAT_ID-1" --json | jq -er .data.turnId)
+harness session status --turn "$TURN_ID" --json
+harness chat history --chat "$CHAT_ID" --last 10 --json
+```
+
+- `metadata` allows list, get and session status. Use `harness chat get --chat "$CHAT_ID"` to check the name, provider and whether the chat has a session. Scheduled tasks are excluded.
+- `chat` allows create, rename, fork and close. Use `chat rename --chat ID --name NAME`, `chat fork --chat ID --turn TURN_ID` for an eligible completed Claude or Codex turn, or `chat close --chat ID` for an idle tab. Closing detaches the history.
+- `submit` allows one positional message or stdin. Prefer stdin for private or multiline text. The limit is 64 KiB of plain UTF-8. Slash commands are unsupported. Use an installed, authenticated agent such as `claude` or `codex` and optionally a compatible catalog model. Desktop resumes the session with its original provider, even when the workspace default differs. Explicitly changing providers in Desktop starts a new session and sends a bounded excerpt of the visible conversation to the selected provider.
+- A returned turn ID means Desktop accepted the message. The agent continues after the CLI exits. Check status again for completion. Busy chats return a conflict instead of queuing. Reuse the same request ID and payload for retries. Inspect the chat before resubmitting an unknown outcome.
+- `history` allows saved user and assistant text without clearing notifications. Use `--last 1` through `--last 100` and pass `nextCursor` as `--cursor` for older pages. Each page is chronological. The host reserves 900 KiB for turn data and refuses a single turn larger than that budget.
 
 ## Automation
 
@@ -55,4 +74,4 @@ The Rust workspace builds a single native executable. Live connections require a
 HARNESS_TEST_CLI="$PWD/crates/target/debug/harness" node scripts/vitest-electron.mjs run src/main/control
 ```
 
-The tests isolate the socket, bypass Keychain and the bundle identity check in debug fixtures, and exercise the v1 handshake. Electron owns project and workspace writes. The Tauri development adapter supports doctor, project list and workspace list/get against synthetic grants. It has no access to production data. A production Tauri listener, live credential migration and MCP tools are outside this build.
+The tests isolate the socket, bypass Keychain and the bundle identity check in debug fixtures, and exercise the v1 handshake. Electron owns project and workspace writes. The Tauri development adapter supports doctor, project list and workspace and chat list/get against synthetic grants. It has no access to production data. A production Tauri listener, live credential migration and MCP tools are outside this build.

@@ -232,6 +232,18 @@ export class TurnsRepo {
       .execute();
   }
 
+  /** Reverted, orphaned and scheduler turns have no public chat identity. */
+  async visibleChatTurn(turnId: string): Promise<TurnRecord | null> {
+    const row = await this.db
+      .selectFrom('turns')
+      .selectAll()
+      .where('id', '=', turnId)
+      .where('context_id', 'is not', null)
+      .where('reverted_at', 'is', null)
+      .executeTakeFirst();
+    return row ? rowToTurn(row) : null;
+  }
+
   /** Fetch a turn by id (with `events: []`), or `null` if none exists. */
   async getById(turnId: string): Promise<TurnRecord | null> {
     const row = await this.db
@@ -258,6 +270,33 @@ export class TurnsRepo {
       .orderBy('idx', 'asc')
       .execute();
     return rows.map(rowToTurn);
+  }
+
+  /** Newest first, strictly before the supplied turn in this same visible chat.
+   * Chat reads must never pick up a scheduler turn or a reverted fork source. */
+  async chatPage(
+    workspaceId: string,
+    contextId: string,
+    limit: number,
+    before?: string,
+  ): Promise<TurnRecord[]> {
+    const chat = this.db
+      .selectFrom('turns')
+      .where('workspace_id', '=', workspaceId)
+      .where('context_id', '=', contextId)
+      .where('reverted_at', 'is', null);
+    let page = chat.selectAll();
+    if (before !== undefined) {
+      const cursor = await chat
+        .select('idx')
+        .where('id', '=', before)
+        .executeTakeFirst();
+      if (!cursor) throw new Error('invalid_input');
+      page = page.where('idx', '<', cursor.idx);
+    }
+    return (await page.orderBy('idx', 'desc').limit(limit).execute()).map(
+      rowToTurn,
+    );
   }
 
   /** Hide all persisted turns for a workspace from history and resume context. */

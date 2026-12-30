@@ -49,11 +49,65 @@ describe.skipIf(process.platform === 'win32')(
     };
     const workspaces = vi.fn<
       NonNullable<Parameters<typeof createControlServer>[0]['workspaces']>
-    >(async (method: string) =>
-      method === 'workspace.list' ? { workspaces: [workspace] } : workspace,
+    >(
+      async (
+        method,
+        params,
+        _check,
+        confirm,
+        _progress,
+        _setup,
+        _checkpoint,
+        begin,
+      ) => {
+        if (
+          method === 'workspace.archive' ||
+          (method === 'workspace.create' && params.pr)
+        ) {
+          await confirm('Resolved preview');
+          begin?.();
+        }
+        return method === 'workspace.list'
+          ? { workspaces: [workspace] }
+          : workspace;
+      },
     );
+    const chats = vi.fn(
+      async (
+        _method: string,
+        _params: Record<string, unknown>,
+        _projects: string[],
+        confirm: (detail: string) => Promise<boolean>,
+        check: (projectId?: string) => void,
+      ) => {
+        check('p1');
+        await confirm('Submit prompt');
+        return { turnId: 'turn-1' };
+      },
+    );
+    it('denies chat replay after project removal', async () => {
+      const { token } = (
+        await request('pair', { ...pair, scopes: ['submit', 'remove'] })
+      ).data!;
+      const submit = () =>
+        request(
+          'chat.send',
+          { chatId: 'c1', message: 'review' },
+          token,
+          'access-1',
+        );
+      expect(await submit()).toMatchObject({ ok: true });
+      expect(
+        await request('project.remove', { projectId: 'p1' }, token),
+      ).toMatchObject({ ok: true });
+      expect(await submit()).toMatchObject({
+        ok: false,
+        error: { code: 'denied' },
+      });
+      expect(chats).toHaveBeenCalledTimes(1);
+    });
     function host() {
-      return createControlServer({ dir, approve, projects, workspaces });
+      return createControlServer({ dir, approve, projects, workspaces, chats });
     }
     function send(body: string): Promise<Reply> {
       return new Promise((resolve, reject) => {
@@ -96,7 +150,8 @@ describe.skipIf(process.platform === 'win32')(
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       approve.mockClear();
       projects.mockClear();
-      workspaces.mockClear();
+      workspaces.mockReset();
+      chats.mockClear();
       server = host();
       expect(server.status().enabled).toBe(false);
       await server.enable();
@@ -104,6 +159,133 @@ describe.skipIf(process.platform === 'win32')(
     afterEach(() => {
       server.close();
       rmSync(home, { recursive: true, force: true });
+    });
+
+    it('separates metadata, history, chat management and submission grants', async () => {
+      const { token } = (await request('pair', pair)).data!;
+      for (const [method, params] of [
+        ['chat.history', { chatId: 'c1', last: 1 }],
+        ['chat.create', { workspaceId: 'w1' }],
+        ['chat.send', { chatId: 'c1', message: 'Please review' }],
+      ] as const) {
+        expect(await request(method, params, token)).toMatchObject({
+          ok: false,
+          error: { code: 'denied' },
+        });
+      }
+      expect(chats).not.toHaveBeenCalled();
+    });
+
+    it('replays an accepted submission after lost acknowledgement across restart without redispatch', async () => {
+      const { token } = (await request('pair', { ...pair, scopes: ['submit'] }))
+        .data!;
+      const submit = (message: string) =>
+        request('chat.send', { chatId: 'c1', message }, token, 'send-1');
+      const expected = { ok: true, data: { turnId: 'turn-1' } };
+      expect(await submit('review')).toMatchObject(expected);
+      server.close();
+      server = host();
+      await server.enable();
+      expect(await submit('review')).toMatchObject(expected);
+      expect(await submit('other')).toMatchObject({
+        ok: false,
+        error: { code: 'conflict' },
+      });
+      expect(chats).toHaveBeenCalledTimes(1);
+      expect(chats.mock.calls[0]?.[2]).toEqual(['p1']);
+    });
+
+    it('rejects unsupported input and hidden overrides before dispatch', async () => {
+      const { token } = (await request('pair', { ...pair, scopes: ['submit'] }))
+        .data!;
+      for (const payload of [
+        { message: '   ' },
+        { message: 'a\0b' },
+        { message: 'å'.repeat(32769) },
+        { message: '/clear' },
+        { message: 'x', sessionId: 'provider-secret' },
+      ]) {
+        expect(
+          await request('chat.send', { chatId: 'c1', ...payload }, token),
+        ).toMatchObject({ ok: false });
+      }
+      expect(chats).not.toHaveBeenCalled();
+    });
+
+    it('keeps an approved send alive if the client disconnects before acknowledgement', async () => {
+      const { token } = (await request('pair', { ...pair, scopes: ['submit'] }))
+        .data!;
+      const params = { chatId: 'c1', message: 'review' };
+      const method = 'chat.send';
+      const requestId = 'disconnected';
+      const socket = createConnection(join(dir, 'default.sock'));
+      let launched!: () => void;
+      const ready = new Promise<void>((resolve) => {
+        launched = resolve;
+      });
+      const closed = new Promise<void>((resolve, reject) => {
+        socket.once('close', () => resolve());
+        socket.once('error', reject);
+      });
+      chats.mockImplementationOnce(
+        async (_method, _params, _ids, confirm, check) => {
+          check('p1');
+          await confirm('Submit prompt');
+          launched();
+          await closed;
+          return { turnId: 'detached-turn' };
+        },
+      );
+      socket.write(
+        JSON.stringify({ version: 1, requestId, method, params, token }) + '\n',
+      );
+      await ready;
+      socket.destroy();
+      await closed;
+      expect(await request(method, params, token, requestId)).toMatchObject({
+        ok: true,
+        data: { turnId: 'detached-turn' },
+      });
+      expect(chats).toHaveBeenCalledTimes(1);
+    });
+
+    it('reserves the request across concurrent sends and rechecks revocation during approval', async () => {
+      const { token, clientId } = (
+        await request('pair', { ...pair, scopes: ['submit'] })
+      ).data!;
+      const submit = () =>
+        request(
+          'chat.send',
+          { chatId: 'c1', message: 'review' },
+          token,
+          'concurrent',
+        );
+      let release!: () => void;
+      const blocked = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let entered!: () => void;
+      const ready = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      approve.mockImplementationOnce(async () => {
+        entered();
+        await blocked;
+        return true;
+      });
+      const first = submit();
+      await ready;
+      try {
+        expect(await submit()).toMatchObject({
+          ok: false,
+          error: { code: 'outcome_unknown' },
+        });
+        expect(chats).toHaveBeenCalledTimes(1);
+        server.revoke(clientId);
+      } finally {
+        release();
+      }
+      expect(await first).toMatchObject({ ok: false });
     });
 
     it('limits discovery and refuses project access before an explicit pairing', async () => {
@@ -247,7 +429,8 @@ describe.skipIf(process.platform === 'win32')(
         ok: true,
         data: workspace,
       });
-      workspaces.mockClear();
+      workspaces.mockReset();
+      chats.mockClear();
       for (const [method, params] of [
         ['workspace.archive', ids],
         ['workspace.list', { projectId: 'p2' }],
@@ -269,6 +452,94 @@ describe.skipIf(process.platform === 'win32')(
       ).toMatchObject({ ok: true, data: workspace });
     });
 
+    it('retries an archive denial with the same request ID after restart', async () => {
+      const { token } = (
+        await request('pair', { ...pair, scopes: ['archive'] })
+      ).data!;
+      const archive = () =>
+        request(
+          'workspace.archive',
+          { projectId: 'p1', workspaceId: 'w1' },
+          token,
+          'archive-retry',
+        );
+      approve.mockResolvedValueOnce(false);
+      expect(await archive()).toMatchObject({
+        ok: false,
+        error: { code: 'denied' },
+      });
+      server.close();
+      server = host();
+      await server.enable();
+      expect(await archive()).toMatchObject({ ok: true, data: workspace });
+      expect(workspaces).toHaveBeenCalledTimes(2);
+    });
+    it('retries a changed archive preview but retains uncertainty after mutation starts', async () => {
+      const { token } = (
+        await request('pair', { ...pair, scopes: ['archive'] })
+      ).data!;
+      const archive = () =>
+        request(
+          'workspace.archive',
+          { projectId: 'p1', workspaceId: 'w1' },
+          token,
+          'archive-race',
+        );
+      workspaces.mockImplementationOnce(async (_m, _p, _check, confirm) => {
+        await confirm('Original preview');
+        throw new Error('conflict');
+      });
+      expect(await archive()).toMatchObject({
+        ok: false,
+        error: { code: 'conflict' },
+      });
+      workspaces.mockImplementationOnce(
+        async (
+          _m,
+          _p,
+          _check,
+          confirm,
+          _progress,
+          _setup,
+          _checkpoint,
+          begin,
+        ) => {
+          await confirm('Updated preview');
+          begin?.();
+          throw new Error('interrupted after starting archive');
+        },
+      );
+      expect(await archive()).toMatchObject({
+        ok: false,
+        error: { code: 'execution_failed' },
+      });
+      server.close();
+      server = host();
+      await server.enable();
+      expect(await archive()).toMatchObject({
+        ok: false,
+        error: { code: 'outcome_unknown' },
+      });
+      expect(workspaces).toHaveBeenCalledTimes(2);
+    });
+    it('asks once for a resolved PR preview and never approves raw parameters first', async () => {
+      const { token } = (
+        await request('pair', { ...pair, scopes: ['workspace'] })
+      ).data!;
+      approve.mockClear();
+      expect(
+        await request(
+          'workspace.create',
+          { projectId: 'p1', pr: 22, setup: [] },
+          token,
+          'pr-approval',
+        ),
+      ).toMatchObject({ ok: true });
+      expect(approve).toHaveBeenCalledTimes(1);
+      expect(approve).toHaveBeenCalledWith(
+        expect.stringContaining('Resolved preview'),
+      );
+    });
     it('persists workspace IDs across retries and never replays setup or archive on restart', async () => {
       const { token } = (
         await request('pair', {
@@ -398,6 +669,13 @@ describe.skipIf(process.platform === 'win32')(
         await expect(
           run('workspace', 'list', '--project', 'p1'),
         ).rejects.toMatchObject({ code: 3 });
+        await expect(
+          run('chat', 'send', '--chat', 'c1', 'review'),
+        ).rejects.toMatchObject({ code: 3 });
+        await expect(
+          run('session', 'status', '--turn', 'turn1'),
+        ).rejects.toMatchObject({ code: 3 });
+        expect(chats).not.toHaveBeenCalled();
         expect(workspaces).not.toHaveBeenCalled();
         expect(projects).not.toHaveBeenCalled();
       },

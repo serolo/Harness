@@ -1,0 +1,193 @@
+/* Harness — color tokens.
+   Dark is the default (:root). Light mode via [data-theme="light"].
+   Base values evolved from src/renderer/app/theme.ts (#0b0e14 / #11151f / #1e2430 /
+   #e6e9ef / #8b93a7 / #5b8cff) — kept, with an extended ramp around them. */
+
+:root {
+  color-scheme: dark;
+
+  /* ---- Base ramp (dark) ---- */
+  --bg-0: #0c0c0d; /* deepest — terminal, code wells */
+  --bg-1: #111112; /* app background */
+  --bg-2: #161617; /* raised surface — sidebar, panels */
+  --bg-3: #1e1e20; /* hover surface, cards on panels */
+  --bg-4: #29292c; /* active / selected surface */
+
+  --border-1: #2a2a2d; /* hairline divider */
+  --border-2: #3a3a3f; /* control borders, hover borders */
+
+  --fg-1: #f1f1f3;
+  --fg-2: #aaaab2;
+  --fg-3: #71717a;
+  --fg-disabled: #4a4a51;
+
+  /* ---- Accent (interactive blue, theme.ts accent) ---- */
+  --accent: #8fb5ff;
+  --accent-hover: #a5c4ff;
+  --accent-active: #78a5ff;
+  --accent-fg: #111112;
+  --accent-muted: rgba(143, 181, 255, 0.14);
+  --accent-border: rgba(143, 181, 255, 0.46);
+
+  /* ---- Status (workspace lifecycle + checks) ---- */
+  --status-idle: #6b7488;
+  --status-working: #d9a13c; /* amber — agent streaming */
+  --status-attention: #f0565f; /* red — needs user input */
+  --status-running: #3fb960; /* green — dev server live */
+  --status-archived: #3e4453;
+
+  --ok: #3fb960;
+  --ok-muted: rgba(63, 185, 96, 0.14);
+  --warn: #d9a13c;
+  --warn-muted: rgba(217, 161, 60, 0.14);
+  --danger: #f0565f;
+  --danger-hover: #ff6b73;
+  --danger-muted: rgba(240, 86, 95, 0.13);
+  --info: #5b8cff;
+  --info-muted: rgba(91, 140, 255, 0.14);
+
+  /* ---- Pull requests (GitHub lifecycle colors) ---- */
+  --pr-open: #3fb950;
+  --pr-open-muted: rgba(63, 185, 80, 0.14);
+  --pr-merged: #a371f7;
+  --pr-merged-muted: rgba(163, 113, 247, 0.14);
+  --pr-closed: #f85149;
+  --pr-closed-muted: rgba(248, 81, 73, 0.13);
+  --pr-queued: #d29922;
+  --pr-queued-muted: rgba(210, 153, 34, 0.14);
+  --pr-draft: var(--fg-3);
+  --pr-draft-muted: rgba(113, 113, 122, 0.12);
+
+  /* ---- Jira workflow palette ---- */
+  --jira-gray: #71717a;
+  --jira-gray-muted: rgba(113, 113, 122, 0.12);
+  --jira-blue: #8fb5ff;
+  --jira-blue-muted: rgba(143, 181, 255, 0.14);
+  --jira-purple: #a371f7;
+  --jira-purple-muted: rgba(163, 113, 247, 0.14);
+  --jira-orange: #d9a13c;
+  --jira-orange-muted: rgba(217, 161, 60, 0.14);
+  --jira-teal: #2fb8a8;
+  --jira-teal-muted: rgba(47, 184, 168, 0.14);
+  --jira-red: #f0565f;
+  --jira-red-muted: rgba(240, 86, 95, 0.13);
+  --jira-green: #3fb960;
+  --jira-green-muted: rgba(63, 185, 96, 0.14);
+  --jira-pink: #e06aa9;
+  --jira-pink-muted: rgba(224, 106, 169, 0.14);
+
+  /* ---- Diff ---- */
+  --diff-add-bg: rgba(63, 185, 96, 0.12);
+  --diff-add-accent: #3fb960;
+  --diff-del-bg: rgba(240, 86, 95, 0.12);
+  --diff-del-accent: #f0565f;
+  --diff-hunk-bg: rgba(91, 140, 255, 0.08);
+
+  /* ---- Semantic aliases ---- */
+  --surface-app: var(--bg-1);
+  --surface-panel: var(--bg-2);
+  --surface-card: var(--bg-3);
+  --surface-well: var(--bg-0); /* terminal / code background */
+  --surface-overlay: #1b1b1d; /* dialogs, palette, menus */
+  --scrim: rgba(4, 6, 10, 0.6);
+  --text-body: var(--fg-1);
+  --text-muted: var(--fg-2);
+  --text-hint: var(--fg-3);
+  --link: var(--accent);
+  --link-hover: var(--accent-hover);
+  --focus-ring: rgba(143, 181, 255, 0.55);
+  --selection-bg: rgba(143, 181, 255, 0.28);
+  --chat-user-bg: #29292b;
+  --terminal-bg: #0c0c0d;
+  --terminal-fg: #f1f1f3;
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+
+  /* Cool, high-contrast operations console. */
+  --bg-0: #eef0f3;
+  --bg-1: #ffffff;
+  --bg-2: #f6f7f9;
+  --bg-3: #eef0f3;
+  --bg-4: #e3e6ea;
+
+  --border-1: #d6dbe3;
+  --border-2: #bcc5d2;
+
+  --fg-1: #20242b;
+  --fg-2: #555e6e;
+  --fg-3: #7c8697;
+  --fg-disabled: #adb5c1;
+
+  --accent: #0967c6;
+  --accent-hover: #0758aa;
+  --accent-active: #054b92;
+  --accent-fg: #ffffff;
+  --accent-muted: rgba(9, 103, 198, 0.09);
+  --accent-border: rgba(9, 103, 198, 0.55);
+
+  --status-idle: #8a91a1;
+  --status-working: #b57d17;
+  --status-attention: #d63a44;
+  --status-running: #1f9d4d;
+  --status-archived: #b6bcc9;
+
+  --ok: #1f9d4d;
+  --ok-muted: rgba(31, 157, 77, 0.1);
+  --warn: #b57d17;
+  --warn-muted: rgba(181, 125, 23, 0.12);
+  --danger: #d63a44;
+  --danger-hover: #c02832;
+  --danger-muted: rgba(214, 58, 68, 0.09);
+  --info: #0967c6;
+  --info-muted: rgba(9, 103, 198, 0.1);
+
+  /* ---- Pull requests (GitHub lifecycle colors) ---- */
+  --pr-open: #1a7f37;
+  --pr-open-muted: rgba(26, 127, 55, 0.1);
+  --pr-merged: #8250df;
+  --pr-merged-muted: rgba(130, 80, 223, 0.1);
+  --pr-closed: #cf222e;
+  --pr-closed-muted: rgba(207, 34, 46, 0.09);
+  --pr-queued: #9a6700;
+  --pr-queued-muted: rgba(154, 103, 0, 0.1);
+  --pr-draft: var(--fg-3);
+  --pr-draft-muted: rgba(124, 134, 151, 0.1);
+
+  /* ---- Jira workflow palette ---- */
+  --jira-gray: #7c8697;
+  --jira-gray-muted: rgba(124, 134, 151, 0.1);
+  --jira-blue: #0967c6;
+  --jira-blue-muted: rgba(9, 103, 198, 0.1);
+  --jira-purple: #8250df;
+  --jira-purple-muted: rgba(130, 80, 223, 0.1);
+  --jira-orange: #b57d17;
+  --jira-orange-muted: rgba(181, 125, 23, 0.12);
+  --jira-teal: #087f73;
+  --jira-teal-muted: rgba(8, 127, 115, 0.1);
+  --jira-red: #d63a44;
+  --jira-red-muted: rgba(214, 58, 68, 0.09);
+  --jira-green: #1f9d4d;
+  --jira-green-muted: rgba(31, 157, 77, 0.1);
+  --jira-pink: #b83280;
+  --jira-pink-muted: rgba(184, 50, 128, 0.1);
+
+  --diff-add-bg: rgba(31, 157, 77, 0.1);
+  --diff-add-accent: #1f9d4d;
+  --diff-del-bg: rgba(214, 58, 68, 0.09);
+  --diff-del-accent: #d63a44;
+  --diff-hunk-bg: rgba(9, 103, 198, 0.07);
+
+  --surface-app: #ffffff;
+  --surface-panel: #f6f7f9;
+  --surface-card: #ffffff;
+  --surface-well: #f1f3f6;
+  --surface-overlay: #ffffff;
+  --scrim: rgba(23, 28, 38, 0.35);
+  --focus-ring: rgba(9, 103, 198, 0.45);
+  --selection-bg: rgba(9, 103, 198, 0.18);
+  --chat-user-bg: #ffffff;
+  --terminal-bg: #ffffff;
+  --terminal-fg: #20242b;
+}

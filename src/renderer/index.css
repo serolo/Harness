@@ -1,0 +1,149 @@
+/*
+ * Tailwind entry stylesheet — imported once from `main.tsx`.
+ *
+ * PostCSS (postcss.config.js) runs Tailwind + autoprefixer over these directives at
+ * build time; Tailwind's JIT scans the files listed in tailwind.config.js (the renderer
+ * index.html plus every renderer .ts/.tsx file) to generate the used utilities. No
+ * Tailwind config content-glob change was needed — the existing globs already cover
+ * every file this task creates.
+ *
+ * Design-system tokens (colors/type/spacing/elevation) load first as plain CSS custom
+ * properties; `tailwind.config.js` maps Tailwind utilities onto them (e.g. `bg-surface-panel`,
+ * `text-fg-2`) so components keep using `className`, not inline styles.
+ */
+@import './styles/tokens.css';
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+.electron-drag-region {
+  -webkit-app-region: drag;
+}
+
+[data-theme='light'] #root {
+  overflow: hidden;
+  border-radius: 14px;
+}
+
+:root {
+  --app-scrollbar-size: 5px;
+}
+
+* {
+  scrollbar-color: var(--border-2) transparent;
+  scrollbar-width: thin;
+}
+
+*::-webkit-scrollbar {
+  height: var(--app-scrollbar-size);
+  width: var(--app-scrollbar-size);
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: var(--border-2);
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--fg-3);
+}
+
+.scrollbar-bare {
+  scrollbar-color: var(--border-2) transparent;
+  scrollbar-width: thin;
+}
+
+.scrollbar-bare::-webkit-scrollbar-thumb {
+  background-color: var(--border-2);
+}
+
+.scrollbar-bare::-webkit-scrollbar-thumb:hover {
+  background-color: var(--fg-3);
+}
+
+/* The sidebar list established the app's compact scrollbar size. Its class retains
+   the semantic color treatment while every scroll owner now shares that size. */
+.sidebar-scrollbar {
+  scrollbar-color: var(--border-2) transparent;
+  scrollbar-width: thin;
+}
+
+.sidebar-scrollbar::-webkit-scrollbar-thumb {
+  background-color: var(--border-2);
+}
+
+.sidebar-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: var(--fg-3);
+}
+
+/* Git panes own their scrolling. Keep those local scroll affordances visible without
+   surrendering a full native scrollbar gutter inside the workbench. */
+.git-file-list-scrollbar {
+  scrollbar-color: var(--border-2) transparent;
+  scrollbar-width: thin;
+}
+
+.git-file-list-scrollbar::-webkit-scrollbar-thumb {
+  background-color: var(--border-2);
+}
+
+.git-file-list-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: var(--fg-3);
+}
+
+/* The composer lives inside resizable panes, so viewport breakpoints cannot tell when
+   its toolbar is out of room. Keep Send pinned, compact labels first, then move status
+   controls into the actions menu based on the prompt card's own width. */
+.composer-responsive {
+  container-type: inline-size;
+}
+
+.composer-responsive-label,
+.composer-wide-only {
+  display: none;
+}
+
+.composer-narrow-only {
+  display: block;
+}
+
+.composer-narrow-grid {
+  display: grid;
+}
+
+@container (min-width: 42rem) {
+  .composer-responsive-label {
+    display: inline;
+  }
+}
+
+@container (min-width: 48rem) {
+  .composer-wide-only {
+    display: block;
+  }
+
+  .composer-narrow-only,
+  .composer-narrow-grid {
+    display: none;
+  }
+}
+
+/* Keep terminal history discoverable without letting the scrollbar dominate the pane. */
+.terminal-surface .xterm-viewport {
+  scrollbar-color: var(--border-2) transparent;
+  scrollbar-width: thin;
+}
+
+.terminal-surface .xterm-viewport::-webkit-scrollbar-thumb {
+  background: var(--border-2);
+}

@@ -225,9 +225,6 @@ export class ClaudeCodeHarness implements Harness {
       );
     }
 
-    const splitter = createJsonLineSplitter((msg) =>
-      logger.warn(`[harness:claude_code] ${msg}`),
-    );
     const streamNormalizer = createClaudeStreamNormalizer();
 
     const forkSourceSessionId =
@@ -353,9 +350,7 @@ export class ClaudeCodeHarness implements Harness {
       }
 
       child.stdout!.setEncoding('utf8').on('data', (text: string) => {
-        grace.cancel();
-        consume(splitter.push(text));
-        if (!text.endsWith('\n')) grace.cancel();
+        grace.feed(text, consume);
       });
 
       // stderr is diagnostic only — never echo it as content, never log it verbatim
@@ -377,7 +372,7 @@ export class ClaudeCodeHarness implements Harness {
       });
 
       child.on('close', (code: number | null, signal: string | null) => {
-        consume(splitter.flush());
+        consume(grace.flush());
         // Synthesize only when Claude supplied no result. A SIGINT is an intentional
         // interrupt and remains a clean terminal event for supervisor status mapping.
         emitTerminal(
@@ -447,9 +442,6 @@ export class ClaudeCodeHarness implements Harness {
       );
     }
 
-    const splitter = createJsonLineSplitter((msg) =>
-      logger.warn(`[harness:claude_code] ${msg}`),
-    );
     const streamNormalizer = createClaudeStreamNormalizer();
 
     const forkSourceSessionId =
@@ -494,12 +486,11 @@ export class ClaudeCodeHarness implements Harness {
         forceInterrupt,
       };
 
-      const grace = resultGrace(async () => {
+      const grace = resultGrace(async (stillCurrent) => {
         if (ended) return;
         // A newer result may have arrived between polls, with its own deadline.
-        const previousOffset = stdoutOffset;
         readCapturedStdout();
-        if (stdoutOffset !== previousOffset) return;
+        if (!stillCurrent()) return;
         try {
           await handle.kill();
         } catch {
@@ -598,7 +589,6 @@ export class ClaudeCodeHarness implements Harness {
         // to this poll's snapshot and preserve split UTF-8 across polls.
         if (ended) return;
         const end = fileSize(stdoutPath);
-        if (end > stdoutOffset) grace.cancel();
         while (stdoutOffset < end) {
           const count = readCaptureChunk(
             stdoutPath,
@@ -608,18 +598,18 @@ export class ClaudeCodeHarness implements Harness {
           );
           if (count === 0) break;
           stdoutOffset += count;
-          consume(
-            splitter.push(stdoutDecoder.write(stdoutBuffer.subarray(0, count))),
+          grace.feed(
+            stdoutDecoder.write(stdoutBuffer.subarray(0, count)),
+            consume,
           );
-          if (stdoutBuffer[count - 1] !== 0x0a) grace.cancel();
         }
       }
 
       handle.onExit(({ exitCode }) => {
         if (ended) return;
         readCapturedStdout();
-        consume(splitter.push(stdoutDecoder.end()));
-        consume(splitter.flush());
+        grace.feed(stdoutDecoder.end(), consume);
+        consume(grace.flush());
         const stderrBytes = fileSize(stderrPath);
         if (stderrBytes > 0) {
           logger.debug(
@@ -648,18 +638,48 @@ export class ClaudeCodeHarness implements Harness {
 
 // A result can precede more Agent work. Only recover a quiet, successful
 // top-level result. Any continuation requires a fresh result before recovery.
-function resultGrace(onTimeout: () => Promise<void>) {
+function resultGrace(
+  onTimeout: (stillCurrent: () => boolean) => Promise<void>,
+) {
+  let partial = false;
+  let malformed = false;
+  const splitter = createJsonLineSplitter((msg) => {
+    malformed = true;
+    logger.warn(`[harness:claude_code] ${msg}`);
+  });
+  let successful = false;
   const tasks = new Set<string>();
+  const retiredTasks = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  function cancel(): void {
+  function pause(): void {
     clearTimeout(timer);
     timer = undefined;
   }
+  function cancel(): void {
+    successful = false;
+    pause();
+  }
   return {
     cancel,
+    flush: () => splitter.flush(),
+    feed(text: string, consume: (objects: unknown[]) => void) {
+      malformed = false;
+      consume(splitter.push(text));
+      // Unknown output may be a continuation. Require a fresh success.
+      if (malformed) cancel();
+      partial = !text.endsWith('\n');
+    },
     observe(obj: unknown) {
-      cancel();
-      if (!isRecord(obj)) return;
+      if (!isRecord(obj)) {
+        cancel();
+        return;
+      }
+      // Heartbeats must not postpone an existing deadline. A split line
+      // pauses recovery until we know whether it contains more work.
+      const heartbeat =
+        obj.type === 'keep_alive' || obj.type === 'rate_limit_event';
+      if (heartbeat && timer) return;
+      let retired = false;
       if (obj.type === 'system' && typeof obj.task_id === 'string') {
         // Terminal progress records can arrive without a separate notification.
         if (
@@ -669,17 +689,31 @@ function resultGrace(onTimeout: () => Promise<void>) {
           obj.status === 'stopped' ||
           obj.status === 'cancelled'
         ) {
-          tasks.delete(obj.task_id);
+          // A notification can repeat a terminal progress update.
+          if (retiredTasks.has(obj.task_id) && successful && timer) return;
+          retired = tasks.delete(obj.task_id) || retiredTasks.has(obj.task_id);
+          if (retired) retiredTasks.add(obj.task_id);
         } else if (
           obj.subtype === 'task_started' ||
           obj.subtype === 'task_progress'
         ) {
+          retiredTasks.delete(obj.task_id);
           tasks.add(obj.task_id);
         }
       }
+      pause();
+      // A worker can finish after the parent reports success. Only the
+      // bookkeeping for a tracked worker may reuse that earlier result.
+      if (!heartbeat && !retired) {
+        successful =
+          obj.type === 'result' &&
+          obj.subtype === 'success' &&
+          obj.is_error !== true &&
+          obj.parent_tool_use_id == null;
+      }
       // Silence is diagnostic only. A local server may legitimately run indefinitely.
       if (obj.type === 'assistant' || tasks.size > 0) {
-        const hasResult = obj.type === 'result';
+        const hasResult = successful || obj.type === 'result';
         timer = setTimeout(() => {
           logger.warn(
             `[harness:claude_code] quiet stream after 120s, active tasks=${tasks.size}, result=${hasResult}`,
@@ -687,20 +721,22 @@ function resultGrace(onTimeout: () => Promise<void>) {
         }, 120_000);
         timer.unref();
       }
-      if (
-        obj.type !== 'result' ||
-        obj.subtype !== 'success' ||
-        obj.is_error === true ||
-        obj.parent_tool_use_id != null ||
-        tasks.size > 0
-      )
-        return;
-      timer = setTimeout(() => {
+      if (!successful || tasks.size > 0) return;
+      const deadline = setTimeout(() => {
+        if (partial) {
+          pause();
+          return;
+        }
         logger.info(
           '[harness:claude_code] recovering quiet successful result after 30s',
         );
-        void onTimeout();
+        void onTimeout(() => {
+          if (timer !== deadline) return false;
+          if (partial) pause();
+          return !partial;
+        });
       }, 30_000);
+      timer = deadline;
       timer.unref();
     },
   };

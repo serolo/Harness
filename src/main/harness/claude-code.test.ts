@@ -850,6 +850,64 @@ describe('Claude Code adapter — PTY JSON stream fallback', () => {
     },
   );
 
+  it.each([
+    'notification',
+    'progress',
+    'heartbeat',
+    'continuation',
+    'malformed',
+    'split',
+  ] as const)(
+    'handles a successful result followed by %s without waiting for process exit',
+    async (scenario) => {
+      vi.useFakeTimers();
+      const kill = vi.fn();
+      const fake = fakeSpawner(kill);
+      const rec = recordingSink();
+      const write = (record: object) =>
+        appendCapturedStdout(fake, JSON.stringify(record) + '\n');
+      const task = { type: 'system', task_id: 'worker' };
+      try {
+        await new ClaudeCodeHarness(fake.spawner).startTurn(opts([]), rec.sink);
+        if (scenario !== 'heartbeat')
+          write({ ...task, subtype: 'task_started' });
+        write({ type: 'result', subtype: 'success' });
+        await vi.advanceTimersByTimeAsync(20000);
+        if (scenario === 'continuation')
+          write({
+            type: 'assistant',
+            message: { role: 'assistant', content: [] },
+          });
+        if (scenario !== 'heartbeat')
+          write({
+            ...task,
+            subtype:
+              scenario === 'progress' ? 'task_progress' : 'task_notification',
+            status: 'completed',
+          });
+        if (scenario === 'progress')
+          write({ ...task, subtype: 'task_notification' });
+        if (scenario === 'malformed') appendCapturedStdout(fake, 'bad json\n');
+        if (scenario === 'split') {
+          appendCapturedStdout(fake, '{"type":"rate_');
+          await vi.advanceTimersByTimeAsync(100);
+          appendCapturedStdout(fake, 'limit_event"}\n');
+        }
+        write({ type: 'keep_alive' });
+        await vi.advanceTimersByTimeAsync(12000);
+        expect(rec.endCount()).toBe(scenario === 'heartbeat' ? 1 : 0);
+        await vi.advanceTimersByTimeAsync(20000);
+        const expected =
+          scenario === 'continuation' || scenario === 'malformed' ? 0 : 1;
+        expect(kill).toHaveBeenCalledTimes(expected);
+        expect(rec.endCount()).toBe(expected);
+      } finally {
+        fake.exit(0);
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each(['missing result', 'server'] as const)(
     'diagnoses a quiet %s without killing it until explicitly stopped',
     async (scenario) => {

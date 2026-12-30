@@ -24,7 +24,8 @@
   continue the same stream. Treat results as terminal candidates and publish only the latest one when
   the Claude process exits. If a top-level success remains quiet for 30 seconds with no tracked
   background tasks, stop that turn's process tree and finish once even if the exit callback is lost.
-  Further stream activity requires a fresh success. Never infer completion from prose or todo counts.
+  Heartbeat and rate-limit metadata preserve the deadline. If the last tracked task retires after
+  success, start the grace period then. Further work requires a fresh success. Never infer completion from prose or todo counts.
 - Every raw agent PTY must carry its `workspaceId` into `PtyService.spawnRaw`, register as an `agent`
   process, and terminate through `treeKillEscalate`. Adapter interrupts must never call node-pty's
   root-only `kill()` directly; force-stop uses the separate immediate tree-wide SIGKILL path.

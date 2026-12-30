@@ -1297,6 +1297,12 @@ if (!gotSingleInstanceLock) {
                   null,
                 ),
             ),
+            () =>
+              appContext
+                ? (BrowserWindow.getFocusedWindow() ??
+                  BrowserWindow.getAllWindows()[0] ??
+                  createWindow())
+                : undefined,
             {
               chats,
               actions: createSessionOperations(ctx),

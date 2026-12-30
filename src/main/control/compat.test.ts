@@ -302,6 +302,40 @@ describe.skipIf(process.platform === 'win32')(
       rmSync(home, { recursive: true, force: true });
     });
 
+    it('serves MCP discovery and scoped reads while another approval is pending', async () => {
+      const { token } = (await request('pair', pair)).data!;
+      let release!: (allowed: boolean) => void;
+      const pending = new Promise<boolean>((resolve) => {
+        release = resolve;
+      });
+      approve.mockClear().mockImplementationOnce(() => pending);
+      const add = request('project.add', { path: home }, token, 'write1');
+      try {
+        await vi.waitFor(() => expect(approve).toHaveBeenCalledOnce());
+        expect(
+          await request('doctor', { includeScopes: true }, token),
+        ).toMatchObject({
+          ok: true,
+          data: { paired: true, scopes: pair.scopes },
+        });
+        expect(await request('project.list', {}, token)).toMatchObject({
+          ok: true,
+          data: { projects: [project] },
+        });
+        expect(
+          await request('project.add', { path: home }, token, 'write2'),
+        ).toMatchObject({
+          ok: false,
+          error: { code: 'conflict' },
+        });
+        expect(approve).toHaveBeenCalledOnce();
+        expect(projects).toHaveBeenCalledTimes(1);
+      } finally {
+        release(true);
+      }
+      expect(await add).toMatchObject({ ok: true, data: project });
+    });
+
     it('only discloses granted scopes to an authenticated opt-in doctor request', async () => {
       const { token, clientId } = (await request('pair', pair)).data!;
       const query = { includeScopes: true };

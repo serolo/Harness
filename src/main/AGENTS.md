@@ -33,3 +33,7 @@ Keep dedicated batch chat ownership markers private and independent of journal r
 ### Automation diagnostics and offline inspection
 
 Keep `doctor --automation` opt-in and derive tool visibility from the MCP registry and scoped discovery. Client approval policy is external. Never grant a tool from a diagnostic check. Report Jira failures through fixed codes and guidance only. Plan once per batch for ACLI readiness and authenticate again at lookup. During batch Git inspection deny all transports, including PTY retries. Only the standalone capability probe may select legacy flags. A failed object lookup must stop checkout.
+
+### Desktop approvals
+
+Always attach control approvals to a live Harness window. On macOS an unparented message box blocks the main loop and prevents other MCP clients from discovering their granted tools. Keep approval prompts exclusive while serving authenticated reads.

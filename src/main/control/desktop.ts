@@ -1,4 +1,4 @@
-import { app, dialog } from 'electron';
+import { app, type BrowserWindow, dialog } from 'electron';
 import {
   access,
   readFile,
@@ -18,6 +18,7 @@ import { createControlServer } from './server';
 
 export function desktopControl(
   projects: Parameters<typeof createControlServer>[0]['projects'],
+  getApprovalWindow: () => BrowserWindow | undefined,
   workspaceOptions: Pick<
     Parameters<typeof createControlServer>[0],
     | 'workspaces'
@@ -34,7 +35,12 @@ export function desktopControl(
     projects,
     ...workspaceOptions,
     approve: async (detail) => {
-      const result = await dialog.showMessageBox({
+      // An unparented macOS dialog blocks the main loop, including MCP discovery.
+      const parent = getApprovalWindow();
+      if (!parent || parent.isDestroyed()) return false;
+      if (parent.isMinimized()) parent.restore();
+      parent.show();
+      const result = await dialog.showMessageBox(parent, {
         type: 'warning',
         buttons: ['Deny', 'Allow'],
         defaultId: 0,
@@ -42,7 +48,7 @@ export function desktopControl(
         message: 'Harness CLI access request',
         detail,
       });
-      return result.response === 1;
+      return result.response === 1 && !parent.isDestroyed();
     },
   });
   return {

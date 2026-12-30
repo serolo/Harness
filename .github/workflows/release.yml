@@ -179,6 +179,10 @@ jobs:
           test -n "$sqlite_module"
           test -n "$pty_module"
           verify_architecture "$main_binary"
+          cli="$APP_DIR/Contents/Resources/bin/harness"
+          verify_architecture "$cli"
+          codesign --verify --strict --verbose=2 "$cli"
+          "$cli" --version
           verify_architecture "$sqlite_module"
           verify_architecture "$pty_module"
 

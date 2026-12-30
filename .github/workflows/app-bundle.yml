@@ -112,6 +112,10 @@ jobs:
             lipo "$binary" -verify_arch '${{ matrix.binary_arch }}'
           }
           verify_architecture "$app/Contents/MacOS/Harness"
+          cli="$app/Contents/Resources/bin/harness"
+          verify_architecture "$cli"
+          codesign --verify --strict --verbose=2 "$cli"
+          "$cli" --version
           verify_architecture "$sqlite_module"
           verify_architecture "$pty_module"
           codesign --verify --deep --strict --verbose=2 "$app"

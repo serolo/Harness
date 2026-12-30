@@ -1,0 +1,193 @@
+use clap::{Parser, Subcommand};
+use harness_protocol::{Failure, Method, Request, VERSION};
+use serde_json::{Value, json};
+use std::{env, process::ExitCode, time::Duration};
+use uuid::Uuid;
+
+#[derive(Parser)]
+#[command(name = "harness", version, about = "Control Harness Desktop")]
+struct Args {
+    /// Desktop profile name, isolated from other profiles
+    #[arg(long, global = true, default_value = "default")]
+    profile: String,
+    /// Do not start Desktop when disconnected
+    #[arg(long, global = true)]
+    no_start: bool,
+    /// Print a single machine-readable response
+    #[arg(long, global = true, conflicts_with = "jsonl")]
+    json: bool,
+    /// Print one compact JSON line per result
+    #[arg(long, global = true)]
+    jsonl: bool,
+    /// Stable ID for idempotent retries of the same operation
+    #[arg(long, global = true)]
+    request_id: Option<String>,
+    /// Maximum wait in seconds (660 for clones, 30 otherwise)
+    #[arg(long, global = true, value_parser = clap::value_parser!(u64).range(1..=3600))]
+    timeout: Option<u64>,
+    #[command(subcommand)]
+    action: Action,
+}
+#[derive(Subcommand)]
+enum Action {
+    /// Check Desktop connectivity and pairing
+    Doctor,
+    /// Request access. Compare the code on stderr with Desktop before approving.
+    Pair {
+        #[arg(long, default_value = "Harness CLI")]
+        label: String,
+        #[arg(long = "scope", default_value = "metadata", value_parser = ["metadata", "register", "remove"])]
+        scopes: Vec<String>,
+        #[arg(long = "project")]
+        projects: Vec<String>,
+        #[arg(long, default_value_t = 86400, value_parser = clap::value_parser!(u64).range(60..=2592000))]
+        expires_in: u64,
+    },
+    /// Manage projects with Desktop approval
+    #[command(subcommand)]
+    Project(Project),
+}
+#[derive(Subcommand)]
+enum Project {
+    /// List projects included in the grant
+    List,
+    /// Read project metadata by ID
+    Get { id: String },
+    /// Register an existing Git repository
+    Add { path: String },
+    /// Clone a remote repository into a new directory
+    Clone { url: String, path: String },
+    /// Remove the registration without deleting repository files
+    Remove { id: String },
+}
+
+fn path_arg(path: String) -> Result<String, Failure> {
+    std::path::absolute(path)
+        .ok()
+        .and_then(|p| p.into_os_string().into_string().ok())
+        .ok_or_else(|| Failure {
+            code: "invalid_request".into(),
+            message: "Invalid project path".into(),
+            retryable: false,
+        })
+}
+impl Action {
+    fn params(self) -> Result<(Method, Value), Failure> {
+        Ok(match self {
+            Self::Doctor => (Method::Doctor, json!({})),
+            Self::Pair {
+                label,
+                scopes,
+                projects,
+                expires_in,
+            } => {
+                let code = format!("{:06}", Uuid::new_v4().as_u128() % 1_000_000);
+                eprintln!("Approve in Harness only if the pairing code matches {code}.");
+                (
+                    Method::Pair,
+                    json!({"label":label,"code":code,"scopes":scopes,"projectIds":projects,"expiresIn":expires_in}),
+                )
+            }
+            Self::Project(project) => match project {
+                Project::List => (Method::ProjectList, json!({})),
+                Project::Get { id } => (Method::ProjectGet, json!({"projectId":id})),
+                Project::Add { path } => (Method::ProjectAdd, json!({"path":path_arg(path)?})),
+                Project::Clone { url, path } => (
+                    Method::ProjectClone,
+                    json!({"url":url,"path":path_arg(path)?}),
+                ),
+                Project::Remove { id } => (Method::ProjectRemove, json!({"projectId":id})),
+            },
+        })
+    }
+}
+
+async fn run(args: Args, id: &str) -> Result<Value, Failure> {
+    let (method, params) = args.action.params()?;
+    let request = Request {
+        version: VERSION,
+        request_id: id.to_owned(),
+        method,
+        params,
+        token: None,
+    };
+    let mut data = harness_client::call(
+        &args.profile,
+        !args.no_start,
+        Duration::from_secs(args.timeout.unwrap_or(if method == Method::ProjectClone {
+            660
+        } else {
+            30
+        })),
+        request,
+    )
+    .await?;
+    if method == Method::Doctor {
+        data["cliVersion"] = json!(env!("CARGO_PKG_VERSION"));
+        data["executable"] = json!(
+            env::current_exe()
+                .ok()
+                .and_then(|p| p.into_os_string().into_string().ok())
+        );
+    }
+    Ok(data)
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    let mut args = Args::try_parse().unwrap_or_else(|err| {
+        let machine=env::args_os().any(|arg|arg=="--json"||arg=="--jsonl");
+        if machine && err.exit_code()==2 {
+            // Clap diagnostics can echo invalid arguments, including secret-looking values.
+            println!("{}", json!({"version":VERSION,"ok":false,"requestId":Uuid::new_v4().to_string(),"error":{"code":"invalid_request","message":"Invalid arguments. See harness --help.","retryable":false}}));
+            std::process::exit(2);
+        }
+        err.exit()
+    });
+    let machine = args.json || args.jsonl;
+    let id = args
+        .request_id
+        .take()
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    match run(args, &id).await {
+        Ok(data) => {
+            if machine {
+                println!(
+                    "{}",
+                    json!({"version":VERSION,"ok":true,"requestId":id,"data":data})
+                )
+            } else if let Some(projects) = data["projects"].as_array() {
+                for p in projects {
+                    println!("{}\t{}", p["projectId"], p["name"])
+                }
+            } else {
+                println!("{data:#}")
+            }
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            let exit = match err.code.as_str() {
+                "invalid_request" | "frame_too_large" => 2,
+                "denied" | "pairing_required" => 3,
+                "not_found" => 4,
+                "conflict" => 5,
+                "timeout" => 6,
+                "unavailable" | "incompatible" | "unsupported_capability" => 7,
+                _ => 1,
+            };
+            if machine {
+                println!(
+                    "{}",
+                    json!({"version":VERSION,"ok":false,"requestId":id,"error":err})
+                )
+            } else {
+                eprintln!(
+                    "Harness: {} (request {})",
+                    err.message.escape_default(),
+                    id.escape_default()
+                )
+            }
+            ExitCode::from(exit)
+        }
+    }
+}

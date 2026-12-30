@@ -11,3 +11,7 @@ on macOS alone must leave the app usable.
 Count unseen notified workspaces once per app session. A focused workspace or
 archive acknowledges only its own badge. Subscribe to nav:deepLink before sending
 nav:workspaceVisible so a click that recreates the window survives renderer startup.
+
+## Local CLI control
+
+Keep the packaged macOS listener opt-in and separate from renderer IPC. Start it after interrupted-chat recovery, close it before DB teardown and exclude E2E or alternate data roots. Keep bearer credentials out of renderer events, logs, persisted grant metadata and process arguments. Recheck grants after approval and before repository writes. Use local-only Git discovery for registration. Preserve existing checkout files on failure or archive. Keep the JSON schemas in contracts/control/v1 and Rust DTOs aligned with server validation. Run the cross-runtime commands in docs/cli/README.md.

@@ -1,0 +1,261 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Harness v1 request",
+  "$defs": {
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+    },
+    "projectId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "doctor"
+        },
+        "params": {
+          "type": "object",
+          "required": [],
+          "properties": {},
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "pair"
+        },
+        "params": {
+          "type": "object",
+          "required": ["label", "code", "scopes", "projectIds", "expiresIn"],
+          "properties": {
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+            },
+            "code": {
+              "type": "string",
+              "pattern": "^[0-9]{6}$"
+            },
+            "scopes": {
+              "type": "array",
+              "items": {
+                "enum": ["metadata", "register", "remove"]
+              },
+              "minItems": 1,
+              "maxItems": 3
+            },
+            "projectIds": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/projectId"
+              },
+              "maxItems": 50
+            },
+            "expiresIn": {
+              "type": "integer",
+              "minimum": 60,
+              "maximum": 2592000
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "project.list"
+        },
+        "params": {
+          "type": "object",
+          "required": [],
+          "properties": {},
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "project.get"
+        },
+        "params": {
+          "type": "object",
+          "required": ["projectId"],
+          "properties": {
+            "projectId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "project.add"
+        },
+        "params": {
+          "type": "object",
+          "required": ["path"],
+          "properties": {
+            "path": {
+              "$ref": "#/$defs/text"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "project.clone"
+        },
+        "params": {
+          "type": "object",
+          "required": ["path", "url"],
+          "properties": {
+            "path": {
+              "$ref": "#/$defs/text"
+            },
+            "url": {
+              "$ref": "#/$defs/text"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "project.remove"
+        },
+        "params": {
+          "type": "object",
+          "required": ["projectId"],
+          "properties": {
+            "projectId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    }
+  ]
+}

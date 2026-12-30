@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Harness v1 socket response",
+  "$defs": {
+    "project": {
+      "type": "object",
+      "required": ["projectId", "name"],
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 4096
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "required": ["version", "requestId", "ok", "data"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": [
+                "host",
+                "features",
+                "instanceId",
+                "version",
+                "paired"
+              ],
+              "properties": {
+                "host": {
+                  "enum": ["tauri", "electron"]
+                },
+                "features": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "instanceId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "version": {
+                  "const": "1"
+                },
+                "paired": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["token", "clientId"],
+              "properties": {
+                "token": {
+                  "type": "string",
+                  "minLength": 32,
+                  "maxLength": 256
+                },
+                "clientId": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "$ref": "#/$defs/project"
+            },
+            {
+              "type": "object",
+              "required": ["projects"],
+              "properties": {
+                "projects": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/project"
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "ok", "error"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "type": "object",
+          "required": ["code", "message", "retryable"],
+          "properties": {
+            "code": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+            },
+            "message": {
+              "type": "string"
+            },
+            "retryable": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  ]
+}

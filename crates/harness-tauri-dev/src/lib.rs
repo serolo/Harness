@@ -1,0 +1,23 @@
+//! Migration adapter for disposable fixtures only. Never supply production projects.
+//! This handler has no desktop dependencies, database access, credentials or mutation API.
+use harness_protocol::{Method, Project, Request, VERSION};
+use serde_json::{Value, json};
+
+/// The caller must pass only the synthetic records in the current fixture grant.
+pub fn respond(request: &Request, granted: &[Project]) -> Value {
+    let failure = |code: &str| json!({"version":VERSION,"requestId":request.request_id,"ok":false,"error":{"code":code,"message":"Unsupported fixture request","retryable":false}});
+    if !request.validate() {
+        return failure("invalid_request");
+    }
+    if request.token.is_some() {
+        return failure("denied");
+    }
+    let data = match request.method {
+        Method::Doctor => {
+            json!({"host":"tauri","instanceId":"disposable","version":"1","paired":false,"features":["doctor","project.list"]})
+        }
+        Method::ProjectList => json!({"projects":granted}),
+        _ => return failure("unsupported_capability"),
+    };
+    json!({"version":VERSION,"requestId":request.request_id,"ok":true,"data":data})
+}

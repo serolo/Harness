@@ -1,3 +1,4 @@
+import type { desktopControl } from '../control/desktop';
 // IPC registration for the MAIN process (README §6.2, phase-0 §3.6).
 //
 // `registerIpc(ctx)` is called once from `src/main/index.ts` (Task 9) after the
@@ -1038,7 +1039,38 @@ function projectNameFromUrl(url: string): string {
   return name.length > 0 ? name : 'project';
 }
 
-async function nextProjectDirectoryName(
+export async function removeInactiveProject(
+  ctx: AppContext,
+  projectId: string,
+  check?: () => void,
+): Promise<void> {
+  assertProjectId(projectId);
+  const projects = new ProjectsRepo(ctx.db);
+  const project = await projects.getById(projectId);
+  if (project === null) {
+    throw new AppError('not_found', 'project not found', {
+      projectId: projectId,
+    });
+  }
+  const workspaces = await new WorkspacesRepo(ctx.db).listByProject(projectId);
+  const activeWorkspaceCount = workspaces.filter(
+    (workspace) => workspace.status !== 'archived',
+  ).length;
+  if (activeWorkspaceCount > 0) {
+    throw new AppError(
+      'conflict',
+      `archive ${activeWorkspaceCount} active workspace${activeWorkspaceCount === 1 ? '' : 's'} before removing this project`,
+      { projectId: projectId, activeWorkspaceCount },
+    );
+  }
+  check?.();
+  if (!(await projects.archive(projectId))) {
+    throw new AppError('not_found', 'project not found', {
+      projectId: projectId,
+    });
+  }
+}
+export async function nextProjectDirectoryName(
   projects: ProjectsRepo,
   projectName: string,
 ): Promise<string> {
@@ -2404,10 +2436,19 @@ function registerStreamControl(ctx: AppContext): void {
 export function registerIpc(
   ctx: AppContext,
   onNavReady?: (sender: IpcMainInvokeEvent['sender']) => void,
+  control?: ReturnType<typeof desktopControl>,
 ): void {
   // Test contexts can intentionally be partial; overwrite on every registration so a
   // prior test/window cannot retain a stale reporting service.
   ipcTelemetry = ctx.telemetry;
+  handle('control:manage', async (req) => {
+    if (!control)
+      throw new AppError(
+        'invalid_input',
+        'CLI control is unavailable for this profile.',
+      );
+    return control.manage(req);
+  });
   handle('nav:workspaceVisible', async (id, event) => {
     if (id !== null && (typeof id !== 'string' || !id || id.length > 256)) {
       throw new AppError('invalid_input', 'Invalid workspace ID');
@@ -2590,34 +2631,9 @@ export function registerIpc(
 
   // project:remove — soft-remove an inactive project. Repository files and durable
   // workspace/chat history remain untouched; live workspaces must be archived first.
-  handle('project:remove', async (req) => {
-    assertProjectId(req.projectId);
-    const projects = new ProjectsRepo(ctx.db);
-    const project = await projects.getById(req.projectId);
-    if (project === null) {
-      throw new AppError('not_found', 'project not found', {
-        projectId: req.projectId,
-      });
-    }
-    const workspaces = await new WorkspacesRepo(ctx.db).listByProject(
-      req.projectId,
-    );
-    const activeWorkspaceCount = workspaces.filter(
-      (workspace) => workspace.status !== 'archived',
-    ).length;
-    if (activeWorkspaceCount > 0) {
-      throw new AppError(
-        'conflict',
-        `archive ${activeWorkspaceCount} active workspace${activeWorkspaceCount === 1 ? '' : 's'} before removing this project`,
-        { projectId: req.projectId, activeWorkspaceCount },
-      );
-    }
-    if (!(await projects.archive(req.projectId))) {
-      throw new AppError('not_found', 'project not found', {
-        projectId: req.projectId,
-      });
-    }
-  });
+  handle('project:remove', async (req) =>
+    removeInactiveProject(ctx, req.projectId),
+  );
 
   // project:listBranches — refresh origin refs first, then list all local + origin
   // branches that can be used as workspace base refs.

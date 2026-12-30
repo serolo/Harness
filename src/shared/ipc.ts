@@ -1505,3 +1505,20 @@ export interface TerminalActionInfo {
   /** Saved groups, in project settings. Lifecycle actions never have groups. */
   groups?: string[];
 }
+
+export interface ControlStatus {
+  enabled: boolean;
+  installed: boolean;
+  clients: { clientId: string; label: string; expiresAt: number }[];
+}
+export interface Commands {
+  'control:manage': {
+    req:
+      | { action: 'status' | 'enable' | 'disable' | 'install' | 'uninstall' }
+      | { action: 'revoke'; clientId: string };
+    res: ControlStatus;
+  };
+}
+export interface Events {
+  'control:projectsChanged': null;
+}

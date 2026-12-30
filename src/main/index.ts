@@ -94,6 +94,8 @@ import { PricingService } from './billing/pricing';
 import { SecretStore } from './integrations/secrets';
 import { PrWorkflow } from './integrations/github/pr';
 import { IntegrationsRepo } from './db/repos/integrations';
+import { desktopControl } from './control/desktop';
+import { controlProjects } from './control/projects';
 import { ProjectsRepo } from './db/repos/projects';
 import { WorkspacesRepo } from './db/repos/workspaces';
 import * as naming from './workspace/naming';
@@ -105,6 +107,8 @@ import type { AppContext } from './context';
 import {
   consumeDevelopmentResetRequest,
   registerIpc,
+  removeInactiveProject,
+  nextProjectDirectoryName,
   focusRefreshWorkspaceIds,
 } from './ipc/register';
 import { resolveDeepLink, WorkspaceLinkRouter } from './deeplink';
@@ -1230,10 +1234,30 @@ if (!gotSingleInstanceLock) {
 
     const ctx = await createAppContext();
     appContext = ctx;
+    const control =
+      process.platform === 'darwin' &&
+      app.isPackaged &&
+      !isE2E &&
+      !process.env['AGENTAPP_USER_DATA']
+        ? desktopControl(
+            controlProjects(
+              ctx,
+              (id, check) => removeInactiveProject(ctx, id, check),
+              nextProjectDirectoryName,
+              () =>
+                emitAll(
+                  BrowserWindow.getAllWindows().map((w) => w.webContents),
+                  'control:projectsChanged',
+                  null,
+                ),
+            ),
+          )
+        : undefined;
     registerShutdown(
       app,
       async () => {
         appContext = undefined;
+        control?.close();
         await shutdown(ctx);
       },
       (err) =>
@@ -1241,9 +1265,16 @@ if (!gotSingleInstanceLock) {
           `[shutdown] teardown failed: ${sanitizeErrorMessage(err)}`,
         ),
     );
-    registerIpc(ctx, (sender) => {
-      linkRouter.ready((target) => emitAll([sender], 'nav:deepLink', target));
-    });
+    registerIpc(
+      ctx,
+      (sender) => {
+        linkRouter.ready((target) => emitAll([sender], 'nav:deepLink', target));
+      },
+      control,
+    );
+    await control
+      ?.start()
+      .catch(() => logger.warn('[startup] CLI unavailable'));
     logger.info('[startup] IPC registered');
 
     await ctx.metaHarness.recover().catch((err) => {

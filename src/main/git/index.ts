@@ -895,7 +895,7 @@ export class GitService {
     originUrl: string,
     destPath: string,
     onProgress?: (p: CloneProgress) => void,
-    opts: { signal?: AbortSignal } = {},
+    opts: { signal?: AbortSignal; httpsOnly?: boolean } = {},
   ): Promise<string> {
     const args = ['clone', '--progress', originUrl, destPath];
 
@@ -904,7 +904,12 @@ export class GitService {
       // one-liner because we need to attach a stderr listener BEFORE awaiting
       // the process exit.  execa v9 returns the child-process object directly
       // when called without await — we attach the listener then await.
-      const cp = gitExeca(args, { cancelSignal: opts.signal });
+      const cp = gitExeca(args, {
+        cancelSignal: opts.signal,
+        ...(opts.httpsOnly
+          ? { env: { GIT_ALLOW_PROTOCOL: 'https', GIT_TERMINAL_PROMPT: '0' } }
+          : {}),
+      });
 
       if (onProgress !== undefined) {
         cp.stderr?.on('data', (buf: Buffer | string) => {
@@ -931,7 +936,10 @@ export class GitService {
    * - Origin URL: `git remote get-url origin` (tolerates "no remote" → `''`).
    * - Default branch: resolved via {@link defaultBranch}.
    */
-  async open(repoPath: string): Promise<RepoInfo> {
+  async open(
+    repoPath: string,
+    options: { localOnly?: boolean } = {},
+  ): Promise<RepoInfo> {
     // Confirm it is actually a git repository.
     try {
       await gitExeca(['-C', repoPath, 'rev-parse', '--git-dir']);
@@ -961,7 +969,28 @@ export class GitService {
       // Non-zero exit = no remote configured; keep originUrl as ''.
     }
 
-    const branch = await this.defaultBranch(repoPath);
+    // External registration must never probe a repository-defined remote.
+    const branch = options.localOnly
+      ? await gitExeca([
+          '-C',
+          repoPath,
+          'symbolic-ref',
+          '--short',
+          'refs/remotes/origin/HEAD',
+        ])
+          .then((result) => result.stdout.trim().replace(/^origin\//, ''))
+          .catch(async () =>
+            (
+              await gitExeca([
+                '-C',
+                repoPath,
+                'symbolic-ref',
+                '--short',
+                'HEAD',
+              ])
+            ).stdout.trim(),
+          )
+      : await this.defaultBranch(repoPath);
 
     return { originUrl, defaultBranch: branch };
   }

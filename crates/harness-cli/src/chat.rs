@@ -141,12 +141,3 @@ fn invalid(message: &str) -> Failure {
         retryable: false,
     }
 }
-
-#[derive(Subcommand)]
-pub enum Session {
-    /// Check a live or persisted turn
-    Status {
-        #[arg(long)]
-        turn: String,
-    },
-}

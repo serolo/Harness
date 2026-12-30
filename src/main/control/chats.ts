@@ -10,6 +10,7 @@ import { ChatContextsRepo } from '../db/repos/chatContexts';
 import { TurnsRepo } from '../db/repos/turns';
 import { startManualTurn } from '../harness/startManualTurn';
 import { chatMethods } from './chatProtocol';
+import { sessionSnapshot } from './sessionOps';
 
 type MakeSink = (
   workspaceId: string,
@@ -77,6 +78,7 @@ export function createChatOperations(
     projectIds: string[],
     approve: (detail: string) => Promise<boolean>,
     check: (projectId?: string) => void = () => {},
+    question?: { turnId: string; questionId: string },
   ) => {
     if (!Object.hasOwn(chatMethods, method)) throw new Error('invalid_input');
     const parsed =
@@ -103,6 +105,19 @@ export function createChatOperations(
       last?: number;
       cursor?: string;
     };
+    if (method === 'session.status' && turnId) {
+      const snapshot = await sessionSnapshot(ctx, turnId, projectIds, check);
+      // Metadata grants expose status and identifiers only. Usage requires observe.
+      return {
+        turnId,
+        workspaceId: snapshot.workspaceId,
+        ...(snapshot.chatId ? { chatId: snapshot.chatId } : {}),
+        status: snapshot.status,
+        ...('questionId' in snapshot && snapshot.questionId
+          ? { questionId: snapshot.questionId }
+          : {}),
+      };
+    }
     const source = turnId ? await turns.visibleChatTurn(turnId) : null;
     const target = chatId ?? source?.contextId;
     const chat = target ? await chats.get(target) : null;
@@ -189,15 +204,6 @@ export function createChatOperations(
         source.contextId !== chat.id
       )
         throw new Error('not_found');
-      if (method === 'session.status') {
-        const active = ctx.harness.getContextActiveTurnId(ws.id, chat.id);
-        return {
-          turnId,
-          chatId: chat.id,
-          workspaceId: ws.id,
-          status: active === turnId ? 'running' : source.status,
-        };
-      }
       if (
         source.status !== 'completed' ||
         !source.sessionId ||
@@ -225,6 +231,8 @@ export function createChatOperations(
       });
     }
     const previous = await latest(chat);
+    if (question && previous?.id !== question.turnId)
+      throw new Error('conflict');
     if (method === 'chat.get') return summary(chat, previous);
     if (method === 'chat.rename' && name) {
       await confirm('Rename to ' + name);
@@ -290,11 +298,13 @@ export function createChatOperations(
           attachments: [],
           sessionId: previous?.sessionId ?? chat.initialSessionId ?? null,
           forkSession: chat.forkSession,
+          ...(question ? { questionSourceTurnId: question.turnId } : {}),
         },
         ctx,
         sink,
         {
           check,
+          questionId: question?.questionId,
           revalidate: async () => {
             await revalidate();
             await verifyTurn();

@@ -47,7 +47,8 @@ export const accepted = z.object({ turnId: id }).strict();
 export const chatResponses = {
   'chat.list': z.object({ chats: z.array(chatResult) }),
   'session.status': accepted.extend({
-    chatId: id,
+    chatId: id.optional(),
+    questionId: clean(180).optional(),
     workspaceId: id,
     status: id,
   }),

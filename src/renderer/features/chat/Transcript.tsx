@@ -26,6 +26,7 @@ import { TurnDivider } from './TurnDivider';
 import { LimitResumeOffer } from './LimitResumeOffer';
 import { UserMessage } from './UserMessage';
 import { UserAttachments } from './UserAttachments';
+import { conversationalQuestions } from '@shared/questionAnswers';
 import { recoverQuestions } from './recoverQuestions';
 import { QuestionCard } from './QuestionCard';
 import { PermissionCard } from './PermissionCard';
@@ -952,9 +953,11 @@ function renderEvents(
   );
   let segmentStart = 0;
   const finalTextIndex = lastVisibleTextIndex(events);
-  const recoverProse = !events.some(
-    (event) => event.kind === 'question_request',
-  );
+  const group = conversationalQuestions(events, true, 'desktop');
+  const recoverProse = group?.inferred === true;
+  const lastQuestion = events
+    .map((event) => event.kind)
+    .lastIndexOf('question_request');
 
   function renderActivitySegment(start: number, end: number): void {
     if (start >= end) return;
@@ -1076,7 +1079,7 @@ function renderEvents(
       keyPrefix,
       toolResults.get(index),
       onOpenFile,
-      onAnswerQuestion,
+      group && index === lastQuestion ? onAnswerQuestion : undefined,
       questionDisabled,
       knowledgeSearchPositions.get(index),
       historicalKnowledgeSearchQueryByIndex.get(index),
@@ -1216,7 +1219,7 @@ export function Transcript({
                   turn.turnId,
                   workspaceId,
                   openTurnFile,
-                  index === turns.length - 1 && turn.status !== 'streaming'
+                  index === turns.length - 1 && turn.status === 'completed'
                     ? onAnswerQuestion
                     : undefined,
                   isBusy || turn.status === 'streaming',

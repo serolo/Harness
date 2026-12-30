@@ -106,9 +106,143 @@ describe.skipIf(process.platform === 'win32')(
       });
       expect(chats).toHaveBeenCalledTimes(1);
     });
+    const task = {
+      taskId: 't1',
+      workspaceId: 'w1',
+      status: 'running',
+      runId: 'r1',
+    };
+    const controls = vi.fn<
+      NonNullable<Parameters<typeof createControlServer>[0]['actions']>
+    >(async (method, _params, _ids, confirm, check) => {
+      check('p1');
+      if (method === 'task.list') return { tasks: [task] };
+      if (method === 'task.status') return task;
+      if (method === 'question.list') return { questions: [] };
+      await confirm('Control');
+      return method === 'task.run' ? task : { turnId: 'turn-1' };
+    });
     function host() {
-      return createControlServer({ dir, approve, projects, workspaces, chats });
+      return createControlServer({
+        dir,
+        approve,
+        projects,
+        workspaces,
+        chats,
+        actions: controls,
+        questions: controls,
+        snapshot: async (scope, key, _ids, check) => {
+          check('p1');
+          return {
+            workspaceId: 'w1',
+            status: 'running',
+            ...(scope === 'session' ? { turnId: key } : {}),
+          };
+        },
+      });
     }
+    it('keeps creation observation private to the paired creator', async () => {
+      const grants = { ...pair, scopes: ['workspace', 'observe'] };
+      const { token } = (await request('pair', grants)).data!;
+      const other = (await request('pair', grants)).data!;
+      const operationId = 'create-private';
+      expect(
+        await request(
+          'workspace.create',
+          { projectId: 'p1', base: 'main', setup: [] },
+          token,
+          operationId,
+        ),
+      ).toMatchObject({ ok: true });
+      expect(
+        await request('operation.watch', { operationId }, token),
+      ).toMatchObject({
+        ok: true,
+        data: {
+          done: true,
+          events: [{ type: 'terminal', workspaceId: 'w1', operationId }],
+        },
+      });
+      expect(
+        await request('operation.watch', { operationId }, other.token),
+      ).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    });
+    it('requires observe and checks project access on every watch', async () => {
+      const basic = (await request('pair', pair)).data!;
+      const observer = (
+        await request('pair', { ...pair, scopes: ['observe', 'remove'] })
+      ).data!;
+      for (const [method, params] of [
+        ['session.watch', { turnId: 'turn-1' }],
+        ['session.wait', { turnId: 'turn-1' }],
+        ['workspace.watch', { workspaceId: 'w1' }],
+      ] as const) {
+        expect(await request(method, params, basic.token)).toMatchObject({
+          ok: false,
+          error: { code: 'denied' },
+        });
+        expect(await request(method, params, observer.token)).toMatchObject({
+          ok: true,
+          data: {
+            done: false,
+            events: [{ type: 'snapshot', workspaceId: 'w1', ...params }],
+          },
+        });
+      }
+      await request('project.remove', { projectId: 'p1' }, observer.token);
+      expect(
+        await request('session.watch', { turnId: 'turn-1' }, observer.token),
+      ).toMatchObject({ ok: false, error: { code: 'denied' } });
+    });
+    it('separates task and question inspection from execution', async () => {
+      const { token } = (
+        await request('pair', { ...pair, scopes: ['tasks', 'questions'] })
+      ).data!;
+      expect(
+        await request('task.list', { workspaceId: 'w1' }, token),
+      ).toMatchObject({ ok: true, data: { tasks: [task] } });
+      expect(
+        await request('task.status', { taskId: 't1' }, token),
+      ).toMatchObject({ ok: true, data: task });
+      expect(
+        await request('question.list', { chatId: 'c1' }, token),
+      ).toMatchObject({ ok: true, data: { questions: [] } });
+    });
+    it.each([
+      ['session.stop', 'stop', 'finish', { turnId: 'turn-1' }],
+      ['session.finish', 'finish', 'stop', { turnId: 'turn-1' }],
+      ['task.run', 'run', 'tasks', { taskId: 't1' }],
+      [
+        'question.answer',
+        'answer',
+        'questions',
+        {
+          questionId: 'q1.turn-1.' + 'a'.repeat(32),
+          answers: [{ choices: [0] }],
+        },
+      ],
+    ] as const)(
+      'gates %s independently and replays one approved result',
+      async (method, grant, wrong, params) => {
+        const denied = (await request('pair', { ...pair, scopes: [wrong] }))
+          .data!;
+        expect(await request(method, params, denied.token)).toMatchObject({
+          ok: false,
+          error: { code: 'denied' },
+        });
+        expect(controls).not.toHaveBeenCalled();
+        const { token } = (await request('pair', { ...pair, scopes: [grant] }))
+          .data!;
+        const run = () => request(method, params, token, 'mutation');
+        const first = await run();
+        expect(first).toMatchObject({
+          ok: true,
+          data: method === 'task.run' ? task : { turnId: 'turn-1' },
+        });
+        expect(await run()).toEqual(first);
+        expect(controls).toHaveBeenCalledTimes(1);
+      },
+    );
     function send(body: string): Promise<Reply> {
       return new Promise((resolve, reject) => {
         const socket = createConnection(join(dir, 'default.sock'));
@@ -152,6 +286,7 @@ describe.skipIf(process.platform === 'win32')(
       projects.mockClear();
       workspaces.mockReset();
       chats.mockClear();
+      controls.mockClear();
       server = host();
       expect(server.status().enabled).toBe(false);
       await server.enable();
@@ -431,6 +566,7 @@ describe.skipIf(process.platform === 'win32')(
       });
       workspaces.mockReset();
       chats.mockClear();
+      controls.mockClear();
       for (const [method, params] of [
         ['workspace.archive', ids],
         ['workspace.list', { projectId: 'p2' }],

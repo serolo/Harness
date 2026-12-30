@@ -10,6 +10,7 @@ import { MODEL_PATTERN } from '@shared/tasks';
 import { AppError } from '../error';
 import type { AppContext } from '../context';
 import { TurnsRepo } from '../db/repos/turns';
+import { claimQuestion, recordAnswer } from './questionClaims';
 import { ChatContextsRepo } from '../db/repos/chatContexts';
 
 const REASONING_EFFORTS = new Set<ReasoningEffort>([
@@ -66,7 +67,7 @@ export async function startManualTurn(
   arg: TurnStartArg,
   ctx: AppContext,
   sink: StreamSink<TurnStreamChunk>,
-  guard?: { revalidate(): Promise<void>; check(): void },
+  guard?: { revalidate(): Promise<void>; check(): void; questionId?: string },
 ): Promise<string> {
   let preparedOpts: StartTurnOpts | undefined;
   let turnAccepted = false;
@@ -176,6 +177,17 @@ export async function startManualTurn(
     if (arg.forkSession === true && contextId === undefined) {
       throw new AppError('conflict', 'forking requires a chat context');
     }
+    if (
+      arg.questionSourceTurnId !== undefined &&
+      (typeof arg.questionSourceTurnId !== 'string' ||
+        !arg.questionSourceTurnId ||
+        !contextId ||
+        forkSession)
+    )
+      throw new AppError(
+        'invalid_input',
+        'Question answers require a manual chat and source turn.',
+      );
     const opts = await ctx.turnPreparation.prepareTurn(
       workspace,
       {
@@ -284,6 +296,17 @@ export async function startManualTurn(
     }
 
     guard?.check();
+    const questionId =
+      arg.questionSourceTurnId && contextId
+        ? await claimQuestion(
+            ctx,
+            arg.workspaceId,
+            contextId,
+            arg.questionSourceTurnId,
+            guard?.questionId,
+          )
+        : undefined;
+    guard?.check();
     const handle =
       contextId === undefined
         ? await ctx.harness.startTurn(
@@ -331,6 +354,7 @@ export async function startManualTurn(
       sink.end();
     }
 
+    if (questionId && turnId) await recordAnswer(ctx, questionId, turnId);
     return turnId;
   } catch (error) {
     if (!turnAccepted) ctx.turnPreparation.discard(preparedOpts);

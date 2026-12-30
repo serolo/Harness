@@ -91,6 +91,198 @@
         }
       },
       "additionalProperties": false
+    },
+    "task": {
+      "type": "object",
+      "required": ["taskId", "workspaceId", "status"],
+      "properties": {
+        "taskId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "turnId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "additionalProperties": false
+    },
+    "question": {
+      "type": "object",
+      "required": ["questionId", "turnId", "chatId", "inferred", "items"],
+      "properties": {
+        "questionId": {
+          "type": "string",
+          "pattern": "^q1\\.[a-zA-Z0-9_:-]{1,128}\\.[a-f0-9]{32}$"
+        },
+        "turnId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "chatId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "inferred": {
+          "type": "boolean"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["question", "multiSelect", "options"],
+            "properties": {
+              "question": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "header": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "multiSelect": {
+                "type": "boolean"
+              },
+              "options": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["label"],
+                  "properties": {
+                    "label": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4096
+                    },
+                    "description": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4096
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "minItems": 0,
+                "maxItems": 32
+              }
+            },
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "maxItems": 32
+        }
+      },
+      "additionalProperties": false
+    },
+    "event": {
+      "type": "object",
+      "required": ["version", "instanceId", "cursor", "sequence", "type"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "instanceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "chatId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "turnId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "stage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "questionId": {
+          "type": "string",
+          "pattern": "^q1\\.[a-zA-Z0-9_:-]{1,128}\\.[a-f0-9]{32}$"
+        },
+        "usage": {
+          "type": "object",
+          "properties": {
+            "inputTokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "outputTokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "cachedInputTokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "cacheWriteInputTokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "costMicros": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
     }
   },
   "oneOf": [
@@ -221,8 +413,12 @@
             },
             {
               "type": "object",
-              "required": ["turnId", "chatId", "workspaceId", "status"],
+              "required": ["turnId", "workspaceId", "status"],
+              "if": { "properties": { "status": { "const": "needs_input" } } },
+              "then": { "required": ["chatId", "questionId"] },
+              "else": { "not": { "required": ["questionId"] } },
               "properties": {
+                "questionId": { "$ref": "#/$defs/event/properties/questionId" },
                 "turnId": {
                   "type": "string",
                   "minLength": 1,
@@ -288,6 +484,61 @@
                   "minLength": 1,
                   "maxLength": 512,
                   "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "$ref": "#/$defs/task"
+            },
+            {
+              "type": "object",
+              "required": ["tasks"],
+              "properties": {
+                "tasks": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/task"
+                  },
+                  "minItems": 0
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["questions"],
+              "properties": {
+                "questions": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/question"
+                  },
+                  "minItems": 0,
+                  "maxItems": 1
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["events", "cursor", "done"],
+              "properties": {
+                "events": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/event"
+                  },
+                  "minItems": 0,
+                  "maxItems": 130
+                },
+                "cursor": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "done": {
+                  "type": "boolean"
                 }
               },
               "additionalProperties": false

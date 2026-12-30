@@ -233,7 +233,9 @@ export class TurnsRepo {
   }
 
   /** Reverted, orphaned and scheduler turns have no public chat identity. */
-  async visibleChatTurn(turnId: string): Promise<TurnRecord | null> {
+  async visibleChatTurn(
+    turnId: string,
+  ): Promise<(TurnRecord & { cacheWriteInputTokens?: number }) | null> {
     const row = await this.db
       .selectFrom('turns')
       .selectAll()
@@ -241,7 +243,38 @@ export class TurnsRepo {
       .where('context_id', 'is not', null)
       .where('reverted_at', 'is', null)
       .executeTakeFirst();
-    return row ? rowToTurn(row) : null;
+    if (!row) return null;
+    const turn = rowToTurn(row);
+    return row.cache_write_input_tokens == null
+      ? turn
+      : { ...turn, cacheWriteInputTokens: row.cache_write_input_tokens };
+  }
+
+  /** A missing chat context alone doesn't prove a scheduler owns the turn.
+   * Closed chats, unowned rows and superseded task runs stay private. */
+  async visibleTaskTurn(turnId: string) {
+    const row = await this.db
+      .selectFrom('turns')
+      .innerJoin('scheduled_tasks as task', (join) =>
+        join
+          .onRef('task.turn_id', '=', 'turns.id')
+          .onRef('task.workspace_id', '=', 'turns.workspace_id'),
+      )
+      .selectAll('turns')
+      .select('task.id as taskId')
+      .where('turns.id', '=', turnId)
+      .where('turns.context_id', 'is', null)
+      .where('turns.reverted_at', 'is', null)
+      .where('task.meta_run_id', 'is', null)
+      .executeTakeFirst();
+    if (!row) return null;
+    return {
+      taskId: row.taskId,
+      turn: {
+        ...rowToTurn(row),
+        cacheWriteInputTokens: row.cache_write_input_tokens ?? undefined,
+      },
+    };
   }
 
   /** Fetch a turn by id (with `events: []`), or `null` if none exists. */

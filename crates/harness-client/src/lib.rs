@@ -321,6 +321,17 @@ async fn exchange(
         | Method::ChatHistory
         | Method::ChatSend
         | Method::SessionStatus => chat_response(&request, data),
+        Method::SessionWatch
+        | Method::SessionWait
+        | Method::WorkspaceWatch
+        | Method::OperationWatch => watch_page(&request, data),
+        Method::QuestionList
+        | Method::QuestionAnswer
+        | Method::SessionFinish
+        | Method::SessionStop
+        | Method::TaskList
+        | Method::TaskStatus
+        | Method::TaskRun => action_response(&request, data),
         _ => checked::<Project>(data),
     }
 }
@@ -368,7 +379,23 @@ fn chat_response(request: &Request, data: Value) -> Result<Value, Failure> {
         }
         Method::ChatSend => id(&result["turnId"]),
         Method::SessionStatus => {
-            chat(&result) && result["turnId"] == p["turnId"] && id(&result["status"])
+            let pending = result["status"] == "needs_input";
+            let valid_question = match result.get("questionId") {
+                Some(value) => {
+                    pending
+                        && chat(&result)
+                        && value.as_str().is_some_and(|q| {
+                            harness_protocol::valid_question_id(q)
+                                && q.split('.').nth(1) == p["turnId"].as_str()
+                        })
+                }
+                None => !pending,
+            };
+            valid_question
+                && result["turnId"] == p["turnId"]
+                && id(&result["workspaceId"])
+                && result.get("chatId").is_none_or(id)
+                && id(&result["status"])
         }
         Method::ChatCreate => chat(&result) && result["workspaceId"] == p["workspaceId"],
         Method::ChatFork => chat(&result) && result["chatId"] != p["chatId"],
@@ -454,7 +481,10 @@ async fn send(
                     error.code != "conflict"
                         || !matches!(
                             request.method,
-                            Method::ChatSend | Method::ChatFork | Method::ChatClose
+                            Method::ChatSend
+                                | Method::ChatFork
+                                | Method::ChatClose
+                                | Method::QuestionAnswer
                         )
                         || !harness_protocol::valid_request_id(turn)
                         || request.token.as_ref().is_some_and(|t| turn.contains(t))
@@ -496,4 +526,100 @@ pub async fn call(
                 "Request timed out. Check its status before retrying.",
             )
         })?
+}
+
+fn valid_id(value: &str) -> bool {
+    harness_protocol::valid_text(value) && value.encode_utf16().count() <= 128
+}
+
+fn action_response(request: &Request, data: Value) -> Result<Value, Failure> {
+    use harness_protocol::{Accepted, Questions, Task, Tasks};
+    let target = &request.params;
+    let valid_task = |task: &Task| {
+        valid_id(&task.task_id)
+            && valid_id(&task.workspace_id)
+            && valid_id(&task.status)
+            && task.run_id.as_deref().is_none_or(valid_id)
+            && task.turn_id.as_deref().is_none_or(valid_id)
+    };
+    let valid = match request.method {
+        Method::TaskList => {
+            let list: Tasks = serde_json::from_value(data.clone()).map_err(|_| invalid())?;
+            list.tasks
+                .iter()
+                .all(|task| valid_task(task) && task.workspace_id == target["workspaceId"])
+        }
+        Method::TaskRun | Method::TaskStatus => {
+            let task: Task = serde_json::from_value(data.clone()).map_err(|_| invalid())?;
+            valid_task(&task) && task.task_id == target["taskId"]
+        }
+        Method::QuestionList => {
+            let list: Questions = serde_json::from_value(data.clone()).map_err(|_| invalid())?;
+            list.questions.len() <= 1
+                && list.questions.iter().all(|q| {
+                    q.chat_id == target["chatId"]
+                        && valid_id(&q.turn_id)
+                        && harness_protocol::valid_question_id(&q.question_id)
+                        && q.question_id.starts_with(&format!("q1.{}.", q.turn_id))
+                        && (!q.inferred || target["includeInferred"] == true)
+                        && (1..=32).contains(&q.items.len())
+                        && q.items.iter().all(|i| i.options.len() <= 32)
+                })
+        }
+        _ => {
+            let accepted: Accepted = serde_json::from_value(data.clone()).map_err(|_| invalid())?;
+            valid_id(&accepted.turn_id)
+                && (request.method == Method::QuestionAnswer
+                    || accepted.turn_id == target["turnId"])
+        }
+    };
+    valid.then_some(data).ok_or_else(invalid)
+}
+
+// A page is validated as a unit before the first event is sent to stdout.
+// In particular a resumed cursor must not change the requested target.
+fn watch_page(request: &Request, data: Value) -> Result<Value, Failure> {
+    use harness_protocol::WatchPage;
+    let page: WatchPage = serde_json::from_value(data.clone()).map_err(|_| invalid())?;
+    let cursor = |s: &str| s.len() <= 80 && harness_protocol::valid_text(s);
+    if !cursor(&page.cursor) || page.events.len() > 130 {
+        return Err(invalid());
+    }
+    for event in page.events {
+        let scope = match request.method {
+            Method::WorkspaceWatch => (&event.workspace_id, "workspaceId"),
+            Method::OperationWatch => (&event.operation_id, "operationId"),
+            _ => (&event.turn_id, "turnId"),
+        };
+        if event.version != VERSION
+            || !valid_id(&event.instance_id)
+            || !valid_id(&event.r#type)
+            || !cursor(&event.cursor)
+            || scope
+                .0
+                .as_ref()
+                .is_none_or(|id| *id != request.params[scope.1])
+            || [
+                &event.workspace_id,
+                &event.chat_id,
+                &event.turn_id,
+                &event.operation_id,
+                &event.status,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|s| !valid_id(s))
+            || event
+                .stage
+                .as_ref()
+                .is_some_and(|s| s.encode_utf16().count() > 160)
+            || event
+                .question_id
+                .as_deref()
+                .is_some_and(|q| !harness_protocol::valid_question_id(q))
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(data)
 }

@@ -84,11 +84,18 @@
                   "archive",
                   "chat",
                   "history",
-                  "submit"
+                  "submit",
+                  "observe",
+                  "stop",
+                  "finish",
+                  "questions",
+                  "answer",
+                  "tasks",
+                  "run"
                 ]
               },
               "minItems": 1,
-              "maxItems": 9
+              "maxItems": 16
             },
             "projectIds": {
               "type": "array",
@@ -834,6 +841,424 @@
           "properties": {
             "turnId": {
               "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "session.wait"
+        },
+        "params": {
+          "type": "object",
+          "required": ["turnId"],
+          "properties": {
+            "turnId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "cursor": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "session.watch"
+        },
+        "params": {
+          "type": "object",
+          "required": ["turnId"],
+          "properties": {
+            "turnId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "cursor": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "workspace.watch"
+        },
+        "params": {
+          "type": "object",
+          "required": ["workspaceId"],
+          "properties": {
+            "workspaceId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "cursor": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "operation.watch"
+        },
+        "params": {
+          "type": "object",
+          "required": ["operationId"],
+          "properties": {
+            "operationId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "cursor": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "session.stop"
+        },
+        "params": {
+          "type": "object",
+          "required": ["turnId"],
+          "properties": {
+            "turnId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "session.finish"
+        },
+        "params": {
+          "type": "object",
+          "required": ["turnId"],
+          "properties": {
+            "turnId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "task.run"
+        },
+        "params": {
+          "type": "object",
+          "required": ["taskId"],
+          "properties": {
+            "taskId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "task.status"
+        },
+        "params": {
+          "type": "object",
+          "required": ["taskId"],
+          "properties": {
+            "taskId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "task.list"
+        },
+        "params": {
+          "type": "object",
+          "required": ["workspaceId"],
+          "properties": {
+            "workspaceId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "question.list"
+        },
+        "params": {
+          "type": "object",
+          "required": ["chatId"],
+          "properties": {
+            "chatId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "includeInferred": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "question.answer"
+        },
+        "params": {
+          "type": "object",
+          "required": ["questionId", "answers"],
+          "properties": {
+            "questionId": {
+              "type": "string",
+              "pattern": "^q1\\.[a-zA-Z0-9_:-]{1,128}\\.[a-f0-9]{32}$"
+            },
+            "includeInferred": {
+              "type": "boolean"
+            },
+            "answers": {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": ["text"],
+                    "properties": {
+                      "text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4096
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": ["choices"],
+                    "properties": {
+                      "choices": {
+                        "type": "array",
+                        "items": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 31
+                        },
+                        "minItems": 1,
+                        "maxItems": 32,
+                        "uniqueItems": true
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "minItems": 1,
+              "maxItems": 32
             }
           },
           "additionalProperties": false

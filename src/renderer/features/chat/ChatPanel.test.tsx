@@ -2783,6 +2783,7 @@ describe('ChatPanel reconstruction', () => {
     await waitFor(() => expect(api.stream).toHaveBeenCalled());
     expect(api.stream.mock.calls[0]?.[1]).toMatchObject({
       prompt: 'PostgreSQL',
+      questionSourceTurnId: 't-direct-question',
       sessionId: 'sess-question',
       mode: 'plan',
     });

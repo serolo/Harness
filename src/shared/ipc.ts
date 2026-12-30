@@ -1546,3 +1546,8 @@ export interface Events {
     | { kind: 'ended'; failed: boolean }
   );
 }
+
+export interface TurnStartArg {
+  /** Source of a submitted question card. Revalidated in main before launch. */
+  questionSourceTurnId?: string;
+}

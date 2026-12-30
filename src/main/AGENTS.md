@@ -15,3 +15,9 @@ nav:workspaceVisible so a click that recreates the window survives renderer star
 ## Local CLI control
 
 Keep the packaged macOS listener opt-in and separate from renderer IPC. Start it after interrupted-chat recovery, close it before DB teardown and exclude E2E or alternate data roots. Keep bearer credentials out of renderer events, logs, persisted grant metadata and process arguments. Recheck grants after approval and before repository writes. Use local-only Git discovery for registration. Preserve existing checkout files on failure or archive. Keep the JSON schemas in contracts/control/v1 and Rust DTOs aligned with server validation. Run the cross-runtime commands in docs/cli/README.md.
+
+### Local control monitoring
+
+Keep observer data limited to validated metadata. Register the target before reading durable state, bind each cursor to its channel epoch, and recover evicted history with a fresh snapshot. Polling must recheck the paired client's project grant and must never acknowledge Desktop notifications or cancel work on disconnect. Creation watches use the originating client's request ledger. Keep stop and finish scoped to the exact manual turn and route saved task runs through scheduler claims.
+
+Use the same session snapshot for status, wait and watch. Only report `needs_input` for the latest eligible, unclaimed structured question. Metadata responses omit usage. A contextless turn is observable only while a saved non-meta task in that workspace points to it. Verify the association again after finalization. Never use this exception for chat history, stop or finish.

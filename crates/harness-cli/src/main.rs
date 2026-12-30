@@ -1,4 +1,6 @@
 mod chat;
+mod control;
+use control::{Operation, Question, Session, Task};
 mod workspace;
 use clap::{Parser, Subcommand};
 use harness_protocol::{Failure, Method, Request, VERSION};
@@ -24,7 +26,7 @@ struct Args {
     /// Stable ID for idempotent retries of the same operation
     #[arg(long, global = true)]
     request_id: Option<String>,
-    /// Maximum wait in seconds (660 for clones and workspace creation, 30 otherwise)
+    /// Maximum seconds (watch until detached, wait 600, create/clone 660, otherwise 30)
     #[arg(long, global = true, value_parser = clap::value_parser!(u64).range(1..=3600))]
     timeout: Option<u64>,
     #[command(subcommand)]
@@ -38,7 +40,7 @@ enum Action {
     Pair {
         #[arg(long, default_value = "Harness CLI")]
         label: String,
-        #[arg(long = "scope", default_value = "metadata", value_parser = ["metadata", "register", "remove","workspace","setup","archive","chat","history","submit"])]
+        #[arg(long = "scope", default_value = "metadata", value_parser = ["metadata", "register", "remove","workspace","setup","archive","chat","history","submit","observe","stop","finish","questions","answer","tasks","run"])]
         scopes: Vec<String>,
         #[arg(long = "project")]
         projects: Vec<String>,
@@ -56,7 +58,23 @@ enum Action {
     Chat(chat::Chat),
     /// Inspect agent turns
     #[command(subcommand)]
-    Session(chat::Session),
+    Session(Session),
+    /// Observe changes to a granted workspace
+    Watch {
+        #[arg(long)]
+        workspace: String,
+        #[arg(long)]
+        cursor: Option<String>,
+    },
+    /// Observe workspace creation by request ID
+    #[command(subcommand)]
+    Operation(Operation),
+    /// Inspect or answer pending questions
+    #[command(subcommand)]
+    Question(Question),
+    /// Inspect and run saved tasks
+    #[command(subcommand)]
+    Task(Task),
 }
 #[derive(Subcommand)]
 enum Project {
@@ -101,7 +119,29 @@ impl Action {
                 )
             }
             Self::Chat(command) => command.params()?,
-            Self::Session(chat::Session::Status { turn }) => {
+            Self::Session(Session::Wait { turn, cursor }) => {
+                control::watch(Method::SessionWait, "turnId", turn, cursor)
+            }
+            Self::Session(Session::Watch { turn, cursor }) => {
+                control::watch(Method::SessionWatch, "turnId", turn, cursor)
+            }
+            Self::Watch { workspace, cursor } => {
+                control::watch(Method::WorkspaceWatch, "workspaceId", workspace, cursor)
+            }
+            Self::Operation(Operation::Watch { operation, cursor }) => {
+                control::watch(Method::OperationWatch, "operationId", operation, cursor)
+            }
+            Self::Session(Session::Stop { turn }) => (Method::SessionStop, json!({"turnId":turn})),
+            Self::Session(Session::Finish { turn }) => {
+                (Method::SessionFinish, json!({"turnId":turn}))
+            }
+            Self::Task(Task::List { workspace }) => {
+                (Method::TaskList, json!({"workspaceId":workspace}))
+            }
+            Self::Task(Task::Status { task }) => (Method::TaskStatus, json!({"taskId":task})),
+            Self::Task(Task::Run { task }) => (Method::TaskRun, json!({"taskId":task})),
+            Self::Question(command) => command.params()?,
+            Self::Session(Session::Status { turn }) => {
                 (Method::SessionStatus, json!({"turnId":turn}))
             }
             Self::Workspace(command) => command.params(),
@@ -128,6 +168,16 @@ async fn run(args: Args, id: &str) -> Result<Value, Failure> {
         params,
         token: None,
     };
+    if matches!(
+        method,
+        Method::SessionWatch
+            | Method::SessionWait
+            | Method::WorkspaceWatch
+            | Method::OperationWatch
+    ) {
+        let timeout = args.timeout.map(Duration::from_secs);
+        return control::observe(&args.profile, !args.no_start, timeout, request, args.json).await;
+    }
     let mut data = harness_client::call(
         &args.profile,
         !args.no_start,
@@ -180,6 +230,9 @@ async fn main() -> ExitCode {
         .unwrap_or_else(|| Uuid::new_v4().to_string());
     match run(args, &id).await {
         Ok(data) => {
+            if data.is_null() {
+                return ExitCode::SUCCESS;
+            }
             if machine {
                 println!(
                     "{}",

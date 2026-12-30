@@ -86,6 +86,7 @@ export interface UseChat {
     contextId?: string,
     displayPrompt?: string,
     forkSession?: boolean,
+    questionSourceTurnId?: string,
   ) => Promise<void>;
   interrupt: (contextId?: string) => Promise<void>;
   forceInterrupt: (contextId?: string) => Promise<void>;
@@ -272,6 +273,7 @@ export function useChat(workspaceId: string | null): UseChat {
       contextId?: string,
       displayPrompt?: string,
       forkSession?: boolean,
+      questionSourceTurnId?: string,
     ): Promise<void> => {
       if (!workspaceId) return;
       const startedAt = Date.now();
@@ -322,6 +324,7 @@ export function useChat(workspaceId: string | null): UseChat {
           ...(contextId === undefined ? {} : { contextId }),
           ...(displayPrompt === undefined ? {} : { displayPrompt }),
           ...(forkSession === undefined ? {} : { forkSession }),
+          ...(questionSourceTurnId ? { questionSourceTurnId } : {}),
         };
         await subscribeStream('turn:start', turnArg, (chunk) => {
           if (chunk.kind === 'started') {

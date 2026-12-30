@@ -28,8 +28,11 @@ impl Profile {
     }
 
     fn cli(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_harness"))
-            .env_clear()
+        self.cli_input(args, None)
+    }
+    fn cli_input(&self, args: &[&str], input: Option<&[u8]>) -> Output {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_harness"));
+        cmd.env_clear()
             .env("HOME", &self.0)
             .env("HARNESS_TEST_FIXTURE", "2")
             .args([
@@ -44,9 +47,20 @@ impl Profile {
                 "--timeout",
                 "2",
             ])
-            .args(args.iter().filter(|&&arg| arg != "--jsonl"))
-            .output()
-            .unwrap()
+            .args(args.iter().filter(|&&arg| arg != "--jsonl"));
+        if let Some(bytes) = input {
+            use std::process::Stdio;
+            let mut child = cmd
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(bytes).unwrap();
+            child.wait_with_output().unwrap()
+        } else {
+            cmd.output().unwrap()
+        }
     }
 
     fn serve(
@@ -55,6 +69,16 @@ impl Profile {
         method: &'static str,
         params: Value,
         response: Option<Value>,
+    ) -> Output {
+        self.serve_input(args, method, params, response, None)
+    }
+    fn serve_input(
+        &self,
+        args: &[&str],
+        method: &'static str,
+        params: Value,
+        response: Option<Value>,
+        input: Option<&[u8]>,
     ) -> Output {
         let path = self.0.join(".harness/control/dev.sock");
         let listener = UnixListener::bind(&path).unwrap();
@@ -91,7 +115,15 @@ impl Profile {
                 // The test driver sends a blank line on exit if negotiation ended early.
                 if line.trim().is_empty() {
                     return negotiated
-                        && matches!(method, "project.remove" | "workspace.archive" | "chat.send")
+                        && matches!(
+                            method,
+                            "project.remove"
+                                | "workspace.archive"
+                                | "chat.send"
+                                | "session.finish"
+                                | "task.run"
+                                | "session.watch"
+                        )
                         && response.is_none();
                 }
                 let parsed: Request = serde_json::from_str(&line).unwrap();
@@ -147,7 +179,7 @@ impl Profile {
                 return true;
             }
         });
-        let output = self.cli(&[&["--profile", "dev"][..], args].concat());
+        let output = self.cli_input(&[&["--profile", "dev"][..], args].concat(), input);
         let mut stop = std::os::unix::net::UnixStream::connect(path).ok();
         if let Some(socket) = stop.as_mut() {
             let _ = writeln!(socket);
@@ -557,4 +589,247 @@ fn context_mutations_keep_explicit_targets_and_provider_defaults() {
         );
         assert_eq!(assert_output(&out, 0)["data"], chat);
     }
+}
+
+fn reply(data: Value) -> Value {
+    json!({"version":1,"requestId":"req1","ok":true,"data":data})
+}
+
+#[test]
+fn exact_turn_controls_and_saved_tasks_validate_ownership() {
+    let task =
+        json!({"workspaceId":"w","taskId":"saved","status":"running","turnId":"t","runId":"r"});
+    for (args, method, params, data) in [
+        (
+            ["session", "finish", "--turn", "t"],
+            "session.finish",
+            json!({"turnId":"t"}),
+            json!({"turnId":"t"}),
+        ),
+        (
+            ["session", "stop", "--turn", "t"],
+            "session.stop",
+            json!({"turnId":"t"}),
+            json!({"turnId":"t"}),
+        ),
+        (
+            ["task", "list", "--workspace", "w"],
+            "task.list",
+            json!({"workspaceId":"w"}),
+            json!({"tasks":[task]}),
+        ),
+        (
+            ["task", "run", "--task", "saved"],
+            "task.run",
+            json!({"taskId":"saved"}),
+            task.clone(),
+        ),
+        (
+            ["task", "status", "--task", "saved"],
+            "task.status",
+            json!({"taskId":"saved"}),
+            task.clone(),
+        ),
+    ] {
+        let output = Profile::new().serve(&args, method, params, Some(reply(data.clone())));
+        assert_eq!(assert_output(&output, 0)["data"], data);
+    }
+    let out = Profile::new().serve(
+        &["task", "run", "--task", "other"],
+        "task.run",
+        json!({"taskId":"other"}),
+        Some(reply(task)),
+    );
+    assert_output(&out, 7);
+    let out = Profile::new().serve(
+        &["session", "finish", "--turn", "t"],
+        "session.finish",
+        json!({"turnId":"t"}),
+        Some(reply(json!({"turnId":"other"}))),
+    );
+    assert_output(&out, 7);
+}
+
+#[test]
+fn answer_reads_ordered_json_and_rejects_duplicate_indices_without_echoing_text() {
+    let q = "q1.t.1234567890abcdef1234567890abcdef";
+    let args = ["question", "answer", "--question", q, "--stdin"];
+    let input = br#"[{"choices":[0,1]},{"text":"private"}]"#;
+    let out = Profile::new().serve_input(
+        &args,
+        "question.answer",
+        json!({"questionId":q,"answers":[{"choices":[0,1]},{"text":"private"}]}),
+        Some(reply(json!({"turnId":"follow-up"}))),
+        Some(input),
+    );
+    assert_eq!(assert_output(&out, 0)["data"]["turnId"], "follow-up");
+    let rejected =
+        Profile::new().cli_input(&args, Some(br#"[{"choices":[1,1]},{"text":"private"}]"#));
+    assert_output(&rejected, 2);
+    assert!(!String::from_utf8_lossy(&rejected.stdout).contains("private"));
+    let questions = json!({"questions":[{"questionId":q,"turnId":"t","chatId":"c","inferred":true,"items":[{"question":"Which?","multiSelect":false,"options":[{"label":"A"}]}]}]});
+    let output = Profile::new().serve(
+        &["question", "list", "--chat", "c", "--include-inferred"],
+        "question.list",
+        json!({"chatId":"c","includeInferred":true}),
+        Some(reply(questions.clone())),
+    );
+    assert_eq!(assert_output(&output, 0)["data"], questions);
+    let output = Profile::new().serve(
+        &["question", "list", "--chat", "c"],
+        "question.list",
+        json!({"chatId":"c"}),
+        Some(reply(questions)),
+    );
+    assert_output(&output, 7);
+}
+
+#[test]
+fn session_status_preserves_the_pending_question_id() {
+    let pending = json!({
+        "workspaceId": "w", "turnId": "t", "chatId": "c",
+        "status": "needs_input", "questionId": "q1.t.1234567890abcdef1234567890abcdef"
+    });
+    let out = Profile::new().serve(
+        &["session", "status", "--turn", "t"],
+        "session.status",
+        json!({"turnId":"t"}),
+        Some(reply(pending.clone())),
+    );
+    assert_eq!(assert_output(&out, 0)["data"], pending);
+}
+
+#[test]
+fn session_commands_follow_a_scheduled_turn_without_a_chat_id() {
+    let status = json!({"turnId":"scheduled", "workspaceId":"w", "status":"completed"});
+    let out = Profile::new().serve(
+        &["session", "status", "--turn", "scheduled"],
+        "session.status",
+        json!({"turnId":"scheduled"}),
+        Some(reply(status.clone())),
+    );
+    assert_eq!(assert_output(&out, 0)["data"], status);
+    let event = json!({
+        "version":1,"instanceId":"host","cursor":"epoch:1","sequence":1,
+        "type":"terminal","turnId":"scheduled","workspaceId":"w","status":"completed",
+        "usage":{"outputTokens":42}
+    });
+    let page = json!({"events":[event],"cursor":"epoch:1","done":true});
+    for (command, method, expected) in [
+        ("wait", "session.wait", &event),
+        ("watch", "session.watch", &page),
+    ] {
+        let out = Profile::new().serve(
+            &["session", command, "--turn", "scheduled"],
+            method,
+            json!({"turnId":"scheduled"}),
+            Some(reply(page.clone())),
+        );
+        assert_eq!(&assert_output(&out, 0)["data"], expected);
+    }
+}
+
+#[test]
+fn waits_for_durable_result_and_validates_watch_scope_and_privacy() {
+    let event = json!({"version":1,"instanceId":"host","cursor":"epoch:3","sequence":3,"type":"terminal","turnId":"t","status":"completed","usage":{"inputTokens":42}});
+    let page = json!({"events":[event],"cursor":"epoch:3","done":true});
+    let out = Profile::new().serve(
+        &["session", "wait", "--turn", "t"],
+        "session.wait",
+        json!({"turnId":"t"}),
+        Some(reply(page.clone())),
+    );
+    assert_eq!(assert_output(&out, 0)["data"], event);
+    let out = Profile::new().serve(
+        &[
+            "session", "watch", "--turn", "t", "--jsonl", "--cursor", "epoch:2",
+        ],
+        "session.watch",
+        json!({"turnId":"t","cursor":"epoch:2"}),
+        Some(reply(page.clone())),
+    );
+    assert_eq!(assert_output(&out, 0), event);
+    let out = Profile::new().serve(
+        &["watch", "--workspace", "w"],
+        "workspace.watch",
+        json!({"workspaceId":"w"}),
+        Some(reply(page.clone())),
+    );
+    assert_output(&out, 7);
+    let mut unsafe_page = page;
+    unsafe_page["events"][0]["text"] = json!("secret");
+    let out = Profile::new().serve(
+        &["session", "watch", "--turn", "t", "--jsonl"],
+        "session.watch",
+        json!({"turnId":"t"}),
+        Some(reply(unsafe_page)),
+    );
+    assert_output(&out, 7);
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("secret"));
+}
+
+#[test]
+fn unsupported_phase_four_commands_never_reach_read_only_tauri_adapter() {
+    for (args, method) in [
+        (["session", "finish", "--turn", "t"], "session.finish"),
+        (["session", "watch", "--turn", "t"], "session.watch"),
+        (["task", "run", "--task", "saved"], "task.run"),
+    ] {
+        let out = Profile::new().serve(&args, method, json!({}), None);
+        assert_eq!(
+            assert_output(&out, 7)["error"]["code"],
+            "unsupported_capability"
+        );
+    }
+}
+
+#[test]
+fn operation_watch_resumes_from_page_cursor_and_outputs_each_event_once() {
+    let profile = Profile::new();
+    let path = profile.0.join(".harness/control/default.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+    let worker = thread::spawn(move || {
+        let first = json!({"version":1,"instanceId":"h","sequence":1,"cursor":"epoch:1","type":"snapshot","operationId":"op","status":"running"});
+        let last = json!({"version":1,"instanceId":"h","sequence":2,"cursor":"epoch:2","type":"terminal","operationId":"op","status":"idle","workspaceId":"w"});
+        for done in [false, true] {
+            for hello in [true, false] {
+                let (mut s, _) = listener.accept().unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut line = String::new();
+                BufReader::new(&s).read_line(&mut line).unwrap();
+                let req: Request = serde_json::from_str(&line).unwrap();
+                if hello {
+                    assert_eq!(req.method, harness_protocol::Method::Doctor);
+                    let info = json!({"version":1,"requestId":"hello","ok":true,"data":{"host":"electron","version":"1","instanceId":"h","paired":false,"features":["operation.watch"]}});
+                    writeln!(s, "{info}").unwrap();
+                } else {
+                    assert_eq!(req.method, harness_protocol::Method::OperationWatch);
+                    assert_eq!(req.params["operationId"], "op");
+                    assert_eq!(req.params.get("cursor").is_some(), done);
+                    let page = if done {
+                        assert_eq!(req.params["cursor"], "epoch:1");
+                        json!({"events":[first,last],"cursor":"epoch:2","done":true})
+                    } else {
+                        json!({"events":[first],"cursor":"epoch:1","done":false})
+                    };
+                    writeln!(s, "{}", reply(page)).unwrap();
+                }
+            }
+        }
+    });
+    let out = profile.cli(&["operation", "watch", "--operation", "op", "--jsonl"]);
+    let _ = std::os::unix::net::UnixStream::connect(path);
+    worker.join().unwrap();
+    assert!(out.status.success());
+    let rows = out
+        .stdout
+        .lines()
+        .map(|l| {
+            serde_json::from_str::<Value>(&l.unwrap()).unwrap()["sequence"]
+                .as_u64()
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(rows, vec![1, 2]);
 }

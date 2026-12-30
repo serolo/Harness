@@ -4,7 +4,11 @@ import type { AgentQuestion, AgentQuestionOption } from '@shared/harness';
 import { normalizeChoiceQuestions } from '@shared/questions';
 import { Button, Card } from '@renderer/components/ui';
 
-const recommendationPrefix = /^recommended\s*:\s*/i;
+import {
+  recommendationPrefix,
+  choiceLabel,
+  formatQuestionAnswers,
+} from '@shared/questionAnswers';
 function isRecommended(option: AgentQuestionOption): boolean {
   return (
     recommendationPrefix.test(option.label) ||
@@ -12,11 +16,6 @@ function isRecommended(option: AgentQuestionOption): boolean {
       (text) => text && /\(recommended\)\s*[.!]?$/i.test(text),
     )
   );
-}
-
-function choiceLabel(option: AgentQuestionOption): string {
-  const label = option.label.replace(recommendationPrefix, '').trim();
-  return label || option.description?.trim() || option.label;
 }
 
 function displayLabel(label: string): string {
@@ -64,14 +63,22 @@ export function QuestionCard({
 
   const submit = (): void => {
     if (!complete || !onSubmit) return;
-    const answer = displayedQuestions
-      .map((question, index) => {
-        const value = answerFor(index).join(', ');
-        return displayedQuestions.length === 1
-          ? value
-          : `${question.header ?? question.question}: ${value}`;
-      })
-      .join('\n');
+    const answer = formatQuestionAnswers(
+      displayedQuestions,
+      displayedQuestions.map((item, index) => {
+        const values = answerFor(index);
+        return item.options?.length && !otherQuestions.has(index)
+          ? {
+              choices: values.map((value) =>
+                item.options!.findIndex(
+                  (option) => choiceLabel(option) === value,
+                ),
+              ),
+            }
+          : { text: values[0] ?? '' };
+      }),
+    );
+    if (!answer) return;
     onSubmit(answer);
   };
 
@@ -274,6 +281,7 @@ export function QuestionCard({
 
               {otherQuestions.has(currentIndex) ? (
                 <textarea
+                  maxLength={4096}
                   rows={2}
                   autoFocus
                   disabled={disabled}
@@ -292,6 +300,7 @@ export function QuestionCard({
             </div>
           ) : onSubmit ? (
             <textarea
+              maxLength={4096}
               rows={3}
               disabled={disabled}
               placeholder="Type your answer…"

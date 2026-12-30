@@ -20,6 +20,40 @@ import {
   accepted,
 } from './chatProtocol';
 
+import {
+  actionMethods,
+  actionResponses,
+  taskResult,
+  watchMethods,
+  Monitor,
+  type Snapshot,
+} from './monitor';
+import { questionMethods, questionResponses } from './questionsProtocol';
+const operations = { ...chatMethods, ...actionMethods, ...questionMethods };
+const responses = {
+  ...chatResponses,
+  ...actionResponses,
+  ...questionResponses,
+};
+const operationScopes = {
+  'chat.list': 'metadata',
+  'chat.get': 'metadata',
+  'session.status': 'metadata',
+  'chat.history': 'history',
+  'chat.send': 'submit',
+  'chat.create': 'chat',
+  'chat.rename': 'chat',
+  'chat.fork': 'chat',
+  'chat.close': 'chat',
+  'question.list': 'questions',
+  'question.answer': 'answer',
+  'session.stop': 'stop',
+  'session.finish': 'finish',
+  'task.list': 'tasks',
+  'task.status': 'tasks',
+  'task.run': 'run',
+} as const satisfies Record<keyof typeof operations, string>;
+
 const text = z
   .string()
   .min(1)
@@ -39,10 +73,17 @@ const scopes = z
       'chat',
       'history',
       'submit',
+      'observe',
+      'stop',
+      'finish',
+      'questions',
+      'answer',
+      'tasks',
+      'run',
     ]),
   )
   .min(1)
-  .max(9);
+  .max(16);
 const label = text.refine((s) => Array.from(s).length <= 80);
 const pair = z
   .object({
@@ -121,10 +162,12 @@ const stateSchema = z.object({
     z.object({
       key: z.string(),
       fingerprint: z.string(),
+      creationProjectId: projectId.optional(),
+      creationFailed: z.boolean().optional(),
       chatProjectId: projectId.optional(),
       at: z.number(),
       result: z
-        .union([workspace, project.strict(), chatResult, accepted])
+        .union([workspace, project.strict(), chatResult, accepted, taskResult])
         .optional(),
     }),
   ),
@@ -151,6 +194,15 @@ interface Options {
     approve: (detail: string) => Promise<boolean>,
     check: (projectId?: string) => void,
   ) => Promise<unknown>;
+  actions?: Options['chats'];
+  questions?: Options['chats'];
+  monitor?: Monitor;
+  snapshot?: (
+    scope: 'session' | 'workspace',
+    key: string,
+    ids: string[],
+    check: (owner?: string) => void,
+  ) => Promise<Snapshot>;
   workspaces?: (
     method: string,
     params: Record<string, unknown>,
@@ -179,8 +231,13 @@ function reject(code: string): never {
 }
 
 export function createControlServer(options: Options) {
+  const monitor = options.monitor ?? new Monitor();
+  const creating = new Set<string>();
   const features = [
     ...coreFeatures,
+    ...(options.actions ? Object.keys(actionMethods) : []),
+    ...(options.questions ? Object.keys(questionMethods) : []),
+    ...(options.snapshot ? Object.keys(watchMethods) : []),
     ...(options.workspaces ? Object.keys(workspaceMethods) : []),
     ...(options.chats ? Object.keys(chatMethods) : []),
   ];
@@ -216,6 +273,7 @@ export function createControlServer(options: Options) {
   let generation = 0;
   function close() {
     generation++;
+    monitor.clear();
     stop?.();
     stop = undefined;
   }
@@ -324,17 +382,23 @@ export function createControlServer(options: Options) {
         audit('paired');
         return ok({ token, clientId: grant.clientId });
       }
-      const ws = method.startsWith('workspace.')
-        ? workspaceMethods[method as keyof typeof workspaceMethods].parse(
+      const watch = Object.hasOwn(watchMethods, method)
+        ? watchMethods[method as keyof typeof watchMethods].parse(
             request.params,
           )
         : undefined;
-      const chatKey = method as keyof typeof chatMethods;
-      const chat = Object.hasOwn(chatMethods, method)
-        ? chatMethods[chatKey].parse(request.params)
+      const ws =
+        !watch && method.startsWith('workspace.')
+          ? workspaceMethods[method as keyof typeof workspaceMethods].parse(
+              request.params,
+            )
+          : undefined;
+      const chatKey = method as keyof typeof operations;
+      const chat = Object.hasOwn(operations, method)
+        ? operations[chatKey].parse(request.params)
         : undefined;
       const params: Record<string, string> =
-        ws || chat
+        ws || chat || watch
           ? {}
           : methods[method as keyof typeof methods].parse(request.params);
       if (!grant || !request.token) reject('denied');
@@ -346,12 +410,76 @@ export function createControlServer(options: Options) {
           !stop ||
           !state.enabled ||
           (ws && !client.projectIds.includes(ws.projectId)) ||
-          (chat && target && !client.projectIds.includes(target)) ||
+          ((chat || watch) && target && !client.projectIds.includes(target)) ||
           authorized(request.token) !== client
         )
           reject('denied');
       };
       target = ws?.projectId ?? params.projectId;
+      const checkOwner = (owner?: string) => {
+        if (owner) {
+          if (target && target !== owner) reject('denied');
+          target = owner;
+        }
+        checkActive();
+      };
+      if (watch) {
+        if (!client.scopes.includes('observe') || !options.snapshot)
+          reject('denied');
+        const scope =
+          'turnId' in watch
+            ? 'session'
+            : 'workspaceId' in watch
+              ? 'workspace'
+              : 'operation';
+        const key =
+          'turnId' in watch
+            ? watch.turnId
+            : 'workspaceId' in watch
+              ? watch.workspaceId
+              : [client.clientId, 'workspace.create', watch.operationId].join(
+                  '/',
+                );
+        const result = await monitor.page(
+          instanceId,
+          scope,
+          key,
+          watch.cursor,
+          async () => {
+            checkActive();
+            if ('operationId' in watch) {
+              const entry = state.ledger.find((row) => row.key === key);
+              if (!entry?.creationProjectId) reject('not_found');
+              checkOwner(entry.creationProjectId);
+              const saved =
+                entry.result &&
+                'workspaceId' in entry.result &&
+                'projectId' in entry.result
+                  ? entry.result
+                  : undefined;
+              return {
+                operationId: watch.operationId,
+                workspaceId: saved?.workspaceId,
+                status: creating.has(key)
+                  ? 'running'
+                  : entry.creationFailed
+                    ? 'error'
+                    : (saved?.status ?? 'outcome_unknown'),
+              };
+            }
+            return options.snapshot!(
+              scope === 'session' ? 'session' : 'workspace',
+              key,
+              [...client.projectIds],
+              checkOwner,
+            );
+          },
+        );
+        checkActive();
+        if (!target) reject('denied');
+        if (!watch.cursor) audit('ok');
+        return ok(result);
+      }
       const runId = randomUUID();
       const stages: string[] = [];
       const allowSetup = client.scopes.includes('setup');
@@ -398,6 +526,16 @@ export function createControlServer(options: Options) {
             const message = stage.slice(0, 160);
             if (stages.at(-1) === message) return;
             stages.push(message);
+            monitor.publish(
+              'operation',
+              [client.clientId, 'workspace.create', requestId].join('/'),
+              {
+                type: 'progress',
+                operationId: requestId,
+                status: 'running',
+                stage: message,
+              },
+            );
             sendProgress({ ...base, progress: message });
             options.onStage?.({ runId, message });
           },
@@ -444,13 +582,7 @@ export function createControlServer(options: Options) {
         return result;
       };
       const scope = chat
-        ? method === 'chat.send'
-          ? 'submit'
-          : method === 'chat.history'
-            ? 'history'
-            : ['chat.list', 'chat.get', 'session.status'].includes(method)
-              ? 'metadata'
-              : 'chat'
+        ? operationScopes[chatKey]
         : archive
           ? 'archive'
           : create || method === 'workspace.open'
@@ -463,9 +595,14 @@ export function createControlServer(options: Options) {
       if (!client.scopes.includes(scope)) reject('denied');
       const ids = client.projectIds;
       const dispatchChat = async () => {
-        if (!chat || !options.chats) reject('unavailable');
+        const dispatch = Object.hasOwn(actionMethods, method)
+          ? options.actions
+          : Object.hasOwn(questionMethods, method)
+            ? options.questions
+            : options.chats;
+        if (!chat || !dispatch) reject('unavailable');
         checkActive();
-        const value = await options.chats(
+        const value = await dispatch(
           method,
           chat,
           [...ids],
@@ -478,19 +615,16 @@ export function createControlServer(options: Options) {
             reserved = true;
             return true;
           },
-          (owner) => {
-            if (owner) {
-              if (target && target !== owner) reject('denied');
-              target = owner;
-            }
-            checkActive();
-          },
+          checkOwner,
         );
         checkActive();
         if (!target) reject('denied');
-        return chatResponses[chatKey].parse(value);
+        return responses[chatKey].parse(value);
       };
-      if (chat && (scope === 'metadata' || scope === 'history')) {
+      if (
+        chat &&
+        ['metadata', 'history', 'tasks', 'questions'].includes(scope)
+      ) {
         const data = await dispatchChat();
         audit('ok');
         return ok(data);
@@ -557,8 +691,10 @@ export function createControlServer(options: Options) {
         if (state.ledger.some((item) => item.key === key)) reject('conflict');
         if (state.ledger.length >= 1024) reject('unavailable');
         if (target && !client.projectIds.includes(target)) reject('denied');
+        if (create) entry.creationProjectId = ws?.projectId;
         state.ledger.push(entry);
         save();
+        if (create) creating.add(key);
       };
       // A declined or stale preview must leave no durable reservation, even
       // across restart. Reserve synchronously just before the first mutation.
@@ -569,9 +705,11 @@ export function createControlServer(options: Options) {
           const result = await dispatchChat();
           entry.chatProjectId = target;
           entry.result =
-            method === 'chat.send'
-              ? accepted.parse(result)
-              : chatResult.parse(result);
+            method === 'task.run'
+              ? taskResult.parse(result)
+              : ['submit', 'answer', 'stop', 'finish'].includes(scope)
+                ? accepted.parse(result)
+                : chatResult.parse(result);
           audit('ok');
           return ok(entry.result);
         } catch (error) {
@@ -590,7 +728,11 @@ export function createControlServer(options: Options) {
           );
           if ('workspaces' in value) reject('invalid_request');
           result = value;
+        } catch (error) {
+          if (create && reserved) entry.creationFailed = true;
+          throw error;
         } finally {
+          if (create && reserved) creating.delete(key);
           if (create) options.onStage?.({ runId, message: null });
         }
       } else {
@@ -626,6 +768,7 @@ export function createControlServer(options: Options) {
                     'conflict',
                     'denied',
                     'unsupported_capability',
+                    'persistence_failed',
                     'outcome_unknown',
                     'unavailable',
                   ].includes(error.message)

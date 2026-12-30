@@ -8,12 +8,15 @@ import type { AppContext } from '../context';
 import { openDb, type AppDatabase } from '../db';
 import { ProjectsRepo } from '../db/repos/projects';
 import { WorkspacesRepo } from '../db/repos/workspaces';
+import { ScheduledTasksRepo } from '../db/repos/tasks';
 import { TurnsRepo } from '../db/repos/turns';
 import { EventsRepo } from '../db/repos/events';
 import { ChatContextsRepo } from '../db/repos/chatContexts';
 import { TurnRecorder } from '../harness/turns';
 import { removeTestDirectory } from '../test-utils';
 import { startManualTurn } from '../harness/startManualTurn';
+import { createQuestionOperations, pendingQuestionId } from './questions';
+import { sessionSnapshot } from './sessionOps';
 import { createChatOperations } from './chats';
 
 vi.mock('electron', () => ({
@@ -136,6 +139,7 @@ describe('external chat control with durable contexts', () => {
       detect: vi.fn(async () => ({ installed: true, authenticated: true })),
       getContextActiveTurnId: vi.fn<() => string | undefined>(() => undefined),
       isContextActive: vi.fn(() => false),
+      waitForFinalization: vi.fn(async () => {}),
       startContextTurn,
       takeStartedTurnId: () => 'actual-id',
     };
@@ -162,7 +166,18 @@ describe('external chat control with durable contexts', () => {
       params: Record<string, unknown>,
       ids = [project.id],
     ) => operations(method, params, ids, approve, () => {});
+    const questions = createQuestionOperations(
+      ctx as unknown as AppContext,
+      operations,
+    );
     return {
+      ask: (
+        method: string,
+        params: Record<string, unknown>,
+        ids = [project.id],
+      ) => questions(method, params, ids, approve),
+      events,
+      projectId: project.id,
       ctx,
       chats,
       record,
@@ -324,7 +339,36 @@ describe('external chat control with durable contexts', () => {
     );
     expect(ctx.notifications.acknowledge).not.toHaveBeenCalled();
   });
-  it('never crosses project boundaries or exposes scheduler turns', async () => {
+  it('limits scheduled status to the exact saved task turn, including during finalization', async () => {
+    const { run, record, workspaceId, harness } = await fixture();
+    const tasks = new ScheduledTasksRepo(db);
+    const task = await tasks.create({ workspaceId, prompt: 'saved' });
+    const turnId = await record(null, 'scheduled');
+    await tasks.setState(task.id, 'done', { turnId });
+    const status = () => run('session.status', { turnId });
+    await expect(status()).resolves.toEqual({
+      turnId,
+      workspaceId,
+      status: 'completed',
+    });
+    await expect(
+      run('session.status', { turnId }, ['another']),
+    ).rejects.toThrow('denied');
+    const replacement = await record(null, 'retry');
+    harness.waitForFinalization.mockImplementationOnce(async () => {
+      await tasks.setState(task.id, 'done', { turnId: replacement });
+    });
+    await expect(status()).rejects.toThrow('not_found');
+    await expect(
+      run('session.status', { turnId: replacement }),
+    ).resolves.toEqual({
+      turnId: replacement,
+      workspaceId,
+      status: 'completed',
+    });
+  });
+
+  it('never crosses project boundaries or exposes unattributed turns', async () => {
     const { run, record, chatId, workspaceId, approve } = await fixture();
     const turnId = await record(null, 'scheduled');
     await expect(run('session.status', { turnId })).rejects.toThrow();
@@ -426,5 +470,228 @@ describe('external chat control with durable contexts', () => {
     ).rejects.toThrow();
     expect(discard).toHaveBeenCalledWith({ prompt: 'prepared' });
     expect(harness.startContextTurn).not.toHaveBeenCalled();
+  });
+
+  async function withQuestions() {
+    const f = await fixture();
+    const turnId = await f.record(f.chatId, 'question');
+    await f.events.append({
+      turnId,
+      event: {
+        kind: 'question_request',
+        questions: [
+          {
+            question: 'Where?',
+            header: 'Place',
+            options: [{ label: 'Recommended: Here' }, { label: 'There' }],
+          },
+          {
+            question: 'Which tests?',
+            multiSelect: true,
+            options: [{ label: 'Unit' }, { label: 'Smoke' }],
+          },
+          { question: 'Notes?' },
+        ],
+      },
+    });
+    const questionId = await pendingQuestionId(
+      f.ctx as unknown as AppContext,
+      turnId,
+    );
+    expect(questionId).toBeTruthy();
+    const answers = [
+      { choices: [0] },
+      { choices: [1, 0] },
+      { text: ' Sprint one ' },
+    ];
+    const answer = () => f.ask('question.answer', { questionId, answers });
+    return { ...f, turnId, questionId, answers, answer };
+  }
+
+  it('reports the same pending question through status and wait until answered', async () => {
+    const {
+      ctx,
+      run,
+      turnId,
+      chatId,
+      workspaceId,
+      questionId,
+      answer,
+      projectId,
+    } = await withQuestions();
+    const status = () => run('session.status', { turnId });
+    const snapshot = () =>
+      sessionSnapshot(ctx as unknown as AppContext, turnId, [projectId]);
+    const ids = { turnId, chatId, workspaceId };
+    const pending = { ...ids, status: 'needs_input', questionId };
+    await expect(status()).resolves.toEqual(pending);
+    await expect(snapshot()).resolves.toMatchObject(pending);
+    await answer();
+    await expect(status()).resolves.toEqual({ ...ids, status: 'completed' });
+    const after = await snapshot();
+    expect(after.status).toBe('completed');
+    expect(after).not.toHaveProperty('questionId');
+  });
+
+  it('binds structured answers to the original chat and stores one ordinary follow-up', async () => {
+    const { ask, ctx, chatId, harness, questionId, answer, turnId } =
+      await withQuestions();
+    await expect(
+      ask('question.list', { chatId }, ['no-access']),
+    ).rejects.toThrow('denied');
+    await expect(ask('question.list', { chatId })).resolves.toMatchObject({
+      questions: [{ chatId, turnId, questionId, inferred: false }],
+    });
+    await expect(answer()).resolves.toEqual({ turnId: 'actual-id' });
+    expect(harness.startContextTurn.mock.calls[0]?.[2]).toMatchObject({
+      prompt: 'Place: Here\nWhich tests?: Smoke, Unit\nNotes?: Sprint one',
+      contextId: chatId,
+    });
+    await expect(answer()).rejects.toThrow('conflict');
+    expect(
+      await pendingQuestionId(ctx as unknown as AppContext, turnId),
+    ).toBeUndefined();
+    await db.destroy();
+    db = openDb(join(dir, 'db.sqlite'));
+    expect(
+      await db.selectFrom('question_answers').selectAll().execute(),
+    ).toEqual([
+      {
+        source_turn_id: turnId,
+        question_id: questionId,
+        follow_up_turn_id: 'actual-id',
+      },
+    ]);
+  });
+
+  it('never launches a duplicate answer even when Desktop competes with CLI', async () => {
+    const { ctx, workspaceId, turnId, chatId, harness, answer } =
+      await withQuestions();
+    const desktop = () =>
+      startManualTurn(
+        {
+          workspaceId,
+          contextId: chatId,
+          questionSourceTurnId: turnId,
+          prompt: 'Desktop',
+          attachments: [],
+        },
+        ctx as unknown as AppContext,
+        { push: vi.fn(), end: vi.fn(), error: vi.fn() },
+      );
+    const results = await Promise.allSettled([answer(), desktop(), answer()]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(harness.startContextTurn).toHaveBeenCalledOnce();
+  });
+
+  it('rejects stale answers and invalid multiplicity, choices or text before launch', async () => {
+    const {
+      ask,
+      chatId,
+      harness,
+      approve,
+      questionId,
+      answers,
+      answer,
+      record,
+    } = await withQuestions();
+    for (const invalid of [
+      answers.slice(0, 2),
+      [{ choices: [0, 1] }, ...answers.slice(1)],
+      [{ choices: [5] }, ...answers.slice(1)],
+      [answers[0], { choices: [0, 0] }, answers[2]],
+      ...[' ', 'x'.repeat(4097)].map((text) => [
+        ...answers.slice(0, 2),
+        { text },
+      ]),
+    ]) {
+      await expect(
+        ask('question.answer', { questionId, answers: invalid }),
+      ).rejects.toThrow('invalid_input');
+    }
+    expect(approve).not.toHaveBeenCalled();
+    approve.mockImplementationOnce(async () => {
+      await record(chatId, 'newer');
+      return true;
+    });
+    await expect(answer()).rejects.toThrow('conflict');
+    expect(harness.startContextTurn).not.toHaveBeenCalled();
+  });
+
+  it('requires explicit opt-in for inferred questions and excludes security interactions', async () => {
+    const { ask, record, chatId, events } = await fixture();
+    const turnId = await record(chatId, 'hello');
+    await events.append({
+      turnId,
+      event: { kind: 'tool_use', name: 'test', input: {} },
+    });
+    await events.append({
+      turnId,
+      event: {
+        kind: 'text',
+        delta:
+          "AskUserQuestion isn't available here, so I'll just ask directly — which database should I use?",
+      },
+    });
+    await expect(ask('question.list', { chatId })).resolves.toEqual({
+      questions: [],
+    });
+    const list = () => ask('question.list', { chatId, includeInferred: true });
+    const { questions } = (await list()) as {
+      questions: { questionId: string; inferred: boolean }[];
+    };
+    expect(questions[0]?.inferred).toBe(true);
+    await expect(
+      ask('question.answer', {
+        questionId: questions[0]!.questionId,
+        answers: [{ text: 'local' }],
+      }),
+    ).rejects.toThrow('conflict');
+    await expect(
+      ask('question.answer', {
+        questionId: questions[0]!.questionId,
+        includeInferred: true,
+        answers: [{ text: 'local' }],
+      }),
+    ).resolves.toEqual({ turnId: 'actual-id' });
+    await expect(list()).resolves.toEqual({ questions: [] });
+    const sensitiveTurn = await record(chatId, 'sensitive');
+    for (const delta of [
+      '</harness_knowledge_proposal> Please approve su',
+      'do access',
+    ])
+      await events.append({
+        turnId: sensitiveTurn,
+        event: { kind: 'text', delta },
+      });
+    await events.append({
+      turnId: sensitiveTurn,
+      event: {
+        kind: 'question_request',
+        questions: [{ question: 'Proceed?' }],
+      },
+    });
+    await expect(list()).resolves.toEqual({ questions: [] });
+    const other = await record(chatId, 'newer');
+    await events.append({
+      turnId: other,
+      event: {
+        kind: 'question_request',
+        questions: [{ question: 'Approve login?' }],
+      },
+    });
+    await expect(list()).resolves.toEqual({ questions: [] });
+    await events.append({
+      turnId: other,
+      event: { kind: 'permission_request', title: 'run command' },
+    });
+    await events.append({
+      turnId: other,
+      event: {
+        kind: 'question_request',
+        questions: [{ question: 'Which one?' }],
+      },
+    });
+    await expect(list()).resolves.toEqual({ questions: [] });
   });
 });

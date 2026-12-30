@@ -134,3 +134,19 @@ Use the chat-scoped recorder projection for external history. Apply the shared v
 For a manual tab resume, verify the session ID and provider against the latest visible turn
 before preparation and again at launch. Never inherit another tab's session. A provider
 change requires a fresh session. Keep one-shot fork claims on their own validation path.
+
+## External session controls
+
+- The supervisor publishes metadata only. Publish terminal status after the recorder
+  commits. An empty live registry alone never means that a turn completed.
+- Revalidate workspace, context and turn after consent. Stop can arrive before
+  handle readiness. Finish requires visible text and explicit child-service consent.
+- External task runs claim the approved saved definition atomically. A busy
+  workspace must not turn one-time approval into a deferred queued run.
+
+- Question cards and external answers share a durable claim in migration 0029.
+  Check the latest completed manual turn and reserve it before starting the
+  ordinary follow-up. An ambiguous startup failure keeps the reservation to
+  prevent replay. External callers need the exact question ID, separate
+  consent and explicit opt-in to inferred prose. Permission requests,
+  sign-in prompts and security decisions must never become automation input.

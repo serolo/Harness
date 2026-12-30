@@ -75,3 +75,34 @@ The three [review findings](harness-cli-mcp-review.md) were reproduced before th
 No migration, new credential storage or renderer privileges were needed. The regression suite uses simulated GitHub and agent responses. The nine initial regression cases passed in a 194-test focused run. Rust formatting, Clippy and 16 integration tests passed.
 
 A tenth regression reproduced hidden knowledge in cross-provider recovery. Filtering after joining deltas fixed it. All 199 focused tests and the final blocking repository gates passed, including the Electron build. The npm audit findings remain advisory.
+
+## Phase 4 — Monitoring, questions, interruption and tasks
+
+Based on local commit `d6cb46d`. The Rust CLI and v1 contracts now support turn wait/watch, workspace and creation watch, stop/finish, question list/answer and saved task list/status/run. Electron provides the operations. The Tauri development fixture remains read-only and capability checks reject unsupported commands. MCP tools follow in Phase 5.
+
+### Acceptance and evidence
+
+- Cursor-based polling returns only metadata. Channels retain 128 events each across up to 256 targets. Tests cover independent subscribers, overflow, restart, terminal usage, snapshot races and disconnects.
+- Separate stop and finish grants target the current manual turn. Tests cover startup cancellation, stale approval and preserving a visible response.
+- Desktop and external replies compete for one durable claim. Inferred prose requires explicit opt-in. Tests cover stale answers, permissions, sensitive text split across deltas and concurrent responses.
+- Existing scheduler claims protect saved tasks. Tests cover overlapping runs and stale Desktop completion after a new run claim.
+
+### Security review and limits
+
+The Phase 4 security review covered the local socket, IPC, DB migration, provider control and scheduler. Follow-up review passed after checking adjacent prompt text, removing a duplicate initial watch snapshot and guarding Desktop completion against state changes. Sensitive language filtering is heuristic. Desktop confirmation remains required. Migration 0029 adds only question claim IDs and follow-up references. Preserve the table on rollback. An ambiguous launch keeps the claim to avoid duplicate execution.
+
+Verification used isolated sockets and simulated hosts. No signed production host or live provider was used. Rust integration tests passed (21), as did the final focused Electron run (673). The CLI guide contains command examples.
+
+All blocking repository gates passed, including format, lint, typecheck, Electron production build, dispatch isolation and dependency verification. Vitest passed 2,413 tests with 3 skipped. The npm audit remains advisory.
+
+## Phase 4 follow-up — Session observation
+
+The live review found a task turn that session wait could not resolve and a pending question that session status reported as completed. Both cases failed in Electron regression tests before the host changes.
+
+- Session status, wait and watch now use the same snapshot. A pending structured question supplies its ID until answered. Status exposes metadata only.
+- Scheduled turn lookup checks the saved task's current turn and workspace before and after finalization. Superseded, unowned and meta-run IDs do not qualify. Chat history and manual interruption remain separate.
+- The Rust client and response schema allow scheduled status without a chat ID. CLI process tests exercise both response shapes. Scheduler and chat tests cover project access, replacement during finalization, manual control denial, running and completed tasks, and answers clearing pending input.
+
+No new migration, renderer privileges or access scopes were required for these fixes. Verification used the Electron test database and local socket fixtures, without a new live provider run.
+
+The follow-up security review passed. All blocking repository gates passed, including the production build. Electron ran 2,416 passing tests with 3 skipped. All 23 Rust process tests passed, along with formatting, Clippy and both Rust builds.

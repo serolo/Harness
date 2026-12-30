@@ -3976,6 +3976,7 @@ export function registerIpc(
       });
     }
     const next = await ctx.tasks.setState(req.id, 'done', {
+      expectedState: task.state,
       errorMessage: null,
     });
     emitTaskChanged(next.workspaceId);

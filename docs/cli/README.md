@@ -52,7 +52,7 @@ harness session status --turn "$TURN_ID" --json
 harness chat history --chat "$CHAT_ID" --last 10 --json
 ```
 
-- `metadata` allows list, get and session status. Use `harness chat get --chat "$CHAT_ID"` to check the name, provider and whether the chat has a session. Scheduled tasks are excluded.
+- `metadata` allows list, get and session status. Use `harness chat get --chat "$CHAT_ID"` to check the name, provider and whether the chat has a session. Chat commands exclude scheduled tasks. Session status accepts both manual and scheduled turn IDs.
 - `chat` allows create, rename, fork and close. Use `chat rename --chat ID --name NAME`, `chat fork --chat ID --turn TURN_ID` for an eligible completed Claude or Codex turn, or `chat close --chat ID` for an idle tab. Closing detaches the history.
 - `submit` allows one positional message or stdin. Prefer stdin for private or multiline text. The limit is 64 KiB of plain UTF-8. Slash commands are unsupported. Use an installed, authenticated agent such as `claude` or `codex` and optionally a compatible catalog model. Desktop resumes the session with its original provider, even when the workspace default differs. Explicitly changing providers in Desktop starts a new session and sends a bounded excerpt of the visible conversation to the selected provider.
 - A returned turn ID means Desktop accepted the message. The agent continues after the CLI exits. Check status again for completion. Busy chats return a conflict instead of queuing. Reuse the same request ID and payload for retries. Inspect the chat before resubmitting an unknown outcome.
@@ -75,3 +75,34 @@ HARNESS_TEST_CLI="$PWD/crates/target/debug/harness" node scripts/vitest-electron
 ```
 
 The tests isolate the socket, bypass Keychain and the bundle identity check in debug fixtures, and exercise the v1 handshake. Electron owns project and workspace writes. The Tauri development adapter supports doctor, project list and workspace and chat list/get against synthetic grants. It has no access to production data. A production Tauri listener, live credential migration and MCP tools are outside this build.
+
+## Phase 4 — Follow work and respond
+
+Pair with the relevant project and the scopes below. Desktop checks project access on each poll. The following examples use shell variables for IDs returned by earlier commands.
+
+```sh
+harness session wait --turn "$turn" --json
+harness session watch --turn "$turn" --jsonl
+harness watch --workspace "$workspace" --jsonl --cursor "$cursor"
+harness operation watch --operation "$request" --jsonl
+```
+
+These commands need `observe`. For creation, supply a unique `--request-id` to workspace create and watch that request from the same paired client after Desktop accepts it. Watch streams metadata only. Use `--json` for one watch page. Save the last processed cursor for the same target. On `resync_required`, replace local state from the following snapshot. Ctrl-C or timeout detaches the observer and leaves the work running. Wait defaults to 600 seconds. For a completed chat turn with an outstanding structured question, status, wait and watch report `needs_input` with the same `questionId`. Use `question list` to read the options. Once answered, the original turn reports `completed`. Monitor the new turn returned by `question answer` for the reply.
+
+- `session stop --turn ID` interrupts that exact manual turn. `session finish --turn ID` keeps its visible answer and may stop child services. Each requires its own scope (`stop` or `finish`) and Desktop confirmation.
+- `question list --chat ID` needs `questions`. To respond with the `answer` scope, pipe an ordered JSON array to `question answer --question ID --stdin`. For example, `[{"choices":[0]},{"text":"Use staging"}]` selects the first option for item one and supplies text for item two. Use one entry per item and at most 4096 characters per text answer. Add `--include-inferred` to both calls for prose questions. Desktop confirms the follow-up. If another client answered first, refresh the chat.
+- `task list --workspace ID` and `task status --task ID` need `tasks`. With `run`, use `task run --task ID` to request a confirmed run of an existing definition. Busy workspaces reject the run. Scheduling remains in Desktop.
+
+### Monitor a saved task
+
+Use the returned `turnId` with session status, wait or watch. This example uses the `run` and `observe` scopes and a saved task ID.
+
+```sh
+result=$(harness task run --task "$TASK_ID" --json) || exit 1
+turn=$(printf '%s\n' "$result" | jq -r '.data.turnId // empty')
+if [ -n "$turn" ]; then
+  harness session wait --turn "$turn" --json
+fi
+```
+
+Scheduled turns omit `chatId`. Monitor the current turn before retrying a task. Once a new run replaces the saved turn ID, the previous ID is no longer available through session commands. Stop and Finish remain limited to manual chat turns. For a run that returns only a `runId`, use `harness task status --task "$TASK_ID" --json` with the `tasks` scope. A run ID alone does not identify a session turn.

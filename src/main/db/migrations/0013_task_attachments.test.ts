@@ -78,7 +78,7 @@ describe('migration 0013 task attachments', () => {
 
     runMigrations(db);
 
-    expect(db.pragma('user_version', { simple: true })).toBe(28);
+    expect(db.pragma('user_version', { simple: true })).toBe(29);
     expect(
       db
         .prepare(

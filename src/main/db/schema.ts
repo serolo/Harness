@@ -375,6 +375,11 @@ export interface UsageCoachExplanationsTable {
  * migration (README §5.3, additive schema).
  */
 export interface Database {
+  question_answers: {
+    source_turn_id: string;
+    question_id: string;
+    follow_up_turn_id: string | null;
+  };
   projects: ProjectsTable;
   project_settings: ProjectSettingsTable;
   workspaces: WorkspacesTable;

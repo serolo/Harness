@@ -94,6 +94,9 @@ import { PricingService } from './billing/pricing';
 import { SecretStore } from './integrations/secrets';
 import { PrWorkflow } from './integrations/github/pr';
 import { IntegrationsRepo } from './db/repos/integrations';
+import { Monitor } from './control/monitor';
+import { createSessionOperations, sessionSnapshot } from './control/sessionOps';
+import { createQuestionOperations } from './control/questions';
 import { chatHub } from './control/chatHub';
 import { createChatOperations } from './control/chats';
 import { controlWorkspaces } from './control/workspaces';
@@ -304,6 +307,8 @@ function installCsp(): void {
  * only constructor arg); every remaining subsystem is still a no-arg Phase-0 stub.
  * Later phases inject their own collaborators here.
  */
+const controlMonitor = new Monitor();
+
 async function createAppContext(): Promise<AppContext> {
   // openDb() → default path via paths.dbPath(); pragmas (WAL, FK) + migrations run
   // synchronously inside openDb, so by the time it returns the schema is current.
@@ -371,6 +376,21 @@ async function createAppContext(): Promise<AppContext> {
     event: K,
     payload: EventPayload<K>,
   ): void => {
+    if (event === 'workspace:status') {
+      const { workspaceId, status } =
+        payload as EventPayload<'workspace:status'>;
+      controlMonitor.publish('workspace', workspaceId, {
+        type: 'status',
+        workspaceId,
+        status,
+      });
+    } else if (event === 'notify:needsAttention') {
+      const { workspaceId } = payload as EventPayload<'notify:needsAttention'>;
+      controlMonitor.publish('workspace', workspaceId, {
+        type: 'notification',
+        workspaceId,
+      });
+    }
     emitAll(
       BrowserWindow.getAllWindows().map((w) => w.webContents),
       event,
@@ -1237,6 +1257,28 @@ if (!gotSingleInstanceLock) {
 
     const ctx = await createAppContext();
     appContext = ctx;
+    const chats = createChatOperations(
+      ctx,
+      chatHub((frame) =>
+        emitAll(
+          BrowserWindow.getAllWindows().map((w) => w.webContents),
+          'control:chatFrame',
+          frame,
+        ),
+      ),
+      (workspaceId) =>
+        emitAll(
+          BrowserWindow.getAllWindows().map((w) => w.webContents),
+          'control:contextsChanged',
+          { workspaceId },
+        ),
+    );
+    const detachObserver = ctx.harness.observeTurns((event) => {
+      if (event.type !== 'terminal')
+        controlMonitor.publish('session', event.turnId, event);
+      if (event.type !== 'activity')
+        controlMonitor.publish('workspace', event.workspaceId, event);
+    });
     const control =
       process.platform === 'darwin' &&
       app.isPackaged &&
@@ -1255,22 +1297,19 @@ if (!gotSingleInstanceLock) {
                 ),
             ),
             {
-              chats: createChatOperations(
-                ctx,
-                chatHub((frame) =>
-                  emitAll(
-                    BrowserWindow.getAllWindows().map((w) => w.webContents),
-                    'control:chatFrame',
-                    frame,
-                  ),
-                ),
-                (workspaceId) =>
-                  emitAll(
-                    BrowserWindow.getAllWindows().map((w) => w.webContents),
-                    'control:contextsChanged',
-                    { workspaceId },
-                  ),
-              ),
+              chats,
+              actions: createSessionOperations(ctx),
+              questions: createQuestionOperations(ctx, chats),
+              monitor: controlMonitor,
+              snapshot: async (scope, key, ids, check) => {
+                if (scope === 'workspace') {
+                  const ws = await ctx.workspaces.get(key);
+                  if (!ws) throw new Error('not_found');
+                  check(ws.projectId);
+                  return { workspaceId: key, status: ws.status };
+                }
+                return sessionSnapshot(ctx, key, ids, check);
+              },
               workspaces: controlWorkspaces(ctx, (workspaceId) =>
                 linkRouter.open(
                   { workspaceId },
@@ -1293,6 +1332,7 @@ if (!gotSingleInstanceLock) {
       app,
       async () => {
         appContext = undefined;
+        detachObserver();
         control?.close();
         await shutdown(ctx);
       },

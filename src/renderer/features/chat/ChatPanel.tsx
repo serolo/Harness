@@ -1187,6 +1187,7 @@ export function ChatPanel({
   const sendFollowUp = (
     message: string,
     history = contextTurns,
+    questionSourceTurnId?: string,
   ): Promise<void> => {
     const prepared = prepareSessionRecoveryPrompt(
       message,
@@ -1204,6 +1205,8 @@ export function ChatPanel({
       undefined,
       activeContextId,
       prepared.recovered ? message : undefined,
+      undefined,
+      questionSourceTurnId,
     );
   };
   const nameContextFromFirstMessage = (message: string): void => {
@@ -1525,7 +1528,9 @@ export function ChatPanel({
               jiraStatusColors={jiraSettings.statusColors}
               onOpenFile={openFile}
               isBusy={isActiveContextBusy}
-              onAnswerQuestion={sendFollowUp}
+              onAnswerQuestion={(message) =>
+                sendFollowUp(message, contextTurns, latestTurn?.turnId)
+              }
               onApprovePlan={() => {
                 setDefaultModeRevision((revision) => revision + 1);
                 const approval =

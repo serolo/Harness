@@ -40,7 +40,8 @@ export interface TaskSchedulerDeps {
   harness: Pick<
     HarnessSupervisor,
     'startTurn' | 'isActive' | 'getActiveTurnId'
-  >;
+  > &
+    Partial<Pick<HarnessSupervisor, 'turnIdForSink'>>;
   /** Resolve a workspace (to pick its worktree + harness). */
   getWorkspace: (id: string) => Promise<Workspace | null>;
   /** Shared project-aware settings and knowledge preparation. */
@@ -155,6 +156,26 @@ export class TaskScheduler {
     return this.deps.repo.get(id);
   }
 
+  /** External consent covers one immediate execution, never a deferred
+   * launch after the requesting client or its grant has disappeared. */
+  async runApproved(
+    task: ScheduledTask,
+    check: () => void,
+  ): Promise<ScheduledTask> {
+    if (
+      this.deps.harness.isActive(task.workspaceId) ||
+      this.metaHarness?.isWorkspaceClaimed(task.workspaceId)
+    )
+      throw new AppError('conflict', 'Workspace is busy.');
+    const runId = await this.runTask(task, check);
+    check();
+    if (!runId) throw new Error('execution_failed');
+    const saved = await this.deps.repo.get(task.id);
+    if (runId !== (saved.metaRunId ?? saved.turnId))
+      throw new Error('outcome_unknown');
+    return saved;
+  }
+
   /**
    * One tick: fire (or queue) every due `scheduled` task. Re-entrancy-guarded. Within a
    * single tick a workspace fires AT MOST ONCE — later due tasks for the same workspace are
@@ -173,7 +194,7 @@ export class TaskScheduler {
           this.metaHarness?.isWorkspaceClaimed(task.workspaceId) === true ||
           firedThisTick.has(task.workspaceId)
         ) {
-          await this.deps.repo.setState(task.id, 'queued');
+          await this.deps.repo.claim(task, 'queued');
           this.deps.emit('task:changed', { workspaceId: task.workspaceId });
         } else {
           firedThisTick.add(task.workspaceId);
@@ -197,7 +218,7 @@ export class TaskScheduler {
       this.deps.harness.isActive(task.workspaceId) ||
       this.metaHarness?.isWorkspaceClaimed(task.workspaceId) === true
     ) {
-      await this.deps.repo.setState(task.id, 'queued');
+      await this.deps.repo.claim(task, 'queued');
       this.deps.emit('task:changed', { workspaceId: task.workspaceId });
     } else {
       await this.runTask(task);
@@ -211,17 +232,24 @@ export class TaskScheduler {
    * events until the turnId is known, then mirrors each as a
    * `turn:event` broadcast. Terminal events advance the task row; a `conflict` re-queues.
    */
-  private async runTask(task: ScheduledTask): Promise<void> {
+  private async runTask(
+    task: ScheduledTask,
+    check?: () => void,
+  ): Promise<string | undefined> {
     const { repo, harness, emit } = this.deps;
     const workspaceId = task.workspaceId;
 
     // 1) running-before-start (double-fire guard) + clear any stale error.
-    await repo.setState(task.id, 'running', { errorMessage: null });
+    await repo.claim(task, 'running', check);
     emit('task:changed', { workspaceId });
 
     // 2) resolve the workspace; missing/archived → error.
     const workspace = await this.deps.getWorkspace(workspaceId);
-    if (!workspace || !workspace.worktreePath) {
+    if (
+      !workspace ||
+      workspace.status === 'archived' ||
+      !workspace.worktreePath
+    ) {
       await repo.setState(task.id, 'error', {
         errorMessage: 'workspace unavailable (archived?)',
       });
@@ -230,8 +258,7 @@ export class TaskScheduler {
     }
 
     if (task.agentId) {
-      await this.runMetaTask(task, workspace.projectId);
-      return;
+      return this.runMetaTask(task, workspace.projectId, check);
     }
 
     // 3) Build task-specific opts. Scheduler executions are isolated work items, so they
@@ -333,6 +360,7 @@ export class TaskScheduler {
     // 5) start the turn through the supervisor; conflict → re-queue; other throw → error.
     let turnAccepted = false;
     try {
+      check?.();
       const handle = await harness.startTurn(
         workspaceId,
         opts,
@@ -340,7 +368,9 @@ export class TaskScheduler {
         task.harnessOverride ?? undefined,
       );
       turnAccepted = true;
-      turnId = harness.getActiveTurnId(workspaceId) ?? undefined;
+      turnId = harness.turnIdForSink
+        ? harness.turnIdForSink(sink)
+        : harness.getActiveTurnId(workspaceId);
       if (turnId !== undefined && !terminalHandled) {
         // Record the turn id so boot reconcile can join it; state stays `running`.
         await repo.setState(task.id, 'running', { turnId });
@@ -358,9 +388,10 @@ export class TaskScheduler {
       if (pendingTerminal !== undefined) {
         await applyTerminal(pendingTerminal);
       }
+      return turnId;
     } catch (err) {
       if (!turnAccepted) this.deps.turnPreparation.discard(opts);
-      if (err instanceof AppError && err.code === 'conflict') {
+      if (!check && err instanceof AppError && err.code === 'conflict') {
         await repo.setState(task.id, 'queued');
       } else {
         await repo.setState(task.id, 'error', {
@@ -368,13 +399,16 @@ export class TaskScheduler {
         });
       }
       emit('task:changed', { workspaceId });
+      if (check) throw err;
+      return undefined;
     }
   }
 
   private async runMetaTask(
     task: ScheduledTask,
     projectId: string,
-  ): Promise<void> {
+    check?: () => void,
+  ): Promise<string | undefined> {
     const meta = this.metaHarness;
     if (!meta) {
       await this.deps.repo.setState(task.id, 'error', {
@@ -411,6 +445,7 @@ export class TaskScheduler {
       return;
     }
     try {
+      check?.();
       const run = await meta.start(
         {
           projectId,
@@ -443,11 +478,14 @@ export class TaskScheduler {
       };
       await meta.onTerminal(run.id, finish);
       this.deps.emit('task:changed', { workspaceId: task.workspaceId });
+      return run.id;
     } catch (error) {
       await this.deps.repo.setState(task.id, 'error', {
         errorMessage: sanitizeErrorMessage(error, 'failed to start meta run'),
       });
       this.deps.emit('task:changed', { workspaceId: task.workspaceId });
+      if (check) throw error;
+      return undefined;
     }
   }
 }

@@ -833,3 +833,92 @@ fn operation_watch_resumes_from_page_cursor_and_outputs_each_event_once() {
         .collect::<Vec<_>>();
     assert_eq!(rows, vec![1, 2]);
 }
+
+#[test]
+fn mcp_discovers_only_synthetic_tauri_metadata_grants() {
+    use std::process::Stdio;
+    let profile = Profile::new();
+    let path = profile.0.join(".harness/control/default.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+    let worker = thread::spawn(move || {
+        let projects = [harness_protocol::Project {
+            project_id: "p1".into(),
+            name: "Demo".into(),
+        }];
+        for grants in [&projects[..], &[][..]] {
+            for params in [json!({}), json!({"includeScopes": true})] {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut line = String::new();
+                BufReader::new(&socket).read_line(&mut line).unwrap();
+                let mut req: Request = serde_json::from_str(&line).unwrap();
+                assert_eq!(req.method, harness_protocol::Method::Doctor);
+                assert_eq!(req.params, params);
+                assert!(req.token.is_none());
+                let reply = harness_tauri_dev::respond(&req, grants);
+                writeln!(socket, "{reply}").unwrap();
+                let paired = !grants.is_empty() && params["includeScopes"] == true;
+                assert_eq!(reply["data"]["paired"], paired);
+                if paired {
+                    assert_eq!(reply["data"]["scopes"], json!(["metadata"]));
+                } else {
+                    assert!(reply["data"].get("scopes").is_none());
+                }
+                req.token = Some("synthetic-rejected-credential".into());
+                assert_eq!(
+                    harness_tauri_dev::respond(&req, grants)["error"]["code"],
+                    "denied"
+                );
+            }
+        }
+    });
+    let mut child = Command::new(env!("CARGO_BIN_EXE_harness"))
+        .env_clear()
+        .env("HOME", &profile.0)
+        .env("HARNESS_TEST_FIXTURE", "2")
+        .args(["mcp", "--no-start"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut next = || serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap();
+    writeln!(input, "{}", json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}
+    }})).unwrap();
+    assert_eq!(next()["id"], 1);
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )
+    .unwrap();
+    for (id, expected) in [
+        (2, vec!["list_chats", "list_projects", "list_workspaces"]),
+        (3, vec![]),
+    ] {
+        writeln!(
+            input,
+            "{}",
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/list","params":{}})
+        )
+        .unwrap();
+        let response = next();
+        assert_eq!(response["id"], id);
+        let mut names: Vec<_> = response["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, expected);
+    }
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    worker.join().unwrap();
+}

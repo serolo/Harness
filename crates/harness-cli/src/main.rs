@@ -34,6 +34,8 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Serve approved Harness tools over MCP stdio. Pair separately with harness pair.
+    Mcp,
     /// Check Desktop connectivity and pairing
     Doctor,
     /// Request access. Compare the code on stderr with Desktop before approving.
@@ -104,6 +106,7 @@ fn path_arg(path: String) -> Result<String, Failure> {
 impl Action {
     fn params(self) -> Result<(Method, Value), Failure> {
         Ok(match self {
+            Self::Mcp => unreachable!("MCP owns stdio and does not issue a CLI request"),
             Self::Doctor => (Method::Doctor, json!({})),
             Self::Pair {
                 label,
@@ -223,6 +226,15 @@ async fn main() -> ExitCode {
         }
         err.exit()
     });
+    if matches!(args.action, Action::Mcp) {
+        return match harness_mcp::serve(args.profile, !args.no_start).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(reason) => {
+                eprintln!("Harness MCP: {reason}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let machine = args.json || args.jsonl;
     let id = args
         .request_id

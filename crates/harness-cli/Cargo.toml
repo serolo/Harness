@@ -9,6 +9,7 @@ publish.workspace = true
 serde_json.workspace = true
 harness-protocol.workspace = true
 harness-client.workspace = true
+harness-mcp = { path = "../harness-mcp" }
 tokio.workspace = true
 clap = { version = "4", features = ["derive"] }
 uuid = { version = "1", features = ["v4"] }

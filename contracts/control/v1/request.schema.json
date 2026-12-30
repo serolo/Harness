@@ -33,7 +33,7 @@
         "params": {
           "type": "object",
           "required": [],
-          "properties": {},
+          "properties": { "includeScopes": { "const": true } },
           "additionalProperties": false
         },
         "token": {

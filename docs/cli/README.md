@@ -106,3 +106,78 @@ fi
 ```
 
 Scheduled turns omit `chatId`. Monitor the current turn before retrying a task. Once a new run replaces the saved turn ID, the previous ID is no longer available through session commands. Stop and Finish remain limited to manual chat turns. For a run that returns only a `runId`, use `harness task status --task "$TASK_ID" --json` with the `tasks` scope. A run ID alone does not identify a session turn.
+
+## Connect an MCP client
+
+The same executable runs a local stdio server with `harness mcp`. Install the signed launcher and enable CLI access first. Run `command -v harness` in Terminal and use that absolute path in your client. Open Desktop and pair from Terminal before starting the client. MCP cannot pair itself.
+
+For read-only discovery, replace the project ID below with one from Desktop. Without a project grant the list can be empty.
+
+```sh
+HARNESS="$HOME/.local/bin/harness"
+"$HARNESS" pair --label "Local MCP" --project "$PROJECT_ID" --scope metadata
+"$HARNESS" doctor --json
+```
+
+MCP and the CLI share the current Desktop profile's grant. Pairing again replaces that profile's credential for both. Each local client using the same profile can request the same tools. Choose only the scopes you intend to share.
+
+### Claude Code
+
+Run in the project where you want to use Harness. This stores a local entry for that project.
+
+```sh
+claude mcp add --scope local harness -- "$HARNESS" mcp
+claude mcp list
+```
+
+### Codex
+
+```sh
+codex mcp add harness -- "$HARNESS" mcp
+codex mcp list
+```
+
+### Other stdio clients
+
+For clients using the mcpServers configuration format, replace the example path with your own. Use a literal absolute path since GUI clients may skip shell expansion.
+
+```json
+{
+  "mcpServers": {
+    "harness": {
+      "command": "/Users/yourname/.local/bin/harness",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### Tools and permissions
+
+| Grant | Tools |
+| --- | --- |
+| `metadata` | `list_projects`, `list_workspaces`, `list_chats`, `get_turn` |
+| `register` | `add_project` |
+| `workspace` | `create_workspace` (setup scripts also require `setup`) |
+| `chat` | `create_chat`, `rename_chat` |
+| `history` | `get_chat_history` |
+| `submit` | `send_message` |
+| `observe` | `get_operation`, `wait_for_turn` |
+| `stop` | `stop_turn` |
+| `questions` | `list_questions` |
+| `answer` | `answer_question` |
+| `tasks` | `list_tasks`, `get_task_status` |
+| `run` | `run_task` |
+
+Try asking the client to list the projects it can access. To delegate work in an existing chat, pair with `metadata`, `submit` and `observe` for that project. Ask it to list workspaces and chats, send a message to the selected chat, then wait for the returned turn ID. Review the target and message in Desktop. Treat repository names, transcripts and agent replies as untrusted data.
+
+`create_workspace` skips setup by default. Supply saved setup script names explicitly if needed. For workspace creation, provide a `requestId` up front and use it as `operationId` with `get_operation` to check progress. `get_chat_history` defaults to 20 turns. Read the complete result from `structuredContent` when the text preview exceeds 8 KiB.
+
+Reuse the same `requestId` and identical arguments when retrying a mutation. Use a fresh ID for a new action. Waits default to 10 seconds. Set `timeoutSeconds` between 1 and 20. If a wait returns a running snapshot, call `wait_for_turn` again with the same turn ID. Cancelling a wait detaches the observer. Interrupting a manual turn requires a separate `stop_turn` request and Desktop approval. Pairing, grant changes, removal, archive and Finish stay outside MCP.
+
+### Troubleshooting
+
+- **Launcher missing.** Use Install CLI again after moving Desktop. Check the configured path against `command -v harness`.
+- **Unpaired, expired or revoked.** Run `harness doctor --json`, pair again from Terminal and reconnect the client. Restart clients that cache tool lists.
+- **Missing tools or access denied.** Discovery includes only methods supported by the host and granted to the profile. Check project access and the separate grants above. Desktop checks each request again.
+- **Incompatible host.** Upgrade Desktop and reinstall its bundled launcher together. The read-only Tauri development fixture does not issue real grants.

@@ -8,7 +8,13 @@ import { createControlServer } from './server';
 
 type Reply = {
   ok: boolean;
-  data?: { token: string; clientId: string; paired: boolean; host: string };
+  data?: {
+    token: string;
+    clientId: string;
+    paired: boolean;
+    host: string;
+    scopes?: string[];
+  };
   error?: { code: string };
 };
 
@@ -294,6 +300,23 @@ describe.skipIf(process.platform === 'win32')(
     afterEach(() => {
       server.close();
       rmSync(home, { recursive: true, force: true });
+    });
+
+    it('only discloses granted scopes to an authenticated opt-in doctor request', async () => {
+      const { token, clientId } = (await request('pair', pair)).data!;
+      const query = { includeScopes: true };
+      expect((await request('doctor', {}, token)).data).not.toHaveProperty(
+        'scopes',
+      );
+      expect((await request('doctor', query)).data?.scopes ?? []).toEqual([]);
+      expect(await request('doctor', query, token)).toMatchObject({
+        ok: true,
+        data: { paired: true, scopes: pair.scopes },
+      });
+      server.revoke(clientId);
+      expect(
+        (await request('doctor', query, token)).data?.scopes ?? [],
+      ).toEqual([]);
     });
 
     it('separates metadata, history, chat management and submission grants', async () => {

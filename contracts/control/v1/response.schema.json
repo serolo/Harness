@@ -328,6 +328,11 @@
                 "version": {
                   "const": "1"
                 },
+                "scopes": {
+                  "type": "array",
+                  "maxItems": 16,
+                  "items": { "type": "string" }
+                },
                 "paired": {
                   "type": "boolean"
                 }

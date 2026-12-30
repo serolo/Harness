@@ -106,3 +106,22 @@ The live review found a task turn that session wait could not resolve and a pend
 No new migration, renderer privileges or access scopes were required for these fixes. Verification used the Electron test database and local socket fixtures, without a new live provider run.
 
 The follow-up security review passed. All blocking repository gates passed, including the production build. Electron ran 2,416 passing tests with 3 skipped. All 23 Rust process tests passed, along with formatting, Clippy and both Rust builds.
+
+## Phase 5 — MCP over stdio
+
+Based on local Phase 4 commit `7d2770d`. The Rust executable now hosts `harness mcp` through `harness-mcp` and pinned rmcp 3.17.1. The 18-tool registry maps v1 schemas to the shared client. No new Desktop listener, shell execution, renderer bridge or migration is required. Existing internal MCP servers remain separate.
+
+### Security and compatibility
+
+The Phase 5 security review covered transport, grants, credentials, filesystem access, child environment and tool dispatch. It found no blocking issue. The review identified duplicated transcript content. Text previews now stop at 8 KiB with a truncation marker while structured results retain the complete response. The referenced `.Codex/rules` directory was unavailable.
+
+Opt-in doctor discovery returns authenticated scopes. Older clients retain the original handshake. Calls refresh grants and Desktop checks access again. The Tauri development adapter advertises metadata for synthetic grants only. Real tokens and mutations remain unsupported there. Disconnect the MCP client and revoke the Desktop grant to disable access.
+
+### Client evidence
+
+- macOS 15.7.5, Apple Git 2.50.1, Harness CLI 0.1.0. Configuration commands were tested in temporary directories.
+- Codex CLI 0.180.0-alpha.5.1 listed the synthetic Local demo project, sent a message to a test chat and waited for completion. The noninteractive smoke run preapproved only the test server's send_message tool for that invocation.
+- Claude Code 2.1.200 reported a connected stdio server. Claude Code was signed out and could not run an authenticated workflow.
+- The independent TypeScript SDK exercised the debug binary with disposable socket responses. The release executable initialized without a host, exposed no tools and returned a structured unavailable error. No valid macOS signing identity was present. Signed bundle, production Keychain and authenticated Claude checks remain outstanding. The migration-only tauri:compare script is absent from this branch.
+
+All blocking repository gates passed with the debug CLI enabled. Vitest passed 2,428 tests including 11 independent MCP SDK cases, with 3 skipped. The advisory audit reported 49 dependency findings. Rust formatting, Clippy, 24 process tests and release builds for Apple Silicon and Intel passed. The Rust adapter test verified that synthetic Tauri metadata discovery disappears after revocation.

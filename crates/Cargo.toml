@@ -1,5 +1,5 @@
 [workspace]
-members = ["harness-cli", "harness-client", "harness-protocol", "harness-tauri-dev"]
+members = ["harness-cli", "harness-client", "harness-protocol", "harness-tauri-dev", "harness-mcp"]
 resolver = "3"
 
 [workspace.package]

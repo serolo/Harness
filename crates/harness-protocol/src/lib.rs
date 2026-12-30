@@ -130,7 +130,10 @@ impl Request {
         let string = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or_default();
         let project_id = |s: &str| valid_text(s) && s.encode_utf16().count() <= 128;
         match self.method {
-            Method::Doctor | Method::ProjectList => p.is_empty(),
+            Method::Doctor => {
+                p.is_empty() || (p.len() == 1 && p.get("includeScopes") == Some(&Value::Bool(true)))
+            }
+            Method::ProjectList => p.is_empty(),
             Method::ProjectGet | Method::ProjectRemove => {
                 p.len() == 1 && project_id(string("projectId"))
             }
@@ -313,6 +316,8 @@ pub struct Doctor {
     pub host: String,
     pub features: Vec<String>,
     pub paired: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

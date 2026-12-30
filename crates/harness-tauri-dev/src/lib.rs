@@ -31,7 +31,18 @@ pub fn respond_with_chats(
     }
     let data = match request.method {
         Method::Doctor => {
-            json!({"host":"tauri","instanceId":"disposable","version":"1","paired":false,"features":["doctor","project.list","workspace.list","workspace.get","chat.list","chat.get"]})
+            // Only explicit MCP discovery sees the synthetic grant. The
+            // ordinary credential-free handshake stays unpaired.
+            let discover = request.params["includeScopes"] == true && !granted.is_empty();
+            let mut info = json!({
+                "host":"tauri", "instanceId":"disposable", "version":"1",
+                "paired":discover,
+                "features":["doctor","project.list","workspace.list","workspace.get","chat.list","chat.get"]
+            });
+            if discover {
+                info["scopes"] = json!(["metadata"]);
+            }
+            info
         }
         Method::ProjectList => json!({"projects":granted}),
         Method::WorkspaceList | Method::WorkspaceGet => {

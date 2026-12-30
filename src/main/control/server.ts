@@ -350,13 +350,19 @@ export function createControlServer(options: Options) {
       if (!features.includes(method)) reject('invalid_request');
       grant = authorized(request.token);
       if (method === 'doctor') {
-        methods['project.list'].parse(request.params);
+        // Older v1 clients reject unknown response fields. Only return the
+        // authenticated client's own grants on explicit discovery.
+        const { includeScopes } = z
+          .object({ includeScopes: z.literal(true).optional() })
+          .strict()
+          .parse(request.params);
         return ok({
           version: '1',
           host: 'electron',
           instanceId,
           features,
           paired: Boolean(grant),
+          ...(includeScopes && grant ? { scopes: grant.scopes } : {}),
         });
       }
       if (method === 'pair') {

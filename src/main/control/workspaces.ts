@@ -23,6 +23,7 @@ function summary(ws: Workspace) {
 }
 
 type Check = () => void;
+type BeforeCheckout = (repoPath: string, ref: string) => Promise<string>;
 type Progress = (message: string) => void;
 type Checkpoint = (id: string, name: string) => void;
 
@@ -35,6 +36,7 @@ async function create(
   approve: (detail: string) => Promise<void>,
   beginMutation: () => void,
   checkpoint?: Checkpoint,
+  beforeCheckout?: BeforeCheckout,
 ) {
   const { projectId, name, base, branch, current, jira, pr, setup, readyPort } =
     params as {
@@ -157,6 +159,7 @@ async function create(
         check,
         skipSetup,
         expectedSha,
+        ...(beforeCheckout ? { beforeCheckout } : {}),
         ...(expectedSha && settings ? { approvedPrSettings: settings } : {}),
       },
     );
@@ -306,6 +309,7 @@ export function controlWorkspaces(ctx: AppContext, open: (id: string) => void) {
     allowSetup = false,
     checkpoint?: Checkpoint,
     beginMutation: () => void = check,
+    beforeCheckout?: BeforeCheckout,
   ) => {
     check();
     const projectId = params.projectId as string;
@@ -328,6 +332,7 @@ export function controlWorkspaces(ctx: AppContext, open: (id: string) => void) {
         approve,
         beginMutation,
         checkpoint,
+        beforeCheckout,
       );
     const ws = await ctx.workspaces.get(id);
     if (!ws || ws.projectId !== projectId || ws.status === 'archived')

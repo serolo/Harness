@@ -29,6 +29,8 @@ import {
   type Snapshot,
 } from './monitor';
 import { questionMethods, questionResponses } from './questionsProtocol';
+import { createBatches, type BatchOptions } from './batches';
+import { batchMethods } from './batchManifest';
 const operations = { ...chatMethods, ...actionMethods, ...questionMethods };
 const responses = {
   ...chatResponses,
@@ -80,10 +82,11 @@ const scopes = z
       'answer',
       'tasks',
       'run',
+      'orchestrate',
     ]),
   )
   .min(1)
-  .max(16);
+  .max(17);
 const label = text.refine((s) => Array.from(s).length <= 80);
 const pair = z
   .object({
@@ -194,6 +197,7 @@ interface Options {
     approve: (detail: string) => Promise<boolean>,
     check: (projectId?: string) => void,
   ) => Promise<unknown>;
+  batches?: Omit<BatchOptions, 'dir'>;
   actions?: Options['chats'];
   questions?: Options['chats'];
   monitor?: Monitor;
@@ -233,7 +237,9 @@ function reject(code: string): never {
 export function createControlServer(options: Options) {
   const monitor = options.monitor ?? new Monitor();
   const creating = new Set<string>();
+  let batches: ReturnType<typeof createBatches> | undefined;
   const features = [
+    ...(options.batches ? batchMethods : []),
     ...coreFeatures,
     ...(options.actions ? Object.keys(actionMethods) : []),
     ...(options.questions ? Object.keys(questionMethods) : []),
@@ -276,6 +282,9 @@ export function createControlServer(options: Options) {
     monitor.clear();
     stop?.();
     stop = undefined;
+    const engine = batches;
+    batches = undefined;
+    engine?.close();
   }
   function save() {
     const tmp = file + '.' + randomUUID();
@@ -387,6 +396,53 @@ export function createControlServer(options: Options) {
         state.grants.push(grant);
         audit('paired');
         return ok({ token, clientId: grant.clientId });
+      }
+      if (options.batches && method.startsWith('run.')) {
+        if (!grant || !grant.scopes.includes('orchestrate')) reject('denied');
+        const client = grant;
+        if (
+          ['run.start', 'run.retry', 'run.resume'].includes(method) &&
+          (!client.scopes.includes('workspace') ||
+            !client.scopes.includes('chat') ||
+            !client.scopes.includes('submit'))
+        )
+          reject('denied');
+        if (!privateDirectory(dir, false)) reject('unavailable');
+        batches ??= createBatches({
+          ...options.batches,
+          dir,
+          hasGrant: (id) =>
+            state.grants.some(
+              (g) => g.clientId === id && g.expiresAt > Date.now(),
+            ),
+        });
+        let accepted = false;
+        const check = (projectId: string) => {
+          if (
+            !stop ||
+            !state.enabled ||
+            !state.grants.includes(client) ||
+            client.expiresAt <= Date.now() ||
+            !client.projectIds.includes(projectId) ||
+            (!accepted && !active())
+          )
+            reject('denied');
+        };
+        const value = await batches.dispatch(method, request.params, {
+          clientId: client.clientId,
+          requestId,
+          check,
+          approve: async (detail) => {
+            await confirm(
+              'Client ' + client.label + ' requests batch access.\n' + detail,
+            );
+            if (!accepted && !active()) reject('denied');
+            accepted = true;
+            return true;
+          },
+        });
+        audit('ok');
+        return ok(value);
       }
       const watch = Object.hasOwn(watchMethods, method)
         ? watchMethods[method as keyof typeof watchMethods].parse(
@@ -834,6 +890,7 @@ export function createControlServer(options: Options) {
       save();
     },
     revoke(clientId: string) {
+      batches?.revoke(clientId);
       state.grants = state.grants.filter((g) => g.clientId !== clientId);
       if (state.enabled) save();
     },

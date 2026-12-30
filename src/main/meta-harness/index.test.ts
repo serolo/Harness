@@ -461,6 +461,25 @@ async function start() {
 }
 
 describe('MetaHarnessService lifecycle', () => {
+  it('reserves batch children across manual, scheduler and competing starts until exact release', () => {
+    const wake = vi.fn();
+    service.onClaimsReleased(wake);
+    activeWorkspaces.add('source');
+    expect(() => service.claimBatchChild('source', 'a')).toThrow();
+    activeWorkspaces.clear();
+    const release = service.claimBatchChild('source', 'a');
+    expect(() => service.authorizeWorkspaceStart('source')).toThrow();
+    expect(() => service.authorizeWorkspaceStart('source', 'a')).not.toThrow();
+    expect(() => service.claimBatchChild('source', 'b')).toThrow();
+    release();
+    const next = service.claimBatchChild('source', 'b');
+    release();
+    expect(service.isWorkspaceClaimed('source')).toBe(true);
+    expect(wake).toHaveBeenCalledExactlyOnceWith(['source']);
+    next();
+    expect(service.isWorkspaceClaimed('source')).toBe(false);
+  });
+
   it('starts a visible claimed coordinator through the supervisor with scoped MCP config', async () => {
     const run = await start();
     expect(run).toMatchObject({

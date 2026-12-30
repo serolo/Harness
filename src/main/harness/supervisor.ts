@@ -34,6 +34,7 @@ import type { EventChannel, EventPayload, HarnessInfo } from '@shared/ipc';
 import type { TurnStatus, Workspace, WorkspaceStatus } from '@shared/models';
 import { AppError } from '@shared/errors';
 import { logger } from '../logging';
+import { batchGuard, type BatchTurn } from './batchPolicy';
 import type { TurnRecorder } from './turns';
 import type { NotificationService } from './notifications';
 import { sanitizeErrorMessage } from '../security/sanitize-error';
@@ -100,6 +101,7 @@ interface LiveTurn {
   handle?: TurnHandle;
   /** Set when the user (or quit) requested an interrupt — maps the terminal to `interrupted`. */
   interrupted: boolean;
+  batchOwned: boolean;
   hasReply?: boolean;
   replyPrefix?: string;
   inProposal?: boolean;
@@ -475,6 +477,7 @@ export class HarnessSupervisor {
       workspaceId,
       contextId,
       turnId,
+      batchOwned: !!(opts as BatchTurn)[batchGuard],
       interrupted: forceInterruptRequested,
       stopRequested: forceInterruptRequested,
       interruptDelivered: false,
@@ -504,6 +507,8 @@ export class HarnessSupervisor {
     this.startedTurnIds.set(registryKey, turnId);
     this.starting.delete(registryKey);
     try {
+      // Persist the exact batch turn before asynchronous startup or provider side effects.
+      (opts as BatchTurn)[batchGuard]?.();
       await this.deps.setStatus(workspaceId, 'working');
     } catch (error) {
       this.registry.delete(registryKey);
@@ -897,6 +902,8 @@ export class HarnessSupervisor {
       live.turnId !== turnId ||
       live.contextId !== contextId ||
       live.workspaceId !== workspaceId ||
+      // A manual finish cannot count as successful dependency completion.
+      live.batchOwned ||
       !live.hasReply ||
       !live.handle ||
       live.stopRequested ||

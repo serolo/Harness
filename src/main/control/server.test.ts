@@ -10,6 +10,7 @@ import {
   mkdirSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import type { BatchChild } from './batches';
 import { createControlServer } from './server';
 
 describe.skipIf(process.platform === 'win32')(
@@ -33,13 +34,18 @@ describe.skipIf(process.platform === 'win32')(
       server.close();
       rmSync(root, { force: true, recursive: true });
     });
-    async function call(method: string, params: object, token?: string) {
+    async function call(
+      method: string,
+      params: object,
+      token?: string,
+      requestId = 'test',
+    ) {
       const socket = createConnection(join(dir, 'default.sock'));
       socket.setTimeout(3000, () => socket.destroy(new Error('timeout')));
       socket.write(
         JSON.stringify({
           version: 1,
-          requestId: 'test',
+          requestId,
           method,
           params,
           token,
@@ -90,6 +96,94 @@ describe.skipIf(process.platform === 'win32')(
       expect(await call('project.list', {}, token)).toMatchObject({
         error: { code: 'denied' },
       });
+    });
+    it('requires project and execution grants over the socket and aborts a running child on revoke', async () => {
+      const createWorkspace = vi.fn(async () => 'ws1');
+      const child = vi.fn<BatchChild>(
+        ({ signal }) =>
+          new Promise<never>((_, reject) => {
+            signal.addEventListener(
+              'abort',
+              () => reject(new Error('revoked')),
+              { once: true },
+            );
+          }),
+      );
+      server = createControlServer({
+        dir,
+        projects,
+        approve: async () => true,
+        batches: { createWorkspace, child, answered: async () => false },
+      });
+      await server.enable();
+      async function grant(scopes: string[]) {
+        const reply = await call('pair', {
+          label: 'Agent',
+          projectIds: ['p'],
+          expiresIn: 60,
+          scopes,
+          code: '123456',
+        });
+        expect(reply.ok).toBe(true);
+        return reply.data as { token: string; clientId: string };
+      }
+      const plan = (token: string, projectId = 'p') =>
+        call(
+          'run.plan',
+          {
+            manifest: {
+              items: [
+                {
+                  id: 'job',
+                  projectId,
+                  source: { jira: 'TEST-1' },
+                  provider: 'codex',
+                  instructions: 'Inspect issue',
+                },
+              ],
+            },
+          },
+          token,
+          'plan',
+        );
+      const start = (token: string, planId: string) =>
+        call('run.start', { planId }, token, 'start');
+      const denied = { ok: false, error: { code: 'denied' } };
+      const execution = ['workspace', 'chat', 'submit'];
+      const actor = await grant(execution);
+      expect(await plan(actor.token)).toMatchObject(denied);
+      const planner = await grant(['orchestrate']);
+      const preview = await plan(planner.token);
+      expect(preview.ok).toBe(true);
+      expect(await start(planner.token, preview.data.planId)).toMatchObject(
+        denied,
+      );
+      const owner = await grant(['orchestrate', ...execution]);
+      expect(await plan(owner.token, 'ungranted')).toMatchObject(denied);
+      expect(await start(owner.token, preview.data.planId)).toMatchObject(
+        denied,
+      );
+      const approved = await plan(owner.token);
+      expect(approved.ok).toBe(true);
+      expect(createWorkspace).not.toHaveBeenCalled();
+      const run = await start(owner.token, approved.data.planId);
+      expect(run).toMatchObject({ ok: true, data: { status: 'running' } });
+      const status = (token: string) =>
+        call('run.status', { runId: run.data.runId }, token, 'status');
+      expect(await status(planner.token)).toMatchObject(denied);
+      expect(await status(owner.token)).toMatchObject({
+        ok: true,
+        data: { items: [{ workspaceId: 'ws1', status: 'running' }] },
+      });
+      expect(child).toHaveBeenCalledTimes(1);
+      const input = child.mock.calls[0]![0];
+      server.revoke(planner.clientId);
+      expect(input.signal.aborted).toBe(false);
+      expect(() => input.check()).not.toThrow();
+      server.revoke(owner.clientId);
+      expect(input.signal.aborted).toBe(true);
+      expect(() => input.check()).toThrow();
+      expect(await status(owner.token)).toMatchObject(denied);
     });
     it('fails closed after an ambiguous project mutation without echoing internal errors', async () => {
       await server.enable();

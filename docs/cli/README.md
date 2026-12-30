@@ -74,7 +74,7 @@ The Rust workspace builds a single native executable. Live connections require a
 HARNESS_TEST_CLI="$PWD/crates/target/debug/harness" node scripts/vitest-electron.mjs run src/main/control
 ```
 
-The tests isolate the socket, bypass Keychain and the bundle identity check in debug fixtures, and exercise the v1 handshake. Electron owns project and workspace writes. The Tauri development adapter supports doctor, project list and workspace and chat list/get against synthetic grants. It has no access to production data. A production Tauri listener, live credential migration and MCP tools are outside this build.
+The tests isolate the socket, bypass Keychain and the bundle identity check in debug fixtures, and exercise the v1 handshake. Electron owns project and workspace writes. The Tauri development adapter supports doctor, project list and workspace and chat list/get against synthetic grants. It has no access to production data. A production Tauri listener and live credential migration are outside this build.
 
 ## Phase 4 — Follow work and respond
 
@@ -181,3 +181,68 @@ Reuse the same `requestId` and identical arguments when retrying a mutation. Use
 - **Unpaired, expired or revoked.** Run `harness doctor --json`, pair again from Terminal and reconnect the client. Restart clients that cache tool lists.
 - **Missing tools or access denied.** Discovery includes only methods supported by the host and granted to the profile. Check project access and the separate grants above. Desktop checks each request again.
 - **Incompatible host.** Upgrade Desktop and reinstall its bundled launcher together. The read-only Tauri development fixture does not issue real grants.
+
+## Run a batch
+
+The Electron host on macOS can coordinate isolated Codex tasks. Install a Codex CLI with named filesystem permissions and sign in first. Each item gets its own retained worktree. No setup scripts run. The Tauri development host does not advertise batch execution.
+
+Pair with `orchestrate` for planning, monitoring and approved cancellation. Starting, resuming or retrying also requires `workspace`, `chat` and `submit`. The same client must own the plan and run. Pairing again replaces the active profile credential.
+
+```sh
+harness pair --label "Batch review" --project "$PROJECT_ID" \
+  --scope orchestrate --scope workspace --scope chat --scope submit
+```
+
+Save a manifest as `batch.json` and replace the sample project ID and issue keys. Desktop stores the instructions locally in `~/.harness/control/batches.v1.json` with owner-only permissions. Keep secrets out of the file and prompts.
+
+```json
+{
+  "concurrency": 2,
+  "timeoutSeconds": 600,
+  "maxTurns": 6,
+  "failurePolicy": "continue",
+  "items": [
+    {
+      "id": "api",
+      "projectId": "PROJECT_ID",
+      "source": { "jira": "APP-101" },
+      "provider": "codex",
+      "instructions": "Review the API tests and report missing cases."
+    },
+    {
+      "id": "web",
+      "projectId": "PROJECT_ID",
+      "source": { "jira": "APP-102" },
+      "provider": "codex",
+      "instructions": "Review the web tests and report missing cases."
+    }
+  ]
+}
+```
+
+```sh
+harness run plan --file batch.json --json
+harness run start --plan "$PLAN_ID" --json
+harness run status --run "$RUN_ID" --json
+harness run wait --run "$RUN_ID" --timeout 60 --json
+```
+
+Use the returned plan ID after reviewing the normalized manifest and SHA-256 digest. Planning saves a preview without checking out code or starting agents. Verify the same digest in Desktop before allowing execution. PR heads require separate confirmation. A wait timeout returns the latest available snapshot and leaves execution alone.
+
+- Each source selects one Jira issue, a PR such as `{"pr":42}`, or a branch such as `{"base":"main","branch":"review/api"}`. Access defaults to `read-only`. Set `"access":"workspace-write"` for local changes. The runner never automatically pushes, merges or publishes.
+- Use `"dependsOn":["api"]` to wait for another item to complete. Dependencies control ordering only. They do not copy changes across worktrees. Independent work continues after a failure unless `failurePolicy` is `fail-fast`.
+- Limits are 128 KiB, 1–16 items, 8 incoming or outgoing dependencies per item, 1–2 concurrent children across clients, 10–3600 active seconds per run and at most 64 attempts including retries. Launch Desktop with `HARNESS_BATCH_CONCURRENCY=1` to reduce the shared cap to one. Each attempt consumes a turn even if checkout fails. Any reported `costMicros` is an estimate.
+- Open the returned `workspaceUrl` or follow workspace, chat and turn IDs in the snapshot. Resolve questions in Desktop and run `harness run resume --run "$RUN_ID"` after the answers finish. Interrupted runs also require explicit resume. Inspect any partial checkout manually.
+- Use `harness run retry --run "$RUN_ID"` after failure or `harness run cancel --run "$RUN_ID"` to stop remaining owned work. Successful items stay complete. Prepared worktrees are reused. The journal retains up to 96 records and can evict unused plans, completed, cancelled or expired-client records at capacity.
+
+MCP exposes `plan_run`, `start_run`, `get_run`, `wait_for_run`, `cancel_run`, `resume_run` and `retry_run` according to host support and grants. Pass the manifest object directly to `plan_run`. MCP does not read a manifest path.
+
+### Batch questions and recovery
+
+Use the question form to answer. Desktop asks separately before starting any manual turn in a batch chat, including answers sent through the CLI or MCP. **Start manual turn** uses project permissions. It can enable writes, network access, tools and delegation beyond the batch permissions. Batch limits and cancellation do not cover that turn. Use **Stop** in the chat to interrupt it. Cancelling the confirmation leaves the question open.
+
+Run `harness run resume --run "$RUN_ID"` when an answer finishes. Ready branches can proceed while unrelated questions remain open. If the answer asks another question, the snapshot points to the new question. An interrupted, failed or superseded answer becomes `answer_failed`. Inspect the chat and any changes, then use `harness run retry --run "$RUN_ID"` to run the original instructions again under the batch restrictions. Retry reuses the prepared worktree and chat and starts a fresh attempt. Other pending questions remain open.
+
+### Checkout compatibility
+
+Review the warnings in the plan before starting. Desktop checks local Git sources during planning and inspects the resolved commit again before checkout. A PR head is inspected after approval. An item with `codex_project_config` cannot run in isolation. Choose a compatible source or review the repository manually. Keep the project's configuration intact. If you see `checkout_unverified`, check the base ref, local objects and Git support for `--no-lazy-fetch`. The item’s `remediation` field gives the next step.

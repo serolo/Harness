@@ -125,3 +125,30 @@ Opt-in doctor discovery returns authenticated scopes. Older clients retain the o
 - The independent TypeScript SDK exercised the debug binary with disposable socket responses. The release executable initialized without a host, exposed no tools and returned a structured unavailable error. No valid macOS signing identity was present. Signed bundle, production Keychain and authenticated Claude checks remain outstanding. The migration-only tauri:compare script is absent from this branch.
 
 All blocking repository gates passed with the debug CLI enabled. Vitest passed 2,428 tests including 11 independent MCP SDK cases, with 3 skipped. The advisory audit reported 49 dependency findings. Rust formatting, Clippy, 24 process tests and release builds for Apple Silicon and Intel passed. The Rust adapter test verified that synthetic Tauri metadata discovery disappears after revocation.
+
+## Phase 6 — Batch orchestration
+
+Based on local Phase 5 commit `0d7add0`. The Rust CLI and MCP server share seven v1 operations. Electron owns approval, persistence, scheduling and Codex execution. The read-only Tauri fixture still rejects unsupported writes. No renderer bridge or database migration was added.
+
+The private journal stores normalized instructions, project IDs, deadlines, attempt IDs and workspace/chat/turn checkpoints. The grant owner must approve execution in Desktop. Revocation interrupts owned children. Startup never launches them. Resume reconciles saved turns and requires explicit approval. A partial checkout stays on disk for manual inspection. Disable CLI access to stop admission and preserve worktrees.
+
+### Phase 6 security review
+
+Reviewed local socket grants, plan binding, checkout allocation, credential isolation, question claims, process ownership and the Rust MCP boundary. The independent review identified competing workspace allocation and incomplete question-chain validation. Both passed re-review after serialization and bounded same-chat traversal. Additional checks cover journal failure, expired-owner eviction, incomplete checkout reuse, fail-fast question retention and waiting for provider exit. The checkout queue is shared by batch clients. The provider cap remains two by default.
+
+### Evidence and limits
+
+- 300 focused Electron tests passed across 24 files with the debug CLI enabled. Three Jira fixtures exercised two slots, independent work, question handling and failed-item retry. Additional tests cover restart, cancellation, recursion rejection, a real local control socket and a scripted Codex process using the supervisor and database.
+- The independent TypeScript MCP SDK exercised the Rust stdio binary against a simulated Desktop socket. Rust formatting, Clippy, 26 process tests, two protocol tests and release builds for Apple Silicon and Intel passed.
+- A local Codex 0.180 alpha smoke test used a loopback model fixture and disposable repository. Both profiles denied outside reads, Git metadata writes, network and socket access. Only the write profile allowed workspace edits. No subagent tools were offered.
+- Batch execution requires compatible macOS Codex exec permissions. Questions use a constrained final response format without MCP access inside the child. No live Jira tasks, paid model sessions, signed packaged Desktop runs or production Tauri runs were used for this phase.
+
+The full repository gate exited successfully, including the production Desktop build. Electron passed 2,469 tests with 3 skipped. The advisory npm audit reported 49 findings, including 7 critical.
+
+### Phase 6 live review follow-up
+
+The [Phase 6 review](harness-cli-phase6-review.md) records the live CLI and MCP exercises and subsequent fixes. Recovery now tracks answer chains per branch, separates pending questions from retryable failures and protects dependencies when a question is displaced. Manual turns require explicit Desktop consent to switch to project permissions. Batch checkout preflight rejects incompatible Codex configuration before worktree creation. CLI and MCP expose the remediation.
+
+Rust formatting, Clippy with warnings denied, 26 process tests, three protocol tests and both macOS release targets passed. An isolated Electron smoke test verified the checkout refusal and absence of persisted workspace, chat and turn records. The independent security recheck passed.
+
+The final repository gate passed with 2,489 tests passing and three skipped, including all 11 Desktop batch tests. The dependency audit remained advisory.

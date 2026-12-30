@@ -87,7 +87,12 @@ fn result(outcome: Result<Value, Failure>, request_id: Option<String>) -> CallTo
 }
 
 fn available(entry: &Entry, doctor: &Doctor) -> bool {
-    doctor.scopes.iter().any(|s| s == entry.scope)
+    let granted = |scope: &str| doctor.scopes.iter().any(|s| s == scope);
+    granted(entry.scope)
+        && (!matches!(
+            entry.method,
+            Method::RunStart | Method::RunResume | Method::RunRetry
+        ) || ["workspace", "chat", "submit"].into_iter().all(granted))
         && doctor.features.iter().any(|f| json!(entry.method) == *f)
 }
 
@@ -143,6 +148,9 @@ impl Desktop {
             return result(Err(failure("denied")), id);
         }
         let outcome = match wait {
+            Some(limit) if request.method == Method::RunWait => {
+                harness_client::wait_run(&self.profile, false, limit, request).await
+            }
             Some(limit) => self.wait(request, limit, entry.timeout).await,
             None => {
                 harness_client::call(&self.profile, false, entry.timeout, request, |_| {}).await

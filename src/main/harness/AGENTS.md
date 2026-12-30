@@ -45,6 +45,10 @@
 - A force-stop for a reserved manual context must survive until its provider handle exists. Tab
   close revalidates context ownership immediately before reservation so a request prepared during
   close cannot spawn a model behind the closed tab.
+- Only the Codex app-server launcher opts into `rawStdin`. Set raw mode before spawning the
+  server so the terminal cannot discard long JSON lines. Keep the initial handshake small
+  and wait for the server response before sending a prompt. Preserve normal terminal input
+  for Git and other providers.
 - Production Codex turns use the official bidirectional app-server v2 protocol over the managed raw
   PTY, with `approvalPolicy: never` and explicit decline responses for blocking requests. Do not
   retry a failed app-server negotiation through `exec --json`: a lost `turn/start` response is an
@@ -150,3 +154,12 @@ change requires a fresh session. Keep one-shot fork claims on their own validati
   prevent replay. External callers need the exact question ID, separate
   consent and explicit opt-in to inferred prose. Permission requests,
   sign-in prompts and security decisions must never become automation input.
+- Batch turns use the main-only batch guard for durable ownership and cancellation checks.
+  Keep them on Codex exec with a minimal environment, a probed restricted filesystem profile
+  and no MCP tools. Use the explicit batch question format. Never fall back to ordinary user configuration, a
+  PTY, a broad read-only sandbox or approval bypass. A manual Finish cannot satisfy a dependency.
+- A manual turn in a batch-owned chat requires a separate native handoff
+  confirmation for each request, including ordinary messages and inferred or
+  nested answers. Keep cancellation the default. Explain project permissions,
+  independent limits and how to stop the manual turn. Confirm before manual
+  integration preparation and the durable answer claim, then revalidate.

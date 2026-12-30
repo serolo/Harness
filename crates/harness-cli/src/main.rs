@@ -1,3 +1,4 @@
+mod batch;
 mod chat;
 mod control;
 use control::{Operation, Question, Session, Task};
@@ -42,7 +43,7 @@ enum Action {
     Pair {
         #[arg(long, default_value = "Harness CLI")]
         label: String,
-        #[arg(long = "scope", default_value = "metadata", value_parser = ["metadata", "register", "remove","workspace","setup","archive","chat","history","submit","observe","stop","finish","questions","answer","tasks","run"])]
+        #[arg(long = "scope", default_value = "metadata", value_parser = ["metadata", "register", "remove","workspace","setup","archive","chat","history","submit","observe","stop","finish","questions","answer","tasks","run","orchestrate"])]
         scopes: Vec<String>,
         #[arg(long = "project")]
         projects: Vec<String>,
@@ -77,6 +78,9 @@ enum Action {
     /// Inspect and run saved tasks
     #[command(subcommand)]
     Task(Task),
+    /// Plan and manage bounded multi-workspace runs
+    #[command(subcommand)]
+    Run(batch::Run),
 }
 #[derive(Subcommand)]
 enum Project {
@@ -143,6 +147,7 @@ impl Action {
             }
             Self::Task(Task::Status { task }) => (Method::TaskStatus, json!({"taskId":task})),
             Self::Task(Task::Run { task }) => (Method::TaskRun, json!({"taskId":task})),
+            Self::Run(command) => command.params()?,
             Self::Question(command) => command.params()?,
             Self::Session(Session::Status { turn }) => {
                 (Method::SessionStatus, json!({"turnId":turn}))
@@ -180,6 +185,15 @@ async fn run(args: Args, id: &str) -> Result<Value, Failure> {
     ) {
         let timeout = args.timeout.map(Duration::from_secs);
         return control::observe(&args.profile, !args.no_start, timeout, request, args.json).await;
+    }
+    if method == Method::RunWait {
+        return harness_client::wait_run(
+            &args.profile,
+            !args.no_start,
+            Duration::from_secs(args.timeout.unwrap_or(600)),
+            request,
+        )
+        .await;
     }
     let mut data = harness_client::call(
         &args.profile,

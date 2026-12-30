@@ -12,6 +12,7 @@ interface LaunchConfig {
   env: Record<string, string>;
   stdoutPath: string;
   stderrPath: string;
+  rawStdin?: boolean;
 }
 
 function stringRecord(value: unknown): value is Record<string, string> {
@@ -34,6 +35,7 @@ function validConfig(value: unknown): value is LaunchConfig {
     Array.isArray(row.args) &&
     row.args.every((entry) => typeof entry === 'string') &&
     stringRecord(row.env) &&
+    (row.rawStdin === undefined || typeof row.rawStdin === 'boolean') &&
     typeof row.stdoutPath === 'string' &&
     row.stdoutPath !== '' &&
     typeof row.stderrPath === 'string' &&
@@ -57,6 +59,10 @@ async function main(): Promise<void> {
   ]) {
     delete inherited[key];
   }
+
+  // Canonical PTYs can discard long JSON lines. Configure the inherited
+  // terminal before the child can acknowledge protocol initialization.
+  if (parsed.rawStdin && process.stdin.isTTY) process.stdin.setRawMode(true);
 
   const stdout = openSync(parsed.stdoutPath, 'a');
   const stderr = openSync(parsed.stderrPath, 'a');

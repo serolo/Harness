@@ -1,3 +1,4 @@
+import { dialog } from 'electron';
 import type {
   AgentEvent,
   HarnessId,
@@ -9,6 +10,7 @@ import type { ChatContextRecord } from '@shared/models';
 import { MODEL_PATTERN } from '@shared/tasks';
 import { AppError } from '../error';
 import type { AppContext } from '../context';
+import { batchOwnsChat } from '../control/batchOwnership';
 import { TurnsRepo } from '../db/repos/turns';
 import { claimQuestion, recordAnswer } from './questionClaims';
 import { ChatContextsRepo } from '../db/repos/chatContexts';
@@ -59,6 +61,33 @@ async function checkResume(
       'conflict',
       'The chat session or its provider changed. Reload the chat before continuing.',
     );
+}
+
+// A batch owns its entire dedicated chat, including nested answers. Never rely
+// on the caller supplying a question ID or on the CLI's ordinary send consent.
+async function confirmBatchHandoff(
+  workspaceId: string,
+  chatId: string,
+  provider: HarnessId,
+  external: boolean,
+) {
+  const result = await dialog.showMessageBox({
+    type: 'warning',
+    message: 'Continue this batch chat outside the batch?',
+    detail: [
+      `This ${external ? 'external' : 'Desktop'} request starts a manual ${provider} turn with project permissions.`,
+      'Batch isolation ends for this turn. Project settings may permit file changes, network access, MCP tools and delegation.',
+      'Batch time, turn and concurrency limits do not apply. Cancelling the batch will not stop this turn. Use Stop in the chat.',
+      `Workspace ${workspaceId}\nChat ${chatId}`,
+    ].join('\n\n'),
+    buttons: ['Cancel', 'Start manual turn'],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  if (result.response !== 1) {
+    if (external) throw new Error('denied');
+    throw new AppError('conflict', 'Manual turn cancelled.');
+  }
 }
 
 /** Shared manual submission boundary. The sink belongs to the caller and outlives
@@ -188,6 +217,23 @@ export async function startManualTurn(
         'invalid_input',
         'Question answers require a manual chat and source turn.',
       );
+    // Preparation can enable project integrations. Obtain explicit consent
+    // before that work or any durable question claim, then recheck ownership.
+    if (contextId && batchOwnsChat(contextId)) {
+      guard?.check();
+      await confirmBatchHandoff(
+        arg.workspaceId,
+        contextId,
+        selectedHarness,
+        !!guard,
+      );
+      await guard?.revalidate();
+      const current = await new ChatContextsRepo(ctx.db).get(contextId);
+      if (current?.workspaceId !== arg.workspaceId)
+        throw new AppError('conflict', 'Batch chat is no longer available.');
+      await ctx.metaHarness.assertWorkspaceAvailable(arg.workspaceId);
+      guard?.check();
+    }
     const opts = await ctx.turnPreparation.prepareTurn(
       workspace,
       {

@@ -31,7 +31,7 @@ import type { WorkerDelegationBroker } from '../delegation/broker';
 import { revokeWorkerDelegationTrace } from '../delegation/broker';
 
 export type TurnOrigin =
-  'manual' | 'scheduled' | 'meta-coordinator' | 'meta-child';
+  'manual' | 'scheduled' | 'meta-coordinator' | 'meta-child' | 'batch-child';
 
 export type UnpreparedTurnOpts = Omit<
   StartTurnOpts,
@@ -94,7 +94,8 @@ export class TurnPreparationService {
       });
     }
     const settings = await this.deps.settingsForProject(project);
-    const jiraIssue = await this.jiraIssueForTurn(workspace);
+    const jiraIssue =
+      origin === 'batch-child' ? null : await this.jiraIssueForTurn(workspace);
     const mode = rawOpts.mode ?? settings.agent.mode;
     const { claudeChromeEnabled, claudeAutoCompactWindow = 'inherit' } =
       origin === 'manual' && harness === 'claude_code'

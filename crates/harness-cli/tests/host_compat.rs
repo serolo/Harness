@@ -123,6 +123,7 @@ impl Profile {
                                 | "session.finish"
                                 | "task.run"
                                 | "session.watch"
+                                | "run.start"
                         )
                         && response.is_none();
                 }
@@ -921,4 +922,87 @@ fn mcp_discovers_only_synthetic_tauri_metadata_grants() {
     drop(input);
     assert!(child.wait().unwrap().success());
     worker.join().unwrap();
+}
+
+#[test]
+fn batch_plan_reads_a_local_manifest_and_keeps_the_path_off_the_wire() {
+    let profile = Profile::new();
+    let file = profile.0.join("private-path.json");
+    let manifest = json!({
+        "items":[{"id":"a","projectId":"p1","source":{"jira":"ABC-123"},"provider":"codex",
+        "instructions":"Review","dependsOn":[],"access":"read-only"}],
+        "concurrency":2,"timeoutSeconds":600,"maxTurns":32,"failurePolicy":"continue"
+    });
+    fs::write(&file, manifest.to_string()).unwrap();
+    let args = ["run", "plan", "--file", file.to_str().unwrap()];
+    let plan = json!({"planId":"plan1","digest":"a".repeat(64),"manifest":manifest,"approvals":["Review"],"setup":[]});
+    let out = profile.serve(
+        &args,
+        "run.plan",
+        json!({"manifest":manifest}),
+        Some(reply(plan.clone())),
+    );
+    assert_eq!(assert_output(&out, 0)["data"], plan);
+    let mut escalated = plan;
+    escalated["manifest"]["items"][0]["access"] = json!("workspace-write");
+    let out = Profile::new().serve(
+        &args,
+        "run.plan",
+        json!({"manifest":manifest}),
+        Some(reply(escalated)),
+    );
+    assert_output(&out, 7);
+    for invalid in [
+        "{secret".into(),
+        "secret".repeat(23000),
+        json!({"items":manifest["items"], "script":"secret"}).to_string(),
+    ] {
+        fs::write(&file, invalid).unwrap();
+        let out = profile.cli(&args);
+        assert_output(&out, 2);
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("secret"));
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("secret"));
+    }
+}
+
+#[test]
+fn batch_commands_bind_exact_plan_and_run_ids_without_falling_back_to_tauri() {
+    let run = json!({"runId":"r1","planId":"plan1","status":"completed",
+        "items":[{"id":"a","projectId":"p1","status":"completed","workspaceId":"w1",
+        "chatId":"c1","turnId":"t1","attemptId":"attempt1","costMicros":42}]});
+    let start = ["run", "start", "--plan", "plan1"];
+    let out = Profile::new().serve(&start, "run.start", json!({"planId":"plan1"}), None);
+    assert_eq!(
+        assert_output(&out, 7)["error"]["code"],
+        "unsupported_capability"
+    );
+    let out = Profile::new().serve(
+        &start,
+        "run.start",
+        json!({"planId":"plan1"}),
+        Some(reply(run.clone())),
+    );
+    assert_eq!(assert_output(&out, 0)["data"], run);
+    for (name, method) in [
+        ("status", "run.status"),
+        ("wait", "run.wait"),
+        ("retry", "run.retry"),
+        ("resume", "run.resume"),
+        ("cancel", "run.cancel"),
+    ] {
+        let out = Profile::new().serve(
+            &["run", name, "--run", "r1"],
+            method,
+            json!({"runId":"r1"}),
+            Some(reply(run.clone())),
+        );
+        assert_eq!(assert_output(&out, 0)["data"], run);
+    }
+    let out = Profile::new().serve(
+        &["run", "status", "--run", "other"],
+        "run.status",
+        json!({"runId":"other"}),
+        Some(reply(run)),
+    );
+    assert_output(&out, 7);
 }

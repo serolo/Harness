@@ -2,6 +2,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use unicode_general_category::{GeneralCategory, get_general_category};
+pub mod batch;
 pub const VERSION: u8 = 1;
 pub const MAX_FRAME: usize = 1024 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +70,20 @@ pub enum Method {
     QuestionList,
     #[serde(rename = "question.answer")]
     QuestionAnswer,
+    #[serde(rename = "run.plan")]
+    RunPlan,
+    #[serde(rename = "run.start")]
+    RunStart,
+    #[serde(rename = "run.status")]
+    RunStatus,
+    #[serde(rename = "run.wait")]
+    RunWait,
+    #[serde(rename = "run.cancel")]
+    RunCancel,
+    #[serde(rename = "run.resume")]
+    RunResume,
+    #[serde(rename = "run.retry")]
+    RunRetry,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -133,6 +148,13 @@ impl Request {
             Method::Doctor => {
                 p.is_empty() || (p.len() == 1 && p.get("includeScopes") == Some(&Value::Bool(true)))
             }
+            Method::RunPlan => p.len() == 1 && p.get("manifest").is_some_and(batch::valid_manifest),
+            Method::RunStart => p.len() == 1 && valid_request_id(string("planId")),
+            Method::RunStatus
+            | Method::RunWait
+            | Method::RunCancel
+            | Method::RunResume
+            | Method::RunRetry => p.len() == 1 && valid_request_id(string("runId")),
             Method::ProjectList => p.is_empty(),
             Method::ProjectGet | Method::ProjectRemove => {
                 p.len() == 1 && project_id(string("projectId"))
@@ -256,7 +278,7 @@ impl Request {
                         .and_then(Value::as_u64)
                         .is_some_and(|s| (60..=2592000).contains(&s))
                     && p.get("scopes").and_then(Value::as_array).is_some_and(|a| {
-                        (1..=16).contains(&a.len())
+                        (1..=17).contains(&a.len())
                             && a.iter().all(|x| {
                                 matches!(
                                     x.as_str(),
@@ -277,6 +299,7 @@ impl Request {
                                             | "answer"
                                             | "tasks"
                                             | "run"
+                                            | "orchestrate"
                                     )
                                 )
                             })

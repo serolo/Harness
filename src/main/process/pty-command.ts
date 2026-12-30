@@ -17,6 +17,7 @@ interface PtyCommandOptions {
   env?: Record<string, string>;
   stdoutPath: string;
   stderrPath: string;
+  rawStdin?: boolean;
   launcherPath?: string;
   runtimePath?: string;
 }
@@ -37,6 +38,7 @@ export async function preparePtyCommand(
       env: options.env ?? {},
       stdoutPath: options.stdoutPath,
       stderrPath: options.stderrPath,
+      rawStdin: options.rawStdin,
     })}\n`,
     { encoding: 'utf8', mode: 0o600, flag: 'wx' },
   );

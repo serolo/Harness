@@ -95,6 +95,7 @@ import { SecretStore } from './integrations/secrets';
 import { PrWorkflow } from './integrations/github/pr';
 import { IntegrationsRepo } from './db/repos/integrations';
 import { Monitor } from './control/monitor';
+import { desktopBatches } from './control/desktopBatches';
 import { createSessionOperations, sessionSnapshot } from './control/sessionOps';
 import { createQuestionOperations } from './control/questions';
 import { chatHub } from './control/chatHub';
@@ -1299,6 +1300,7 @@ if (!gotSingleInstanceLock) {
             {
               chats,
               actions: createSessionOperations(ctx),
+              batches: desktopBatches(ctx),
               questions: createQuestionOperations(ctx, chats),
               monitor: controlMonitor,
               snapshot: async (scope, key, ids, check) => {

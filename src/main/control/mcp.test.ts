@@ -35,6 +35,13 @@ const methods = [
   'task.list',
   'task.run',
   'task.status',
+  'run.plan',
+  'run.start',
+  'run.status',
+  'run.wait',
+  'run.cancel',
+  'run.resume',
+  'run.retry',
 ];
 const allScopes = [
   'metadata',
@@ -53,12 +60,46 @@ const allScopes = [
   'answer',
   'tasks',
   'run',
+  'orchestrate',
 ];
 type Frame = {
   requestId: string;
   method: string;
   params: Record<string, unknown>;
   token?: string;
+};
+const manifest = {
+  items: [
+    {
+      id: 'item',
+      projectId: 'p1',
+      source: { jira: 'ABC-123' },
+      provider: 'codex',
+      instructions: 'Review',
+      access: 'read-only',
+      dependsOn: [],
+    },
+  ],
+  concurrency: 2,
+  maxTurns: 32,
+  timeoutSeconds: 600,
+  failurePolicy: 'continue',
+};
+const batch = {
+  runId: 'r1',
+  planId: 'plan1',
+  status: 'completed',
+  items: [
+    {
+      id: 'item',
+      projectId: 'p1',
+      status: 'completed',
+      workspaceId: 'w1',
+      chatId: 'c1',
+      turnId: 't1',
+      attemptId: 'attempt1',
+    },
+  ],
 };
 const project = { projectId: 'p1', name: 'Demo' };
 const history = {
@@ -121,6 +162,15 @@ describe.runIf(cli && process.platform !== 'win32')(
         });
       }
       if (!denied) {
+        if (frame.method === 'run.plan')
+          return ok({
+            manifest,
+            planId: 'plan1',
+            digest: 'a'.repeat(64),
+            approvals: ['Review'],
+            setup: [],
+          });
+        if (frame.method.startsWith('run.')) return ok(batch);
         if (frame.method === 'chat.history') return ok(history);
         if (frame.method === 'project.list') return ok({ projects: [project] });
         if (frame.method === 'chat.send') return ok({ turnId: 'turn-1' });
@@ -233,6 +283,13 @@ describe.runIf(cli && process.platform !== 'win32')(
           'list_tasks',
           'run_task',
           'get_task_status',
+          'plan_run',
+          'start_run',
+          'get_run',
+          'wait_for_run',
+          'cancel_run',
+          'resume_run',
+          'retry_run',
         ].sort(),
       );
       for (const tool of tools) {
@@ -250,6 +307,57 @@ describe.runIf(cli && process.platform !== 'win32')(
       expect(
         tools.find((t) => t.name === 'send_message')?.inputSchema.required,
       ).toEqual(expect.arrayContaining(['chatId', 'message']));
+    });
+
+    it('keeps batch tools gated and maps each command to one explicit action', async () => {
+      const names = async () =>
+        (await client.listTools()).tools.map((t) => t.name);
+      scopes = ['workspace', 'chat', 'submit', 'run'];
+      expect((await names()).filter((n) => n.endsWith('_run'))).toEqual([]);
+      expect((await call('plan_run', { manifest })).isError).toBe(true);
+      scopes = ['orchestrate'];
+      expect(await names()).toEqual(
+        expect.arrayContaining(['get_run', 'wait_for_run', 'cancel_run']),
+      );
+      expect(
+        (await names()).filter((n) =>
+          ['start_run', 'retry_run', 'resume_run'].includes(n),
+        ),
+      ).toEqual([]);
+      expect((await call('start_run', { planId: 'plan1' })).isError).toBe(true);
+      expect(requests.some((r) => r.method.startsWith('run.'))).toBe(false);
+      scopes = allScopes;
+      const plan = await call('plan_run', { manifest });
+      expect(plan.structuredContent).toMatchObject({
+        planId: 'plan1',
+        manifest,
+      });
+      for (const name of [
+        'start_run',
+        'get_run',
+        'wait_for_run',
+        'cancel_run',
+        'resume_run',
+        'retry_run',
+      ]) {
+        const result = await call(
+          name,
+          name === 'start_run' ? { planId: 'plan1' } : { runId: 'r1' },
+        );
+        expect(result.structuredContent).toMatchObject(batch);
+      }
+      expect(
+        requests
+          .filter((r) => r.method.startsWith('run.'))
+          .map((r) => [r.method, r.params]),
+      ).toEqual([
+        ['run.plan', { manifest }],
+        ['run.start', { planId: 'plan1' }],
+        ...['status', 'wait', 'cancel', 'resume', 'retry'].map((verb) => [
+          'run.' + verb,
+          { runId: 'r1' },
+        ]),
+      ]);
     });
 
     it('exposes only supported metadata on the read-only Tauri development host', async () => {

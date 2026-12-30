@@ -283,6 +283,130 @@
         }
       },
       "additionalProperties": false
+    },
+    "manifest": {
+      "type": "object",
+      "required": [
+        "items",
+        "concurrency",
+        "timeoutSeconds",
+        "maxTurns",
+        "failurePolicy"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "projectId",
+              "source",
+              "provider",
+              "instructions",
+              "dependsOn",
+              "access"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,48}$"
+              },
+              "projectId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+              },
+              "source": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": ["jira"],
+                    "properties": {
+                      "jira": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}-[1-9][0-9]{0,9}$"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": ["base", "branch"],
+                    "properties": {
+                      "base": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$"
+                      },
+                      "branch": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": ["pr"],
+                    "properties": {
+                      "pr": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2147483647
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "provider": {
+                "const": "codex"
+              },
+              "instructions": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "dependsOn": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_-]{1,48}$"
+                },
+                "minItems": 0,
+                "maxItems": 8,
+                "uniqueItems": true
+              },
+              "access": {
+                "type": "string",
+                "enum": ["read-only", "workspace-write"]
+              }
+            },
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "maxItems": 16
+        },
+        "concurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 3600
+        },
+        "maxTurns": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "failurePolicy": {
+          "type": "string",
+          "enum": ["continue", "fail-fast"]
+        }
+      },
+      "additionalProperties": false
     }
   },
   "oneOf": [
@@ -330,8 +454,10 @@
                 },
                 "scopes": {
                   "type": "array",
-                  "maxItems": 16,
-                  "items": { "type": "string" }
+                  "maxItems": 17,
+                  "items": {
+                    "type": "string"
+                  }
                 },
                 "paired": {
                   "type": "boolean"
@@ -419,11 +545,25 @@
             {
               "type": "object",
               "required": ["turnId", "workspaceId", "status"],
-              "if": { "properties": { "status": { "const": "needs_input" } } },
-              "then": { "required": ["chatId", "questionId"] },
-              "else": { "not": { "required": ["questionId"] } },
+              "if": {
+                "properties": {
+                  "status": {
+                    "const": "needs_input"
+                  }
+                }
+              },
+              "then": {
+                "required": ["chatId", "questionId"]
+              },
+              "else": {
+                "not": {
+                  "required": ["questionId"]
+                }
+              },
               "properties": {
-                "questionId": { "$ref": "#/$defs/event/properties/questionId" },
+                "questionId": {
+                  "$ref": "#/$defs/event/properties/questionId"
+                },
                 "turnId": {
                   "type": "string",
                   "minLength": 1,
@@ -544,6 +684,143 @@
                 },
                 "done": {
                   "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "planId",
+                "digest",
+                "manifest",
+                "approvals",
+                "setup"
+              ],
+              "properties": {
+                "planId": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+                },
+                "digest": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "manifest": {
+                  "$ref": "#/$defs/manifest"
+                },
+                "approvals": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "minItems": 0,
+                  "maxItems": 64
+                },
+                "setup": {
+                  "type": "array",
+                  "maxItems": 0
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["runId", "planId", "status", "items"],
+              "properties": {
+                "runId": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+                },
+                "planId": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "running",
+                    "paused",
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "interrupted"
+                  ]
+                },
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["id", "projectId", "status"],
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9_-]{1,48}$"
+                      },
+                      "projectId": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "pending",
+                          "running",
+                          "completed",
+                          "failed",
+                          "blocked",
+                          "needs_input",
+                          "cancelled",
+                          "interrupted"
+                        ]
+                      },
+                      "workspaceUrl": {
+                        "type": "string",
+                        "pattern": "^harness://workspace/[a-zA-Z0-9._:-]{1,128}$"
+                      },
+                      "remediation": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      },
+                      "costIsEstimate": { "const": true },
+                      "attemptId": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+                      },
+                      "workspaceId": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+                      },
+                      "chatId": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+                      },
+                      "turnId": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+                      },
+                      "questionId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 180
+                      },
+                      "costMicros": {
+                        "type": "number",
+                        "minimum": 0
+                      },
+                      "error": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "minItems": 1,
+                  "maxItems": 16
                 }
               },
               "additionalProperties": false

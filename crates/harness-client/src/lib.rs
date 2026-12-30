@@ -332,6 +332,19 @@ async fn exchange(
         | Method::TaskList
         | Method::TaskStatus
         | Method::TaskRun => action_response(&request, data),
+        Method::RunPlan
+        | Method::RunStart
+        | Method::RunStatus
+        | Method::RunWait
+        | Method::RunCancel
+        | Method::RunResume
+        | Method::RunRetry => {
+            if harness_protocol::batch::valid_response(&request, &data) {
+                Ok(data)
+            } else {
+                Err(invalid())
+            }
+        }
         _ => checked::<Project>(data),
     }
 }
@@ -622,4 +635,49 @@ fn watch_page(request: &Request, data: Value) -> Result<Value, Failure> {
         }
     }
     Ok(data)
+}
+
+/// Poll read-only snapshots. Detaching a waiter never cancels a Desktop run.
+pub async fn wait_run(
+    profile: &str,
+    start: bool,
+    limit: Duration,
+    request: Request,
+) -> Result<Value, Failure> {
+    if request.method != Method::RunWait {
+        return Err(failure("invalid_request", "Expected a run wait request."));
+    }
+    let deadline = tokio::time::Instant::now() + limit;
+    let mut last = None;
+    loop {
+        let poll = Request {
+            version: request.version,
+            request_id: request.request_id.clone(),
+            method: Method::RunWait,
+            params: request.params.clone(),
+            token: None,
+        };
+        let snapshot = match tokio::time::timeout_at(
+            deadline,
+            exchange(profile, start && last.is_none(), poll, |_| {}),
+        )
+        .await
+        {
+            Ok(outcome) => outcome?,
+            Err(_) => {
+                return last
+                    .ok_or_else(|| failure("timeout", "Timed out waiting for a run snapshot."));
+            }
+        };
+        if snapshot["status"] != "running" {
+            return Ok(snapshot);
+        }
+        if tokio::time::timeout_at(deadline, sleep(Duration::from_millis(500)))
+            .await
+            .is_err()
+        {
+            return Ok(snapshot);
+        }
+        last = Some(snapshot);
+    }
 }

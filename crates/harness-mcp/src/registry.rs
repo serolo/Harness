@@ -45,7 +45,7 @@ impl Entry {
         };
         let mut wait = None;
         match self.method {
-            Method::SessionWait => {
+            Method::SessionWait | Method::RunWait => {
                 let seconds = match fields.remove("timeoutSeconds") {
                     Some(value) => value
                         .as_u64()
@@ -121,7 +121,7 @@ fn params_schema(method: Method, read_only: bool) -> Value {
         );
     }
     match method {
-        Method::SessionWait => {
+        Method::SessionWait | Method::RunWait => {
             // Wait polls the current state. A replay cursor could omit a terminal
             // result the caller already observed and lose the final snapshot.
             schema["properties"]
@@ -130,7 +130,7 @@ fn params_schema(method: Method, read_only: bool) -> Value {
                 .remove("cursor");
             schema["properties"]["timeoutSeconds"] = json!({
                 "type":"integer", "minimum":1, "maximum":MAX_WAIT, "default":DEFAULT_WAIT,
-                "description":"Return current progress if the turn is still running after this many seconds."
+                "description":"Return current progress if still running after this many seconds."
             });
         }
         Method::WorkspaceCreate => {
@@ -184,11 +184,18 @@ fn entry(
         .idempotent(read_only)
         .open_world(matches!(
             method,
-            Method::WorkspaceCreate | Method::ChatSend | Method::QuestionAnswer | Method::TaskRun
+            Method::WorkspaceCreate
+                | Method::ChatSend
+                | Method::QuestionAnswer
+                | Method::TaskRun
+                | Method::RunStart
+                | Method::RunResume
+                | Method::RunRetry
         ));
     // Bound encoded arguments separately from per-field character and byte limits.
     // Allow for JSON escaping in messages and up to 32 UTF-16 answer strings.
     let max_bytes = match method {
+        Method::RunPlan => harness_protocol::batch::MAX_MANIFEST + 1024,
         Method::QuestionAnswer => 512 * 1024,
         Method::ChatSend => 136 * 1024,
         Method::WorkspaceCreate => 64 * 1024,
@@ -196,7 +203,7 @@ fn entry(
         _ => 4096,
     };
     let seconds = match method {
-        Method::SessionWait => MAX_WAIT + 5,
+        Method::SessionWait | Method::RunWait => MAX_WAIT + 5,
         _ if read_only => 10,
         _ => 45,
     };
@@ -219,6 +226,55 @@ pub(crate) fn tools() -> Vec<Entry> {
     use Access::{Destructive, Read, Write};
     use Method::*;
     vec![
+        entry(
+            "plan_run",
+            "Validate and save a batch plan for review without executing it.",
+            RunPlan,
+            "orchestrate",
+            Write,
+        ),
+        entry(
+            "start_run",
+            "Start a reviewed plan by its exact ID. May create workspaces and submit instructions.",
+            RunStart,
+            "orchestrate",
+            Destructive,
+        ),
+        entry(
+            "get_run",
+            "Read a run and its item statuses.",
+            RunStatus,
+            "orchestrate",
+            Read,
+        ),
+        entry(
+            "wait_for_run",
+            "Poll until a run stops running or return its latest snapshot on timeout.",
+            RunWait,
+            "orchestrate",
+            Read,
+        ),
+        entry(
+            "cancel_run",
+            "Cancel remaining work in a run.",
+            RunCancel,
+            "orchestrate",
+            Destructive,
+        ),
+        entry(
+            "resume_run",
+            "Resume a paused run after resolving pending questions.",
+            RunResume,
+            "orchestrate",
+            Destructive,
+        ),
+        entry(
+            "retry_run",
+            "Retry eligible items in an existing run.",
+            RunRetry,
+            "orchestrate",
+            Destructive,
+        ),
         entry(
             "list_projects",
             "List projects granted to this client.",

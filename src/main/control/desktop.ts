@@ -24,6 +24,7 @@ export function desktopControl(
     | 'onStage'
     | 'chats'
     | 'actions'
+    | 'batches'
     | 'questions'
     | 'snapshot'
     | 'monitor'

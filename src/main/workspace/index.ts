@@ -275,6 +275,7 @@ export class WorkspaceManager {
       check: () => void;
       skipSetup: boolean;
       expectedSha?: string;
+      beforeCheckout?: (repoPath: string, ref: string) => Promise<string>;
       approvedPrSettings?: EffectiveSettings;
     },
   ): Promise<Workspace> {
@@ -548,6 +549,11 @@ export class WorkspaceManager {
           onGitRepair,
         );
         control?.check();
+        // PR execution stays pinned to the SHA confirmed by Desktop.
+        if (control?.beforeCheckout && control.expectedSha) {
+          await control.beforeCheckout(project.repoPath, control.expectedSha);
+          control.check();
+        }
         await this.deps.git.addWorktree(
           project.repoPath,
           worktreePath,
@@ -571,11 +577,16 @@ export class WorkspaceManager {
         createBranch ? baseRef : `refs/heads/${branch}`,
         onGitRepair,
       );
+      control?.check();
+      const checkoutRef = control?.beforeCheckout
+        ? await control.beforeCheckout(project.repoPath, baseRef)
+        : baseRef;
+      control?.check();
       await this.deps.git.addWorktree(
         project.repoPath,
         worktreePath,
         branch,
-        baseRef,
+        checkoutRef,
         createBranch,
       );
       createdManagedWorktree = true;

@@ -64,3 +64,12 @@ Keep restricted Git execution scoped to the operation. Check effective filters i
 For CLI PR creation, resolve the repository and commit before asking for approval. Show the default setup status and named startup steps without exposing commands or environment values. Recheck the PR and settings after approval, pin setup to the reviewed settings and verify the fetched SHA before creating the worktree.
 
 For PR creation and archive, call the control server's mutation callback only after validating the approved preview, immediately before entering the workspace manager. That callback durably reserves the request ID. Denied or stale previews can safely retry with the same ID. After mutation begins, keep the reservation even if completion is uncertain.
+
+For Codex batches, preview available local trees without network access. Recheck
+the resolved source after fetch and before adding a worktree. Use the inspected
+commit for the checkout, retain the named base in workspace metadata and verify
+PR heads against the approved SHA. Inspect the pinned tree entry for `.codex`
+itself and reject symlink mode `120000` even when the nested configuration path
+is absent. Git does not traverse symlinks during tree inspection.
+The checked-out filesystem and its ancestors
+must still pass the Codex policy before creating a chat or running the provider.

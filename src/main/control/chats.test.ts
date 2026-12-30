@@ -19,6 +19,11 @@ import { createQuestionOperations, pendingQuestionId } from './questions';
 import { sessionSnapshot } from './sessionOps';
 import { createChatOperations } from './chats';
 
+const { batchOwnsChat, confirmHandoff } = vi.hoisted(() => ({
+  batchOwnsChat: vi.fn((_chatId: string) => false),
+  confirmHandoff: vi.fn(async () => ({ response: 0 })),
+}));
+vi.mock('./batchOwnership', () => ({ batchOwnsChat }));
 vi.mock('electron', () => ({
   app: {
     isPackaged: false,
@@ -26,7 +31,7 @@ vi.mock('electron', () => ({
     getVersion: () => '0',
     getPath: () => '/tmp',
   },
-  dialog: {},
+  dialog: { showMessageBox: confirmHandoff },
   ipcMain: {},
   BrowserWindow: { getAllWindows: () => [] },
   clipboard: {},
@@ -40,6 +45,8 @@ describe('external chat control with durable contexts', () => {
   let dir: string;
   let db: AppDatabase;
   beforeEach(() => {
+    batchOwnsChat.mockReset();
+    confirmHandoff.mockReset();
     dir = mkdtempSync(join(tmpdir(), 'chat-control-'));
     db = openDb(join(dir, 'db.sqlite'));
   });
@@ -507,6 +514,120 @@ describe('external chat control with durable contexts', () => {
     const answer = () => f.ask('question.answer', { questionId, answers });
     return { ...f, turnId, questionId, answers, answer };
   }
+
+  it('requires separate native consent before answering a batch question or preparing integrations', async () => {
+    const f = await withQuestions();
+    batchOwnsChat.mockImplementation((id) => id === f.chatId);
+    await expect(f.answer()).rejects.toThrow('denied');
+    expect(f.approve).toHaveBeenCalledOnce();
+    expect(confirmHandoff).toHaveBeenCalledWith(
+      expect.objectContaining({
+        buttons: ['Cancel', 'Start manual turn'],
+        defaultId: 0,
+        cancelId: 0,
+        detail: expect.stringMatching(
+          /project permissions.*Batch time, turn and concurrency.*Cancelling the batch will not stop/s,
+        ),
+      }),
+    );
+    expect(f.prepareTurn).not.toHaveBeenCalled();
+    expect(f.harness.startContextTurn).not.toHaveBeenCalled();
+    expect(
+      await db.selectFrom('question_answers').selectAll().execute(),
+    ).toEqual([]);
+    confirmHandoff.mockResolvedValueOnce({ response: 1 });
+    await expect(f.answer()).resolves.toEqual({ turnId: 'actual-id' });
+    expect(f.harness.startContextTurn).toHaveBeenCalledOnce();
+  });
+
+  it('guards Desktop answers and ordinary messages in the same batch chat without blocking unrelated tabs', async () => {
+    const f = await withQuestions();
+    batchOwnsChat.mockImplementation((id) => id === f.chatId);
+    const desktop = (source?: string) =>
+      startManualTurn(
+        {
+          workspaceId: f.workspaceId,
+          contextId: f.chatId,
+          questionSourceTurnId: source,
+          prompt: 'Answer',
+          attachments: [],
+        },
+        f.ctx as unknown as AppContext,
+        { push: vi.fn(), end: vi.fn(), error: vi.fn() },
+      );
+    await expect(desktop(f.turnId)).rejects.toThrow('Manual turn cancelled');
+    await expect(desktop()).rejects.toThrow('Manual turn cancelled');
+    await expect(
+      f.run('chat.send', { chatId: f.chatId, message: 'Reply' }),
+    ).rejects.toThrow('denied');
+    expect(f.prepareTurn).not.toHaveBeenCalled();
+    expect(
+      await pendingQuestionId(f.ctx as unknown as AppContext, f.turnId),
+    ).toBe(f.questionId);
+    await expect(
+      f.run('chat.send', { chatId: f.sibling, message: 'Reply' }),
+    ).resolves.toEqual({ turnId: 'actual-id' });
+    expect(confirmHandoff).toHaveBeenCalledTimes(3);
+  });
+
+  it('fails closed when native consent is unavailable or an intervening turn changes the batch chat', async () => {
+    const f = await withQuestions();
+    batchOwnsChat.mockImplementation((id) => id === f.chatId);
+    confirmHandoff.mockRejectedValueOnce(new Error('no dialog'));
+    await expect(f.answer()).rejects.toThrow('no dialog');
+    confirmHandoff.mockImplementationOnce(async () => {
+      await f.record(f.chatId, 'newer');
+      return { response: 1 };
+    });
+    await expect(f.answer()).rejects.toThrow('conflict');
+    expect(f.prepareTurn).not.toHaveBeenCalled();
+    expect(
+      await db.selectFrom('question_answers').selectAll().execute(),
+    ).toEqual([]);
+  });
+
+  it('asks again for an inferred question nested under a previous batch answer', async () => {
+    const f = await withQuestions();
+    batchOwnsChat.mockImplementation((id) => id === f.chatId);
+    const nested = await f.record(f.chatId, 'first answer');
+    await db
+      .insertInto('question_answers')
+      .values({
+        source_turn_id: f.turnId,
+        question_id: f.questionId!,
+        follow_up_turn_id: nested,
+      })
+      .execute();
+    await f.events.append({
+      turnId: nested,
+      event: { kind: 'tool_use', name: 'test', input: {} },
+    });
+    await f.events.append({
+      turnId: nested,
+      event: {
+        kind: 'text',
+        delta:
+          "AskUserQuestion isn't available here, so I'll just ask directly — which database should I use?",
+      },
+    });
+    const { questions } = (await f.ask('question.list', {
+      chatId: f.chatId,
+      includeInferred: true,
+    })) as { questions: { questionId: string; inferred: boolean }[] };
+    expect(questions[0]?.inferred).toBe(true);
+    await expect(
+      f.ask('question.answer', {
+        questionId: questions[0]!.questionId,
+        includeInferred: true,
+        answers: [{ text: 'local' }],
+      }),
+    ).rejects.toThrow('denied');
+    expect(confirmHandoff).toHaveBeenCalledOnce();
+    expect(f.prepareTurn).not.toHaveBeenCalled();
+    expect(
+      await db.selectFrom('question_answers').selectAll().execute(),
+    ).toHaveLength(1);
+  });
 
   it('reports the same pending question through status and wait until answered', async () => {
     const {

@@ -228,7 +228,12 @@ fn checked<T: DeserializeOwned + Serialize>(value: Value) -> Result<Value, Failu
     serde_json::to_value(dto).map_err(|_| invalid())
 }
 
-async fn exchange(profile: &str, start: bool, mut request: Request) -> Result<Value, Failure> {
+async fn exchange(
+    profile: &str,
+    start: bool,
+    mut request: Request,
+    progress: impl Fn(&str),
+) -> Result<Value, Failure> {
     if !request.validate() {
         return Err(failure("invalid_request", "Invalid command parameters."));
     }
@@ -249,7 +254,7 @@ async fn exchange(profile: &str, start: bool, mut request: Request) -> Result<Va
             token: None,
         };
         let info: Doctor =
-            serde_json::from_value(send(first, &hello).await?).map_err(|_| invalid())?;
+            serde_json::from_value(send(first, &hello, |_| {}).await?).map_err(|_| invalid())?;
         if !matches!(info.host.as_str(), "electron" | "tauri")
             || info.version != "1"
             || info.instance_id.is_empty()
@@ -275,7 +280,7 @@ async fn exchange(profile: &str, start: bool, mut request: Request) -> Result<Va
     if request.method != Method::Pair {
         request.token = credentials::read(&account)?;
     }
-    let data = send(stream, &request).await?;
+    let data = send(stream, &request, progress).await?;
     match request.method {
         Method::Doctor => checked::<Doctor>(data),
         Method::Pair => {
@@ -291,6 +296,21 @@ async fn exchange(profile: &str, start: bool, mut request: Request) -> Result<Va
             Ok(json!({"clientId":pairing.client_id}))
         }
         Method::ProjectList => checked::<Projects>(data),
+        Method::WorkspaceList => {
+            let rows = checked::<harness_protocol::Workspaces>(data)?;
+            for w in rows["workspaces"].as_array().ok_or_else(invalid)? {
+                validate_workspace(&request, w)?;
+            }
+            Ok(rows)
+        }
+        Method::WorkspaceGet
+        | Method::WorkspaceCreate
+        | Method::WorkspaceOpen
+        | Method::WorkspaceArchive => {
+            let w = checked::<harness_protocol::Workspace>(data)?;
+            validate_workspace(&request, &w)?;
+            Ok(w)
+        }
         _ => checked::<Project>(data),
     }
 }
@@ -303,22 +323,72 @@ fn peer_pid(stream: &UnixStream) -> Result<i32, Failure> {
         .ok_or_else(denied)
 }
 
-async fn send(mut stream: UnixStream, request: &Request) -> Result<Value, Failure> {
+fn validate_workspace(request: &Request, w: &Value) -> Result<(), Failure> {
+    let text = |v: &Value| v.as_str().is_some_and(harness_protocol::valid_text);
+    if w["projectId"] != request.params["projectId"]
+        || !text(&w["status"])
+        || !text(&w["workspaceId"])
+        || w["workspaceId"]
+            .as_str()
+            .is_some_and(|s| s.encode_utf16().count() > 128)
+        || w.get("remediation").is_some_and(|s| !text(s))
+        || request
+            .params
+            .get("workspaceId")
+            .is_some_and(|id| *id != w["workspaceId"])
+        || w["progress"]
+            .as_array()
+            .is_some_and(|lines| lines.len() > 32 || !lines.iter().all(text))
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+async fn send(
+    mut stream: UnixStream,
+    request: &Request,
+    progress: impl Fn(&str),
+) -> Result<Value, Failure> {
     let mut frame = serde_json::to_vec(&request).map_err(|_| invalid())?;
     if frame.len() > MAX_FRAME {
         return Err(failure("frame_too_large", "Request too large."));
     }
     frame.push(b'\n');
     stream.write_all(&frame).await.map_err(|_| unavailable())?;
-    let mut bytes = Vec::new();
-    BufReader::new(stream.take(MAX_FRAME as u64 + 1))
-        .read_until(b'\n', &mut bytes)
-        .await
-        .map_err(|_| unavailable())?;
-    if bytes.last() != Some(&b'\n') {
-        return Err(invalid());
-    }
-    let reply: Response = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    // Keep one buffered reader across frames, including coalesced progress and result.
+    let mut reader = BufReader::new(stream);
+    let mut count = 0;
+    let reply = loop {
+        let mut bytes = Vec::new();
+        (&mut reader)
+            .take(MAX_FRAME as u64 + 1)
+            .read_until(b'\n', &mut bytes)
+            .await
+            .map_err(|_| unavailable())?;
+        if bytes.last() != Some(&b'\n') {
+            return Err(invalid());
+        }
+        if let Ok(reply) = serde_json::from_slice::<Response>(&bytes) {
+            break reply;
+        }
+        count += 1;
+        let update: harness_protocol::Progress =
+            serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        if request.method != Method::WorkspaceCreate
+            || count > 32
+            || update.request_id != request.request_id
+            || update.version != VERSION
+            || !harness_protocol::valid_text(&update.progress)
+            || request
+                .token
+                .as_ref()
+                .is_some_and(|t| update.progress.contains(t))
+        {
+            return Err(invalid());
+        }
+        progress(&update.progress);
+    };
     if reply.version != VERSION || reply.request_id != request.request_id {
         return Err(invalid());
     }
@@ -353,8 +423,9 @@ pub async fn call(
     start: bool,
     deadline: Duration,
     request: Request,
+    progress: impl Fn(&str),
 ) -> Result<Value, Failure> {
-    timeout(deadline, exchange(profile, start, request))
+    timeout(deadline, exchange(profile, start, request, progress))
         .await
         .map_err(|_| {
             failure(

@@ -18,6 +18,48 @@
         }
       },
       "additionalProperties": false
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+    },
+    "workspace": {
+      "type": "object",
+      "required": ["projectId", "name", "workspaceId", "status"],
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+        },
+        "status": {
+          "$ref": "#/$defs/text"
+        },
+        "remediation": {
+          "$ref": "#/$defs/text"
+        },
+        "progress": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/text"
+          },
+          "maxItems": 32
+        }
+      },
+      "additionalProperties": false
     }
   },
   "oneOf": [
@@ -100,6 +142,22 @@
                 }
               },
               "additionalProperties": false
+            },
+            {
+              "$ref": "#/$defs/workspace"
+            },
+            {
+              "type": "object",
+              "required": ["workspaces"],
+              "properties": {
+                "workspaces": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/workspace"
+                  }
+                }
+              },
+              "additionalProperties": false
             }
           ]
         }
@@ -139,6 +197,23 @@
         }
       },
       "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "progress"],
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "progress": {
+          "$ref": "#/$defs/text"
+        }
+      }
     }
   ]
 }

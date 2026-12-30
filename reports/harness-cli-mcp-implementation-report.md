@@ -26,3 +26,21 @@ Work is on `feature/rust-cli-phase1`. The [plan](../plans/harness-cli-mcp-plan.m
 Named code-review agent review covered IPC, socket, credentials, Git and packaging. Follow-up review passed after fixes to signed peer validation, local discovery, clone deadlines, link repair and handshake testing. The referenced .Codex/rules directory was absent. No renderer Node access or preload changes. Debug fixtures isolate home and bypass Keychain and signing checks. Real signed pairing, authenticated live clones, Intel execution and the production Tauri runtime remain unverified.
 
 Before promotion, run the signed install → pair → add twice → restart → list → revoke flow on both supported Mac architectures. Retain the migration's production restrictions until a Tauri listener owns equivalent authorization, operations and lifecycle handling.
+
+## Phase 2 — Workspace lifecycle
+
+Phase 1 was committed locally as `42faa12`. Phase 2 extends the Rust client, protocol, CLI, schemas and Electron control host. See the [workspace examples](../docs/cli/README.md#workspaces).
+
+- Task 7 adds project-scoped list, get and creation from a manual base, Jira, same-repository PR or the current checkout. Name overrides apply per request. PR creation checks the approved head. Forks are refused.
+- Task 8 reuses Desktop preparation, saved scripts, readiness and process tracking. Creation reports bounded progress in the CLI and sidebar. A durable workspace ID lets interrupted requests return remediation without repeating setup.
+- Task 9 adds explicit navigation and a time-limited archive preview. Changes to checkout identity, dirty paths and process state invalidate approval.
+
+### Verification and security review
+
+The Rust release binary printed workspace help. Cargo formatting, Clippy and 11 Rust process tests passed. Electron tests with the debug CLI enabled passed with 2,362 successes and three skips. Tests cover branch collisions, integration failures, rejected forks, setup failures, duplicate requests, interrupted setup and archive conflicts.
+
+The phase2_review agent reviewed Git execution, process ownership and archive approval. Follow-up passed after fixes including restricted hooks, effective worktree filter checks and expanded dirty paths. The shared IPC change appends a progress event. No preload or database schema changes.
+
+The Tauri adapter exercises read-only workspace operations and rejects unsupported writes. Tests used disposable sockets, real local Git and SQLite, and simulated external integrations. Signed macOS pairing, live Jira and GitHub accounts and a production Tauri listener remain unverified.
+
+All blocking repository gates passed, including the Electron build and dependency verification. npm audit reported non-blocking findings.

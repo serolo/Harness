@@ -1522,3 +1522,7 @@ export interface Commands {
 export interface Events {
   'control:projectsChanged': null;
 }
+
+export interface Events {
+  'control:workspaceProgress': { runId: string; message: string | null };
+}

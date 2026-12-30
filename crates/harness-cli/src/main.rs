@@ -1,3 +1,4 @@
+mod workspace;
 use clap::{Parser, Subcommand};
 use harness_protocol::{Failure, Method, Request, VERSION};
 use serde_json::{Value, json};
@@ -22,7 +23,7 @@ struct Args {
     /// Stable ID for idempotent retries of the same operation
     #[arg(long, global = true)]
     request_id: Option<String>,
-    /// Maximum wait in seconds (660 for clones, 30 otherwise)
+    /// Maximum wait in seconds (660 for clones and workspace creation, 30 otherwise)
     #[arg(long, global = true, value_parser = clap::value_parser!(u64).range(1..=3600))]
     timeout: Option<u64>,
     #[command(subcommand)]
@@ -36,7 +37,7 @@ enum Action {
     Pair {
         #[arg(long, default_value = "Harness CLI")]
         label: String,
-        #[arg(long = "scope", default_value = "metadata", value_parser = ["metadata", "register", "remove"])]
+        #[arg(long = "scope", default_value = "metadata", value_parser = ["metadata", "register", "remove","workspace","setup","archive"])]
         scopes: Vec<String>,
         #[arg(long = "project")]
         projects: Vec<String>,
@@ -46,6 +47,9 @@ enum Action {
     /// Manage projects with Desktop approval
     #[command(subcommand)]
     Project(Project),
+    /// Manage workspaces in a granted project
+    #[command(subcommand)]
+    Workspace(workspace::Workspace),
 }
 #[derive(Subcommand)]
 enum Project {
@@ -88,6 +92,7 @@ impl Action {
                     json!({"label":label,"code":code,"scopes":scopes,"projectIds":projects,"expiresIn":expires_in}),
                 )
             }
+            Self::Workspace(command) => command.params(),
             Self::Project(project) => match project {
                 Project::List => (Method::ProjectList, json!({})),
                 Project::Get { id } => (Method::ProjectGet, json!({"projectId":id})),
@@ -114,12 +119,24 @@ async fn run(args: Args, id: &str) -> Result<Value, Failure> {
     let mut data = harness_client::call(
         &args.profile,
         !args.no_start,
-        Duration::from_secs(args.timeout.unwrap_or(if method == Method::ProjectClone {
-            660
-        } else {
-            30
-        })),
+        Duration::from_secs(args.timeout.unwrap_or(
+            if matches!(method, Method::ProjectClone | Method::WorkspaceCreate) {
+                660
+            } else {
+                30
+            },
+        )),
         request,
+        |message| {
+            if args.jsonl {
+                println!(
+                    "{}",
+                    json!({"version":VERSION,"requestId":id,"progress":message})
+                );
+            } else if !args.json {
+                eprintln!("{message}");
+            }
+        },
     )
     .await?;
     if method == Method::Doctor {
@@ -156,6 +173,10 @@ async fn main() -> ExitCode {
                     "{}",
                     json!({"version":VERSION,"ok":true,"requestId":id,"data":data})
                 )
+            } else if let Some(workspaces) = data["workspaces"].as_array() {
+                for w in workspaces {
+                    println!("{}\t{}\t{}", w["workspaceId"], w["status"], w["name"])
+                }
             } else if let Some(projects) = data["projects"].as_array() {
                 for p in projects {
                     println!("{}\t{}", p["projectId"], p["name"])

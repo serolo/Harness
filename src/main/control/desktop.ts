@@ -18,9 +18,14 @@ import { createControlServer } from './server';
 
 export function desktopControl(
   projects: Parameters<typeof createControlServer>[0]['projects'],
+  workspaceOptions: Pick<
+    Parameters<typeof createControlServer>[0],
+    'workspaces' | 'onStage'
+  > = {},
 ) {
   const server = createControlServer({
     projects,
+    ...workspaceOptions,
     approve: async (detail) => {
       const result = await dialog.showMessageBox({
         type: 'warning',

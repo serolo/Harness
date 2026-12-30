@@ -54,3 +54,9 @@
   commands themselves in the existing non-interactive script runner.
 - Generated city suggestions must account for retained worktree folder names
   independently of editable workspace names and branches.
+
+## CLI workspace operations
+
+Keep CLI mutations in the main process and route creation through the shared workspace manager. Resolve Jira before Git and pin PR checkout to the approved head. Persist the workspace ID before setup so interrupted requests can be reconciled without replaying repository code. Only explicit open requests should change selection.
+
+Keep restricted Git execution scoped to the operation. Check effective filters in the actual checkout before archive status, including worktree-local config. Recheck the approved snapshot after the dialog and validate removal again after script execution and process shutdown. Retain managed-root and orphan checks.

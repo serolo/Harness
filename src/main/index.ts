@@ -94,6 +94,7 @@ import { PricingService } from './billing/pricing';
 import { SecretStore } from './integrations/secrets';
 import { PrWorkflow } from './integrations/github/pr';
 import { IntegrationsRepo } from './db/repos/integrations';
+import { controlWorkspaces } from './control/workspaces';
 import { desktopControl } from './control/desktop';
 import { controlProjects } from './control/projects';
 import { ProjectsRepo } from './db/repos/projects';
@@ -1251,6 +1252,23 @@ if (!gotSingleInstanceLock) {
                   null,
                 ),
             ),
+            {
+              workspaces: controlWorkspaces(ctx, (workspaceId) =>
+                linkRouter.open(
+                  { workspaceId },
+                  BrowserWindow.getAllWindows()[0],
+                  () => {
+                    if (appContext) createWindow();
+                  },
+                ),
+              ),
+              onStage: (event) =>
+                emitAll(
+                  BrowserWindow.getAllWindows().map((w) => w.webContents),
+                  'control:workspaceProgress',
+                  event,
+                ),
+            },
           )
         : undefined;
     registerShutdown(

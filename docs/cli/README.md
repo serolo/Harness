@@ -20,6 +20,25 @@ harness project clone https://github.com/OWNER/REPO "$HOME/harness/projects/REPO
 
 Removal requires the remove scope and project ID grant. Run `harness project remove PROJECT_ID` after archiving active workspaces. Desktop confirms each registration, clone and removal. Removal leaves files and history intact.
 
+## Workspaces
+
+Pair again to add permissions. Request only the scopes you need. This example uses the project ID from `harness project list` and the workspace ID returned by creation.
+
+```sh
+harness pair --label "Workspace automation" --project "$PROJECT_ID" --scope metadata --scope workspace --scope archive
+harness workspace list --project "$PROJECT_ID" --json
+harness workspace create --project "$PROJECT_ID" --base main --branch fix-login --name "Login fix" --no-setup --request-id login-1 --json
+harness workspace get "$WORKSPACE_ID" --project "$PROJECT_ID"
+harness workspace open "$WORKSPACE_ID" --project "$PROJECT_ID"
+harness workspace archive "$WORKSPACE_ID" --project "$PROJECT_ID" --timeout 90
+```
+
+- Metadata permits list and get. Workspace access permits create and open. Only open selects the workspace in Desktop.
+- Choose one source. Use `--base REF` with an optional `--branch NAME`, `--jira KEY_OR_URL` with an authenticated ACLI, or `--pr NUMBER` for an open same-repository GitHub PR. Desktop checks the fetched PR head against the approved commit. Forks are refused. These sources create isolated worktrees. Use `--current` alone to work in the project checkout.
+- Add `--scope setup` when pairing to run project defaults or select up to 12 saved scripts with repeated `--setup NAME`. Use `--ready-port PORT` to wait for the last named script on loopback. Omitting setup uses defaults. Explicit `--no-setup` skips scripts and restricts Git hooks and helpers. Configured Git filters can block restricted operations.
+- Creation waits by default with a 660-second timeout. Use `--jsonl` for bounded progress and the final result or `--json` for the final result alone. If setup stops after creation, inspect the returned workspace ID and remediation in Desktop. Reusing the request ID avoids replaying setup.
+- Archive requires separate archive access and setup access for configured archive scripts. Check the dirty paths, processes and removal target in Desktop before approving. Approval expires after 60 seconds. Changes to the preview require a fresh request. The project checkout is retained.
+
 ## Automation
 
 - Use `--json` or `--jsonl` for one machine-readable result. Check the exit status. Invalid CLI syntax prints Clap diagnostics to stderr. Use `--no-start` to prevent launching Desktop.
@@ -36,4 +55,4 @@ The Rust workspace builds a single native executable. Live connections require a
 HARNESS_TEST_CLI="$PWD/crates/target/debug/harness" node scripts/vitest-electron.mjs run src/main/control
 ```
 
-The tests isolate the socket, bypass Keychain and the bundle identity check in debug fixtures, and exercise the v1 handshake. Electron owns project writes. The Tauri development adapter accepts only doctor and list against synthetic grants. It has no access to production data. A production Tauri listener, live credential migration and MCP tools are outside this build.
+The tests isolate the socket, bypass Keychain and the bundle identity check in debug fixtures, and exercise the v1 handshake. Electron owns project and workspace writes. The Tauri development adapter supports doctor, project list and workspace list/get against synthetic grants. It has no access to production data. A production Tauri listener, live credential migration and MCP tools are outside this build.

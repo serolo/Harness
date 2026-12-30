@@ -75,10 +75,17 @@
             "scopes": {
               "type": "array",
               "items": {
-                "enum": ["metadata", "register", "remove"]
+                "enum": [
+                  "metadata",
+                  "register",
+                  "remove",
+                  "workspace",
+                  "setup",
+                  "archive"
+                ]
               },
               "minItems": 1,
-              "maxItems": 3
+              "maxItems": 6
             },
             "projectIds": {
               "type": "array",
@@ -248,6 +255,230 @@
             }
           },
           "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "workspace.list"
+        },
+        "params": {
+          "type": "object",
+          "required": ["projectId"],
+          "properties": {
+            "projectId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "workspace.get"
+        },
+        "params": {
+          "type": "object",
+          "required": ["projectId", "workspaceId"],
+          "properties": {
+            "projectId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "workspaceId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "workspace.open"
+        },
+        "params": {
+          "type": "object",
+          "required": ["projectId", "workspaceId"],
+          "properties": {
+            "projectId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "workspaceId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "workspace.archive"
+        },
+        "params": {
+          "type": "object",
+          "required": ["projectId", "workspaceId"],
+          "properties": {
+            "projectId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "workspaceId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "workspace.create"
+        },
+        "params": {
+          "type": "object",
+          "required": ["projectId"],
+          "properties": {
+            "projectId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "base": {
+              "$ref": "#/$defs/text"
+            },
+            "branch": {
+              "$ref": "#/$defs/text"
+            },
+            "jira": {
+              "$ref": "#/$defs/text"
+            },
+            "name": {
+              "$ref": "#/$defs/text"
+            },
+            "pr": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "current": {
+              "const": true
+            },
+            "readyPort": {
+              "type": "integer",
+              "minimum": 1024,
+              "maximum": 65535
+            },
+            "setup": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/text"
+              },
+              "maxItems": 12
+            }
+          },
+          "additionalProperties": false,
+          "oneOf": [
+            {
+              "required": ["base"]
+            },
+            {
+              "required": ["jira"]
+            },
+            {
+              "required": ["pr"]
+            },
+            {
+              "required": ["current"]
+            }
+          ],
+          "dependentSchemas": {
+            "readyPort": {
+              "required": ["setup"],
+              "properties": { "setup": { "minItems": 1 } }
+            }
+          },
+          "dependentRequired": {
+            "branch": ["base"]
+          }
         },
         "token": {
           "type": "string",

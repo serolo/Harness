@@ -691,6 +691,24 @@ describe('Sidebar project tree', () => {
     expect(screen.getByTestId('sidebar')).toBeInTheDocument();
   });
 
+  it('shows independent CLI progress without opening a modal or changing selection', () => {
+    const api = installApi([PROJECT_ONE], []);
+    renderSidebar();
+    const before = useWorkspacesStore.getState().selectedWorkspaceId;
+    const stage = (runId: string, message: string | null) =>
+      act(() => api.fireEvent('control:workspaceProgress', { runId, message }));
+    stage('one', 'Preparing checkout');
+    stage('two', 'Resolving Jira issue');
+    expect(screen.getByText('Preparing checkout')).toBeInTheDocument();
+    stage('one', null);
+    expect(screen.queryByText('Preparing checkout')).toBeNull();
+    expect(screen.getByText('Resolving Jira issue')).toBeInTheDocument();
+    stage('two', null);
+    expect(screen.queryByText('Resolving Jira issue')).toBeNull();
+    expect(useWorkspacesStore.getState().selectedWorkspaceId).toBe(before);
+    expect(useUiStore.getState().newWorkspaceOpen).toBe(false);
+  });
+
   it('surfaces a creation failure that happens before a workspace exists', async () => {
     installApi([PROJECT_ONE], []);
     useWorkspaceCreationStore.setState({

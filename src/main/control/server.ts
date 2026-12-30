@@ -8,6 +8,8 @@ import {
 import { lstatSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
+import type { Events } from '@shared/ipc';
+import { AppError } from '../error';
 import { cliControlDir } from '../paths';
 import { listen, privateDirectory } from './socket';
 
@@ -19,9 +21,11 @@ const text = z
 const projectId = text.refine((s) => s.length <= 128);
 const id = z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/);
 const scopes = z
-  .array(z.enum(['metadata', 'register', 'remove']))
+  .array(
+    z.enum(['metadata', 'register', 'remove', 'workspace', 'setup', 'archive']),
+  )
   .min(1)
-  .max(3);
+  .max(6);
 const label = text.refine((s) => Array.from(s).length <= 80);
 const pair = z
   .object({
@@ -39,7 +43,34 @@ const methods = {
   'project.add': z.object({ path: text }).strict(),
   'project.clone': z.object({ path: text, url: text }).strict(),
 };
-const features = ['doctor', 'pair', ...Object.keys(methods)];
+const selected = z.object({ projectId, workspaceId: projectId }).strict();
+const workspaceMethods = {
+  'workspace.list': z.object({ projectId }).strict(),
+  'workspace.get': selected,
+  'workspace.open': selected,
+  'workspace.archive': selected,
+  'workspace.create': z
+    .object({
+      projectId,
+      base: text.optional(),
+      branch: text.optional(),
+      jira: text.optional(),
+      pr: z.number().int().positive().max(2147483647).optional(),
+      current: z.literal(true).optional(),
+      name: text.optional(),
+      setup: z.array(projectId).max(12).optional(),
+      readyPort: z.number().int().min(1024).max(65535).optional(),
+    })
+    .strict()
+    .refine(
+      (p) =>
+        [p.base, p.jira, p.pr, p.current].filter((v) => v !== undefined)
+          .length === 1 &&
+        (!p.branch || p.base !== undefined) &&
+        (p.readyPort === undefined || Boolean(p.setup?.length)),
+    ),
+};
+const coreFeatures = ['doctor', 'pair', ...Object.keys(methods)];
 const envelope = z
   .object({
     version: z.literal(1),
@@ -50,6 +81,12 @@ const envelope = z
   })
   .strict();
 const project = z.object({ projectId, name: z.string().max(4096) });
+const workspace = project.extend({
+  workspaceId: projectId,
+  status: text,
+  remediation: text.optional(),
+  progress: z.array(text).max(32).optional(),
+});
 type Project = z.infer<typeof project>;
 const stateSchema = z.object({
   enabled: z.boolean(),
@@ -68,7 +105,7 @@ const stateSchema = z.object({
       key: z.string(),
       fingerprint: z.string(),
       at: z.number(),
-      result: project.optional(),
+      result: z.union([workspace, project.strict()]).optional(),
     }),
   ),
   audit: z.array(
@@ -87,6 +124,16 @@ type Grant = State['grants'][number];
 interface Options {
   dir?: string;
   approve: (message: string) => Promise<boolean>;
+  workspaces?: (
+    method: string,
+    params: Record<string, unknown>,
+    check: () => void,
+    approve: (detail: string) => Promise<void>,
+    progress: (stage: string) => void,
+    allowSetup: boolean,
+    checkpoint?: (id: string, name: string) => void,
+  ) => Promise<unknown>;
+  onStage?: (event: Events['control:workspaceProgress']) => void;
   projects: (
     method: string,
     params: Record<string, string>,
@@ -104,6 +151,9 @@ function reject(code: string): never {
 }
 
 export function createControlServer(options: Options) {
+  const features = options.workspaces
+    ? [...coreFeatures, ...Object.keys(workspaceMethods)]
+    : coreFeatures;
   const dir = options.dir ?? cliControlDir();
   const file = join(dir, 'default.electron.json');
   const instanceId = randomUUID();
@@ -178,7 +228,11 @@ export function createControlServer(options: Options) {
         timingSafeEqual(digest, Buffer.from(g.hash, 'hex')),
     );
   }
-  async function handle(raw: unknown, active: () => boolean) {
+  async function handle(
+    raw: unknown,
+    active: () => boolean,
+    sendProgress: (frame: unknown) => void,
+  ) {
     const start = Date.now();
     const parsed = envelope.safeParse(raw);
     const requestId = parsed.success ? parsed.data.requestId : '';
@@ -240,9 +294,14 @@ export function createControlServer(options: Options) {
         audit('paired');
         return ok({ token, clientId: grant.clientId });
       }
-      const params: Record<string, string> = methods[
-        method as keyof typeof methods
-      ].parse(request.params);
+      const ws = method.startsWith('workspace.')
+        ? workspaceMethods[method as keyof typeof workspaceMethods].parse(
+            request.params,
+          )
+        : undefined;
+      const params: Record<string, string> = ws
+        ? {}
+        : methods[method as keyof typeof methods].parse(request.params);
       if (!grant || !request.token) reject('denied');
       const client = grant;
       let reserved = false;
@@ -251,20 +310,110 @@ export function createControlServer(options: Options) {
           (!reserved && !active()) ||
           !stop ||
           !state.enabled ||
+          (ws && !client.projectIds.includes(ws.projectId)) ||
           authorized(request.token) !== client
         )
           reject('denied');
       };
-      target = params.projectId;
-      const scope =
-        method === 'project.remove'
-          ? 'remove'
-          : params.path
-            ? 'register'
-            : 'metadata';
+      target = ws?.projectId ?? params.projectId;
+      const runId = randomUUID();
+      const stages: string[] = [];
+      const allowSetup = client.scopes.includes('setup');
+      const create = method === 'workspace.create';
+      const archive = method === 'workspace.archive';
+      if (ws) {
+        checkActive();
+        if (
+          create &&
+          !allowSetup &&
+          (!('setup' in ws) ||
+            !Array.isArray(ws.setup) ||
+            ws.setup.length !== 0)
+        )
+          reject('denied');
+      }
+      const dispatchWorkspace = async (
+        reservation?: State['ledger'][number],
+      ) => {
+        if (!ws || !options.workspaces) reject('unavailable');
+        const rawResult = await options.workspaces(
+          method,
+          ws,
+          checkActive,
+          async (detail) => {
+            checkActive();
+            if (!active()) reject('denied');
+            await confirm(detail);
+            if (!active()) reject('denied');
+            checkActive();
+          },
+          (stage) => {
+            if (
+              !create ||
+              stages.length >= 32 ||
+              !text.safeParse(stage).success
+            )
+              return;
+            checkActive();
+            const message = stage.slice(0, 160);
+            if (stages.at(-1) === message) return;
+            stages.push(message);
+            sendProgress({ ...base, progress: message });
+            options.onStage?.({ runId, message });
+          },
+          allowSetup,
+          (workspaceId, name) => {
+            if (!reservation || !create) reject('invalid_request');
+            checkActive();
+            // Persist identity before setup. A lost completion must not run scripts twice.
+            reservation.result = workspace.parse({
+              workspaceId,
+              projectId: ws.projectId,
+              name,
+              status: 'needs_attention',
+              remediation:
+                'Setup completion is unconfirmed. Inspect this workspace before running any scripts.',
+            });
+            save();
+          },
+        );
+        checkActive();
+        if (method === 'workspace.list') {
+          const data = z
+            .object({ workspaces: z.array(workspace) })
+            .parse(rawResult);
+          return {
+            workspaces: data.workspaces.filter(
+              (w) => w.projectId === ws.projectId,
+            ),
+          };
+        }
+        const result = workspace.parse(rawResult);
+        if (
+          result.projectId !== ws.projectId ||
+          ('workspaceId' in ws && result.workspaceId !== ws.workspaceId)
+        )
+          reject('denied');
+        if (stages.length) result.progress = stages;
+        return result;
+      };
+      const scope = archive
+        ? 'archive'
+        : create || method === 'workspace.open'
+          ? 'workspace'
+          : method === 'project.remove'
+            ? 'remove'
+            : params.path
+              ? 'register'
+              : 'metadata';
       if (!client.scopes.includes(scope)) reject('denied');
       const ids = client.projectIds;
       if (scope === 'metadata') {
+        if (ws) {
+          const result = await dispatchWorkspace();
+          audit('ok');
+          return ok(result);
+        }
         if (target && !ids.includes(target)) reject('denied');
         const result = await options.projects(
           method,
@@ -287,7 +436,7 @@ export function createControlServer(options: Options) {
       }
       const key = [client.clientId, method, requestId].join('/');
       const fingerprint = createHmac('sha256', request.token)
-        .update(JSON.stringify(params))
+        .update(JSON.stringify(ws ?? params))
         .digest('hex');
       state.ledger = state.ledger.filter(
         (entry) => start - entry.at < 7 * 86400000,
@@ -305,9 +454,10 @@ export function createControlServer(options: Options) {
         !/^https:\/\/[a-zA-Z0-9.-]+\/[a-zA-Z0-9._/-]+$/.test(params.url)
       )
         reject('invalid_request');
-      await confirm(
-        `Allow ${method} for ${client.label}?\n${JSON.stringify(params, null, 2)}`,
-      );
+      if (!archive)
+        await confirm(
+          `Allow ${method} for ${client.label}?\n${JSON.stringify(ws ?? params, null, 2)}`,
+        );
       checkActive();
       if (state.ledger.some((entry) => entry.key === key)) reject('conflict');
       if (target && !client.projectIds.includes(target)) reject('denied');
@@ -318,29 +468,51 @@ export function createControlServer(options: Options) {
       save();
       // Once approved, the operation belongs to Desktop even if its observer leaves.
       reserved = true;
-      const result = project.parse(
-        await options.projects(method, params, [...ids], checkActive),
-      );
+      let result: Project | z.infer<typeof workspace>;
+      if (ws) {
+        try {
+          const value = await dispatchWorkspace(entry);
+          if ('workspaces' in value) reject('invalid_request');
+          result = value;
+        } finally {
+          if (create) options.onStage?.({ runId, message: null });
+        }
+      } else {
+        result = project.parse(
+          await options.projects(method, params, [...ids], checkActive),
+        );
+      }
       checkActive();
       target = result.projectId;
       if (scope === 'register' && !client.projectIds.includes(target))
         client.projectIds.push(target);
       if (scope === 'remove')
         client.projectIds = client.projectIds.filter((x) => x !== target);
-      entry.result = result;
+      // Keep transient progress out of the durable idempotency ledger.
+      entry.result =
+        'workspaceId' in result ? { ...result, progress: undefined } : result;
       audit('ok');
       return ok(result);
     } catch (error) {
       const code =
-        error instanceof Rejection
-          ? error.message
-          : error instanceof z.ZodError ||
-              (error instanceof Error && error.message === 'invalid_input')
-            ? 'invalid_request'
-            : error instanceof Error &&
-                ['not_found', 'conflict'].includes(error.message)
-              ? error.message
-              : 'execution_failed';
+        error instanceof AppError &&
+        ['not_found', 'conflict'].includes(error.code)
+          ? error.code
+          : error instanceof Rejection
+            ? error.message
+            : error instanceof z.ZodError ||
+                (error instanceof AppError && error.code === 'invalid_input') ||
+                (error instanceof Error && error.message === 'invalid_input')
+              ? 'invalid_request'
+              : error instanceof Error &&
+                  [
+                    'not_found',
+                    'conflict',
+                    'denied',
+                    'unsupported_capability',
+                  ].includes(error.message)
+                ? error.message
+                : 'execution_failed';
       if (features.includes(method)) audit(code);
       return {
         ...base,

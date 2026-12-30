@@ -582,7 +582,7 @@ function assertProposalId(proposalId: unknown): asserts proposalId is string {
   }
 }
 
-async function settingsForProject(
+export async function settingsForProject(
   ctx: AppContext,
   projectId: string,
 ): Promise<ReturnType<SettingsService['get']>> {
@@ -1143,6 +1143,43 @@ async function githubClientForSettings(ctx: AppContext): Promise<Octokit> {
     return new Octokit({ auth: await githubCliToken() });
   }
   throw new AppError('integration', 'no GitHub account connected');
+}
+
+// Resolve the current remote and authenticated GitHub record before the CLI
+// requests a checkout. Never trust a client-supplied ref, head SHA or fork URL.
+export async function resolveCliPullRequest(
+  ctx: AppContext,
+  project: { repoPath: string },
+  number: number,
+): Promise<{ sha: string; base: string }> {
+  const { originUrl } = await ctx.git.open(project.repoPath, {
+    localOnly: true,
+  });
+  if (
+    !/^(?:https:\/\/github\.com\/|git@github\.com:)[a-z0-9_-]+\/[a-z0-9_.-]+$/i.test(
+      originUrl,
+    )
+  )
+    throw new Error('denied');
+  const { owner, name } = parseOwnerName(originUrl);
+  const github = await githubClientForSettings(ctx);
+  const { data } = await github.request(
+    'GET /repos/{owner}/{repo}/pulls/{pull_number}',
+    {
+      owner,
+      repo: name,
+      pull_number: number,
+    },
+  );
+  if (
+    data.state !== 'open' ||
+    data.head.repo?.id !== data.base.repo.id ||
+    data.base.repo.full_name.toLowerCase() !==
+      `${owner}/${name}`.toLowerCase() ||
+    !/^[0-9a-f]{40}$/.test(data.head.sha)
+  )
+    throw new Error('denied');
+  return { sha: data.head.sha, base: data.base.ref };
 }
 
 async function connectGithubCliAccount(

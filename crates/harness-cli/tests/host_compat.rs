@@ -33,14 +33,18 @@ impl Profile {
             .env("HOME", &self.0)
             .env("HARNESS_TEST_FIXTURE", "2")
             .args([
-                "--json",
+                if args.contains(&"--jsonl") {
+                    "--jsonl"
+                } else {
+                    "--json"
+                },
                 "--no-start",
                 "--request-id",
                 "req1",
                 "--timeout",
                 "2",
             ])
-            .args(args)
+            .args(args.iter().filter(|&&arg| arg != "--jsonl"))
             .output()
             .unwrap()
     }
@@ -60,6 +64,14 @@ impl Profile {
                 project_id: "p1".into(),
                 name: "Demo".into(),
             }];
+            let workspaces = [harness_protocol::Workspace {
+                project_id: "p1".into(),
+                workspace_id: "w1".into(),
+                name: "Review".into(),
+                status: "idle".into(),
+                remediation: None,
+                progress: None,
+            }];
             let mut negotiated = false;
             loop {
                 let (mut stream, _) = listener.accept().unwrap();
@@ -70,7 +82,9 @@ impl Profile {
                 BufReader::new(&stream).read_line(&mut line).unwrap();
                 // The test driver sends a blank line on exit if negotiation ended early.
                 if line.trim().is_empty() {
-                    return negotiated && method == "project.remove" && response.is_none();
+                    return negotiated
+                        && matches!(method, "project.remove" | "workspace.archive")
+                        && response.is_none();
                 }
                 let parsed: Request = serde_json::from_str(&line).unwrap();
                 assert!(parsed.validate());
@@ -81,7 +95,8 @@ impl Profile {
                     assert!(!negotiated);
                     assert_eq!(raw["method"], "doctor");
                     assert_eq!(raw["params"], json!({}));
-                    let mut hello = harness_tauri_dev::respond(&parsed, &granted);
+                    let mut hello =
+                        harness_tauri_dev::respond_with_workspaces(&parsed, &granted, &workspaces);
                     // Malformed-reply tests simulate a host that advertises the requested method.
                     if response.is_some() {
                         hello["data"]["features"] = json!(["doctor", method]);
@@ -96,13 +111,22 @@ impl Profile {
                 assert_eq!(raw["params"], params);
                 if response.is_none() {
                     assert!(
-                        matches!(method, "doctor" | "project.list"),
+                        matches!(
+                            method,
+                            "doctor" | "project.list" | "workspace.list" | "workspace.get"
+                        ),
                         "unsupported mutation sent to adapter"
                     );
                 }
-                let reply =
-                    response.unwrap_or_else(|| harness_tauri_dev::respond(&parsed, &granted));
-                writeln!(stream, "{reply}").unwrap();
+                let reply = response.unwrap_or_else(|| {
+                    harness_tauri_dev::respond_with_workspaces(&parsed, &granted, &workspaces)
+                });
+                if method == "workspace.create" {
+                    let frame = json!({"version":1,"requestId":"req1","progress":"Checkout ready"});
+                    writeln!(stream, "{frame}\n{reply}").unwrap();
+                } else {
+                    writeln!(stream, "{reply}").unwrap();
+                }
                 return true;
             }
         });
@@ -136,7 +160,7 @@ fn tauri_fixture_negotiates_and_lists_the_granted_project() {
     assert_eq!(result["data"]["paired"], false);
     assert_eq!(
         result["data"]["features"],
-        json!(["doctor", "project.list"])
+        json!(["doctor", "project.list", "workspace.list", "workspace.get"])
     );
     let output = Profile::new().serve(&["project", "list"], "project.list", json!({}), None);
     let result = assert_output(&output, 0);
@@ -229,4 +253,116 @@ fn tauri_fixture_rejects_mutations_without_cross_host_fallback() {
         assert_output(&output, 7)["error"]["code"],
         "unsupported_capability"
     );
+}
+
+#[test]
+fn tauri_workspace_reads_are_grant_bound_and_archive_is_never_sent() {
+    let listed = Profile::new().serve(
+        &["workspace", "list", "--project", "p1"],
+        "workspace.list",
+        json!({"projectId":"p1"}),
+        None,
+    );
+    let workspace = assert_output(&listed, 0)["data"]["workspaces"][0].clone();
+    assert_eq!(workspace["workspaceId"], "w1");
+    let get = |project: &str| {
+        Profile::new().serve(
+            &["workspace", "get", "w1", "--project", project],
+            "workspace.get",
+            json!({"projectId":project,"workspaceId":"w1"}),
+            None,
+        )
+    };
+    assert_eq!(assert_output(&get("p1"), 0)["data"], workspace);
+    let denied = get("p2");
+    assert!(!denied.status.success());
+    assert!(!String::from_utf8_lossy(&denied.stdout).contains("Review"));
+    let archive = Profile::new().serve(
+        &["workspace", "archive", "w1", "--project", "p1"],
+        "workspace.archive",
+        json!({"projectId":"p1","workspaceId":"w1"}),
+        None,
+    );
+    assert_eq!(
+        assert_output(&archive, 7)["error"]["code"],
+        "unsupported_capability"
+    );
+}
+#[test]
+fn workspace_create_preserves_source_and_setup_intent_on_the_wire() {
+    for (args, params) in [
+        (
+            vec![
+                "--base",
+                "main",
+                "--branch",
+                "topic",
+                "--no-setup",
+                "--wait",
+            ],
+            json!({"projectId":"p1","base":"main","branch":"topic","setup":[]}),
+        ),
+        (vec!["--current"], json!({"projectId":"p1","current":true})),
+        (
+            vec!["--jira", "EX-123", "--name", "Fix"],
+            json!({"projectId":"p1","jira":"EX-123","name":"Fix"}),
+        ),
+        (
+            vec![
+                "--pr",
+                "23",
+                "--setup",
+                "api",
+                "--setup",
+                "web",
+                "--ready-port",
+                "8080",
+            ],
+            json!({"projectId":"p1","pr":23,"setup":["api","web"],"readyPort":8080}),
+        ),
+    ] {
+        let mut command = vec!["workspace", "create", "--project", "p1"];
+        command.extend(args);
+        let response = json!({"version":1,"requestId":"req1","ok":true,"data":{"workspaceId":"w1","projectId":"p1","name":"Fix","status":"needs_attention","remediation":"Install Yarn","progress":["Checkout ready"]}});
+        let result = Profile::new().serve(&command, "workspace.create", params, Some(response));
+        let data = assert_output(&result, 0)["data"].clone();
+        assert_eq!(data["workspaceId"], "w1");
+        assert_eq!(data["remediation"], "Install Yarn");
+        assert_eq!(data["progress"][0], "Checkout ready");
+    }
+}
+
+#[test]
+fn workspace_invalid_source_and_setup_combinations_fail_offline() {
+    let profile = Profile::new();
+    for args in [
+        vec![],
+        vec!["--pr", "0"],
+        vec!["--current", "--jira", "EX-1"],
+        vec!["--base", "main", "--pr", "2"],
+        vec!["--base", "main", "--ready-port", "8080"],
+        vec!["--jira", "EX-1", "--setup", "test", "--no-setup"],
+        vec!["--branch", "topic"],
+    ] {
+        let mut command = vec!["workspace", "create", "--project", "p1"];
+        command.extend(args);
+        assert_eq!(profile.cli(&command).status.code(), Some(2), "{command:?}");
+    }
+}
+
+#[test]
+fn jsonl_keeps_progress_separate_from_the_terminal_response() {
+    let output=Profile::new().serve(&["--jsonl","workspace","create","--project","p1","--base","main"],"workspace.create",json!({"projectId":"p1","base":"main"}),Some(json!({"version":1,"requestId":"req1","ok":true,"data":{"workspaceId":"w1","projectId":"p1","name":"Fix","status":"idle"}})));
+    assert!(output.status.success(), "{output:?}");
+    let frames: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(
+        frames[0],
+        json!({"version":1,"requestId":"req1","progress":"Checkout ready"})
+    );
+    assert_eq!(frames[1]["data"]["workspaceId"], "w1");
 }

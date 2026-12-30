@@ -41,8 +41,19 @@ describe.skipIf(process.platform === 'win32')(
       },
     );
 
+    const workspace = {
+      projectId: 'p1',
+      workspaceId: 'w1',
+      name: 'Feature',
+      status: 'idle',
+    };
+    const workspaces = vi.fn<
+      NonNullable<Parameters<typeof createControlServer>[0]['workspaces']>
+    >(async (method: string) =>
+      method === 'workspace.list' ? { workspaces: [workspace] } : workspace,
+    );
     function host() {
-      return createControlServer({ dir, approve, projects });
+      return createControlServer({ dir, approve, projects, workspaces });
     }
     function send(body: string): Promise<Reply> {
       return new Promise((resolve, reject) => {
@@ -85,6 +96,7 @@ describe.skipIf(process.platform === 'win32')(
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       approve.mockClear();
       projects.mockClear();
+      workspaces.mockClear();
       server = host();
       expect(server.status().enabled).toBe(false);
       await server.enable();
@@ -219,6 +231,145 @@ describe.skipIf(process.platform === 'win32')(
       expect(projects).toHaveBeenCalledTimes(2);
     });
 
+    it('grants metadata only for the paired project and separates create, setup and archive privileges', async () => {
+      const { token } = (
+        await request('pair', { ...pair, scopes: ['metadata', 'workspace'] })
+      ).data!;
+      const ids = { projectId: 'p1', workspaceId: 'w1' };
+      expect(
+        await request('workspace.list', { projectId: 'p1' }, token),
+      ).toMatchObject({ ok: true, data: { workspaces: [workspace] } });
+      expect(await request('workspace.get', ids, token)).toMatchObject({
+        ok: true,
+        data: workspace,
+      });
+      expect(await request('workspace.open', ids, token)).toMatchObject({
+        ok: true,
+        data: workspace,
+      });
+      workspaces.mockClear();
+      for (const [method, params] of [
+        ['workspace.archive', ids],
+        ['workspace.list', { projectId: 'p2' }],
+        ['workspace.open', { ...ids, projectId: 'p2' }],
+        ['workspace.create', { projectId: 'p1', base: 'main' }],
+        ['workspace.create', { projectId: 'p1', pr: 3, setup: ['server'] }],
+      ] as const)
+        expect(await request(method, params, token)).toMatchObject({
+          ok: false,
+          error: { code: 'denied' },
+        });
+      expect(workspaces).not.toHaveBeenCalled();
+      expect(
+        await request(
+          'workspace.create',
+          { projectId: 'p1', base: 'main', setup: [] },
+          token,
+        ),
+      ).toMatchObject({ ok: true, data: workspace });
+    });
+
+    it('persists workspace IDs across retries and never replays setup or archive on restart', async () => {
+      const { token } = (
+        await request('pair', {
+          ...pair,
+          scopes: ['workspace', 'setup', 'archive'],
+        })
+      ).data!;
+      const create = (pr: number) =>
+        request(
+          'workspace.create',
+          { projectId: 'p1', pr, setup: ['server'] },
+          token,
+          'create',
+        );
+      const archive = () =>
+        request(
+          'workspace.archive',
+          { workspaceId: 'w1', projectId: 'p1' },
+          token,
+          'retire',
+        );
+      expect(await create(12)).toMatchObject({ ok: true, data: workspace });
+      expect(await archive()).toMatchObject({ ok: true, data: workspace });
+      server.close();
+      server = host();
+      await server.enable();
+      expect(await create(12)).toMatchObject({ ok: true, data: workspace });
+      expect(await create(13)).toMatchObject({
+        ok: false,
+        error: { code: 'conflict' },
+      });
+      expect(await archive()).toMatchObject({ ok: true, data: workspace });
+      expect(workspaces).toHaveBeenCalledTimes(2);
+    });
+
+    it('rejects ambiguous workspace sources and injected setup options before approval', async () => {
+      const { token } = (
+        await request('pair', { ...pair, scopes: ['workspace', 'setup'] })
+      ).data!;
+      approve.mockClear();
+      for (const params of [
+        {},
+        { pr: 0 },
+        { current: true, pr: 1 },
+        { jira: 'EX-123', base: 'main' },
+        { base: 'main', setup: [{ command: 'bad' }] },
+        { pr: 1, sha: 'forged' },
+      ]) {
+        expect(
+          await request(
+            'workspace.create',
+            { projectId: 'p1', ...params },
+            token,
+          ),
+        ).toMatchObject({ ok: false });
+      }
+      expect(workspaces).not.toHaveBeenCalled();
+      expect(approve).not.toHaveBeenCalled();
+    });
+
+    it('recovers a saved workspace checkpoint after setup interruption without reissuing creation', async () => {
+      const { token } = (
+        await request('pair', { ...pair, scopes: ['workspace', 'setup'] })
+      ).data!;
+      workspaces.mockImplementationOnce(
+        async (
+          _method,
+          _params,
+          _check,
+          _approve,
+          _progress,
+          _allowSetup,
+          checkpoint,
+        ) => {
+          checkpoint!('w1', 'Feature');
+          throw new Error('simulated interruption');
+        },
+      );
+      const create = () =>
+        request(
+          'workspace.create',
+          { projectId: 'p1', base: 'main' },
+          token,
+          'interrupt',
+        );
+      await create();
+      server.close();
+      server = host();
+      await server.enable();
+      expect(await create()).toMatchObject({
+        ok: true,
+        data: {
+          workspaceId: 'w1',
+          name: 'Feature',
+          status: 'needs_attention',
+          remediation: expect.any(String),
+        },
+      });
+      expect(workspaces).toHaveBeenCalledTimes(1);
+    });
+
     // The Rust CI job supplies its debug binary; ordinary npm tests need no local Rust toolchain.
     it.runIf(cli)(
       'speaks to the native Rust CLI using a disposable HOME',
@@ -244,6 +395,10 @@ describe.skipIf(process.platform === 'win32')(
           data: { host: 'electron', paired: false },
         });
         await expect(run('project', 'list')).rejects.toMatchObject({ code: 3 });
+        await expect(
+          run('workspace', 'list', '--project', 'p1'),
+        ).rejects.toMatchObject({ code: 3 });
+        expect(workspaces).not.toHaveBeenCalled();
         expect(projects).not.toHaveBeenCalled();
       },
     );

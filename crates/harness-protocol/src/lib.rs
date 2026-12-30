@@ -19,6 +19,16 @@ pub enum Method {
     ProjectClone,
     #[serde(rename = "project.remove")]
     ProjectRemove,
+    #[serde(rename = "workspace.list")]
+    WorkspaceList,
+    #[serde(rename = "workspace.get")]
+    WorkspaceGet,
+    #[serde(rename = "workspace.create")]
+    WorkspaceCreate,
+    #[serde(rename = "workspace.open")]
+    WorkspaceOpen,
+    #[serde(rename = "workspace.archive")]
+    WorkspaceArchive,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -42,6 +52,17 @@ pub fn valid_request_id(s: &str) -> bool {
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c))
 }
+pub fn valid_text(s: &str) -> bool {
+    !s.trim().is_empty()
+        && s.encode_utf16().count() <= 4096
+        && !s.chars().any(|c| {
+            matches!(
+                get_general_category(c),
+                GeneralCategory::Format | GeneralCategory::Control
+            )
+        })
+}
+
 impl Request {
     pub fn validate(&self) -> bool {
         if self.version != VERSION
@@ -57,28 +78,47 @@ impl Request {
             return false;
         };
         let string = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or_default();
-        let valid = |s: &str| {
-            !s.trim().is_empty()
-                && s.encode_utf16().count() <= 4096
-                && !s.chars().any(|c| {
-                    matches!(
-                        get_general_category(c),
-                        GeneralCategory::Format | GeneralCategory::Control
-                    )
-                })
-        };
-        let project_id = |s: &str| valid(s) && s.encode_utf16().count() <= 128;
+        let project_id = |s: &str| valid_text(s) && s.encode_utf16().count() <= 128;
         match self.method {
             Method::Doctor | Method::ProjectList => p.is_empty(),
             Method::ProjectGet | Method::ProjectRemove => {
                 p.len() == 1 && project_id(string("projectId"))
             }
-            Method::ProjectAdd => p.len() == 1 && valid(string("path")),
-            Method::ProjectClone => p.len() == 2 && valid(string("path")) && valid(string("url")),
+            Method::ProjectAdd => p.len() == 1 && valid_text(string("path")),
+            Method::ProjectClone => {
+                p.len() == 2 && valid_text(string("path")) && valid_text(string("url"))
+            }
+            Method::WorkspaceList => p.len() == 1 && project_id(string("projectId")),
+            Method::WorkspaceGet | Method::WorkspaceOpen | Method::WorkspaceArchive => {
+                p.len() == 2 && project_id(string("projectId")) && project_id(string("workspaceId"))
+            }
+            Method::WorkspaceCreate => {
+                let sources = ["base", "jira", "pr", "current"];
+                project_id(string("projectId"))
+                    && sources.iter().filter(|k| p.contains_key(**k)).count() == 1
+                    && p.iter().all(|(key, v)| match key.as_str() {
+                        "projectId" => true,
+                        "name" | "base" | "jira" => valid_text(string(key)),
+                        "branch" => p.contains_key("base") && valid_text(string(key)),
+                        "current" => v.as_bool() == Some(true),
+                        "pr" => v.as_u64().is_some_and(|n| (1..=2147483647).contains(&n)),
+                        "readyPort" => {
+                            v.as_u64().is_some_and(|n| (1024..=65535).contains(&n))
+                                && p.get("setup")
+                                    .and_then(Value::as_array)
+                                    .is_some_and(|a| !a.is_empty())
+                        }
+                        "setup" => v.as_array().is_some_and(|steps| {
+                            steps.len() <= 12
+                                && steps.iter().all(|x| x.as_str().is_some_and(project_id))
+                        }),
+                        _ => false,
+                    })
+            }
             Method::Pair => {
                 p.len() == 5
                     && self.token.is_none()
-                    && valid(string("label"))
+                    && valid_text(string("label"))
                     && string("label").chars().count() <= 80
                     && string("code").len() == 6
                     && string("code").bytes().all(|b| b.is_ascii_digit())
@@ -86,9 +126,19 @@ impl Request {
                         .and_then(Value::as_u64)
                         .is_some_and(|s| (60..=2592000).contains(&s))
                     && p.get("scopes").and_then(Value::as_array).is_some_and(|a| {
-                        (1..=3).contains(&a.len())
+                        (1..=6).contains(&a.len())
                             && a.iter().all(|x| {
-                                matches!(x.as_str(), Some("metadata" | "register" | "remove"))
+                                matches!(
+                                    x.as_str(),
+                                    Some(
+                                        "metadata"
+                                            | "register"
+                                            | "remove"
+                                            | "workspace"
+                                            | "setup"
+                                            | "archive"
+                                    )
+                                )
                             })
                     })
                     && p.get("projectIds")
@@ -135,4 +185,31 @@ pub struct Project {
 #[serde(deny_unknown_fields)]
 pub struct Projects {
     pub projects: Vec<Project>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Workspace {
+    pub project_id: String,
+    pub workspace_id: String,
+    pub name: String,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remediation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<Vec<String>>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Workspaces {
+    pub workspaces: Vec<Workspace>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Progress {
+    pub version: u8,
+    pub request_id: String,
+    pub progress: String,
 }

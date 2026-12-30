@@ -549,6 +549,40 @@ describe('WorkspaceManager.create', () => {
     expect(checkout.stdout).toBe(expected.stdout);
   });
 
+  it('keeps CLI checkouts isolated, skips configured setup when requested and rejects existing branches', async () => {
+    const manager = buildManager('echo unexpected > setup-ran');
+    const create = (branch: string) =>
+      manager.create(
+        { projectId, baseBranch: 'main', branch },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { check: () => {}, skipSetup: true },
+      );
+    await execa('git', ['-C', sourceRepoPath, 'branch', 'reserved']);
+    await expect(create('reserved')).rejects.toMatchObject({
+      code: 'conflict',
+    });
+    expect(await workspacesRepo.listByProject(projectId)).toEqual([]);
+    const hook = join(sourceRepoPath, '.git', 'hooks', 'post-checkout');
+    writeFileSync(hook, '#!/bin/sh\ntouch hook-ran\n', { mode: 0o755 });
+    await execa('git', [
+      '-C',
+      sourceRepoPath,
+      'config',
+      'core.hooksPath',
+      join(sourceRepoPath, '.git', 'hooks'),
+    ]);
+    const created = await create('new-topic');
+    expect(existsSync(join(created.worktreePath!, 'hook-ran'))).toBe(false);
+    expect(created.status).toBe('idle');
+    expect(created.worktreePath).not.toBe(sourceRepoPath);
+    expect(existsSync(join(created.worktreePath!, 'README.md'))).toBe(true);
+    expect(existsSync(join(created.worktreePath!, 'setup-ran'))).toBe(false);
+  });
+
   it('returns a workspace with status idle and non-null port', async () => {
     const manager = buildManager('echo setup-ran');
     const ws = await manager.create({ projectId });

@@ -60,7 +60,11 @@ function failure(code: string) {
 
 export async function listen(
   dir: string,
-  handle: (request: unknown, active: () => boolean) => Promise<unknown>,
+  handle: (
+    request: unknown,
+    active: () => boolean,
+    progress: (frame: unknown) => void,
+  ) => Promise<unknown>,
 ) {
   privateDirectory(dir, true);
   const path = join(dir, 'default.sock');
@@ -108,7 +112,14 @@ export async function listen(
         const frame = new TextDecoder('utf-8', { fatal: true }).decode(
           Buffer.concat(chunks),
         );
-        void handle(JSON.parse(frame), () => !socket.destroyed)
+        void handle(
+          JSON.parse(frame),
+          () => !socket.destroyed,
+          (progress) => {
+            if (!socket.destroyed && socket.writable)
+              socket.write(JSON.stringify(progress) + '\n');
+          },
+        )
           .then(send)
           .catch(() => send(failure('unavailable')));
       } catch {

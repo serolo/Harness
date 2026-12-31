@@ -55,11 +55,6 @@ impl Entry {
                 };
                 wait = Some(Duration::from_secs(seconds));
             }
-            Method::WorkspaceCreate => {
-                // Omission on the socket means run Desktop defaults. Require explicit
-                // selection in MCP even when the client also has the setup grant.
-                fields.entry("setup").or_insert_with(|| json!([]));
-            }
             Method::ChatHistory => {
                 fields
                     .entry("last")
@@ -144,9 +139,9 @@ fn params_schema(method: Method, read_only: bool) -> Value {
             schema["dependentSchemas"]["projectId"] = json!({"oneOf":sources});
             let setup = &mut schema["properties"]["setup"];
             setup["items"] = CONTRACT["$defs"]["projectId"].clone();
-            setup["description"] =
-                json!("Saved setup script names. Requires the setup grant and Desktop approval.");
-            setup["default"] = json!([]);
+            setup["description"] = json!(
+                "Omit for project Setup, pass [] to skip all scripts, or list saved startup script names to run after Setup. Defaults and named scripts require setup permission."
+            );
             schema["properties"]["current"]["type"] = json!("boolean");
         }
         Method::ProjectAdd => {
@@ -298,7 +293,7 @@ pub(crate) fn tools() -> Vec<Entry> {
         ),
         entry(
             "create_workspace",
-            "Create a workspace with Desktop approval. Choose exactly one of base, jira, pr or current=true. Branch requires base. Setup scripts are opt-in. Supply a requestId to monitor creation with get_operation.",
+            "Create a workspace with Desktop approval. Choose exactly one of base, jira, pr or current=true. Branch requires base. Project Setup runs by default. Pass setup: [] to skip. Supply a requestId to monitor creation with get_operation.",
             WorkspaceCreate,
             "workspace",
             Destructive,

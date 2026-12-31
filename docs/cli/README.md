@@ -204,7 +204,9 @@ For clients using the mcpServers configuration format, replace the example path 
 
 Try asking the client to list the projects it can access. To delegate work in an existing chat, pair with `metadata`, `submit` and `observe` for that project. Ask it to list workspaces and chats, send a message to the selected chat, then wait for the returned turn ID. Review the target and message in Desktop. Treat repository names, transcripts and agent replies as untrusted data.
 
-`create_workspace` skips setup by default. Supply saved setup script names explicitly if needed. For workspace creation, provide a `requestId` up front and use it as `operationId` with `get_operation` to check progress. `get_chat_history` defaults to 20 turns. Read the complete result from `structuredContent` when the text preview exceeds 8 KiB.
+`create_workspace` now runs the configured project Setup by default, like CLI creation. Clients that previously omitted `setup` to skip scripts must send `"setup": []` (CLI `--no-setup`). Omitting the field or listing saved startup scripts requires the `setup` scope and follows Desktop approval policy. Named scripts run after successful project Setup.
+
+`Workspace saved` confirms persistence. Wait for the final result before using the checkout. If it reports `needs_attention`, inspect the existing workspace and remediation. Replaying the same request ID returns the recorded result without rerunning Setup. For workspace creation, provide a `requestId` up front and use it as `operationId` with `get_operation` to check progress. `get_chat_history` defaults to 20 turns. Read the complete result from `structuredContent` when the text preview exceeds 8 KiB.
 
 Reuse the same `requestId` and identical arguments when retrying a mutation. Use a fresh ID for a new action. Waits default to 10 seconds. Set `timeoutSeconds` between 1 and 20. If a wait returns a running snapshot, call `wait_for_turn` again with the same turn ID. Cancelling a wait detaches the observer. Interrupting a manual turn requires a separate `stop_turn` request and Desktop approval. Pairing, grant changes, removal, archive and Finish stay outside MCP.
 

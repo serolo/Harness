@@ -50,8 +50,13 @@ test('saves a group and runs only its idle scripts in separate terminals', async
       const project = await api.invoke('project:add', { localPath });
       await api.invoke('settings:setProject', {
         projectId: project.id,
+        keyPath: 'env',
+        value: { MARK: 'desktop', RESULT: '0' },
+      });
+      await api.invoke('settings:setProject', {
+        projectId: project.id,
         keyPath: 'scripts.setup',
-        value: 'echo ready',
+        value: 'echo "$MARK $WORKSPACE_PATH" >> marker && exit "$RESULT"',
       });
       await api.invoke('settings:setProject', {
         projectId: project.id,
@@ -77,6 +82,10 @@ test('saves a group and runs only its idle scripts in separate terminals', async
       return result;
     }, repo);
     expect(workspace.cwd).toBeTruthy();
+    expect(workspace.cwd).not.toBe(repo);
+    expect(readFileSync(join(workspace.cwd, 'marker'), 'utf8')).toBe(
+      `desktop ${workspace.cwd}\n`,
+    );
 
     await page.reload();
     await page

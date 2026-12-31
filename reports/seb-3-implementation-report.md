@@ -1,0 +1,43 @@
+# SEB-3 — Workspace Setup through MCP and CLI
+
+## Reproduction
+
+Base `c5e9dae819abd2a59dd417c74fa2a59e06f2aefc` on macOS 15.7.5 arm64. Read-only inspection found Harness 0.0.20 (bundle version 0.0.20) and the installed launcher 0.1.0, SHA-256 `eb0fda8c60db784bee4af1ae7a64d5a010c57b7c05cb2a920c359c525b0a8ee3`. Version labels alone do not identify a source commit. No installed server connection or live project was used.
+
+Before changing production code, the built Desktop creation stream wrote a worktree marker and the compiled CLI passed all four cases. The stdio MCP creation reported saved and ready, then failed the new assertion with `mcp-success: expected "runSetup" to be called 1 times, but got 0 times`. The original MCP adapter deliberately supplied an empty array and published it as the schema default. The control server interprets that value as a request to skip scripts. The CLI already preserved omission. A workspace deliberately created without setup (9484) is excluded from this evidence.
+
+## Change and verification
+
+The MCP adapter preserves absent, empty and named selections. No host, CLI, shared contract or database change. The tool description and CLI guide explain the compatibility change. A replay of a pre-update omitted MCP request should use an explicit empty list to match the original wire arguments.
+
+The Playwright test configures project settings through the built app. The control fixture loads synthetic project settings through SettingsService, uses real SQLite, Git, WorkspaceManager and runSetup, and supplies a temporary pairing credential at the private test socket. It simulates Desktop approval decisions. Debug clients bypass Keychain and signed-app checks. Both fixtures use the same marker command, project variables and WORKSPACE_PATH. Neither contacts external providers.
+
+- Desktop, CLI and MCP write one line inside the new checkout on success.
+- CLI and MCP persist before setup, then report ready after exit 0. Exit 7 preserves the marker and workspace with needs_attention and remediation, without a ready event. Script output stays off the control connection.
+- Explicit skip and absent script create no marker. Identical requests return the same workspace and status without repeating approval or execution. MCP denial before reservation allows an approved retry with the same ID. Missing setup scope blocks omitted setup.
+
+## Local commands
+
+Node 22.24.0 and the repository's Rust 1.100.0 toolchain. The initial offline npm install failed during native compilation. The following cached install and Electron rebuild worked. Run each check sequentially from this worktree with a fresh temporary home for tests.
+
+```sh
+npm ci --offline --ignore-scripts --no-audit --no-fund
+node node_modules/electron/install.js
+npm run rebuild
+(cd crates && cargo build --locked --offline --bin harness)
+npm run build
+(cd crates && cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked && cargo build --locked --bin harness)
+export HARNESS_TEST_CLI="$PWD/crates/target/debug/harness"
+export HOME="$(mktemp -d /private/tmp/seb3-home.XXXXXX)"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+npm run test:e2e -- e2e/script-groups.spec.ts e2e/ipc.spec.ts
+node scripts/vitest-electron.mjs run src/main/control
+npm run check
+bash ci/harness-gates.sh
+```
+
+The pre-fix focused command was `node scripts/vitest-electron.mjs run src/main/control/workspaceSetup.test.ts` with the debug binary exported. The initial sandbox blocked GUI launch and socket binding. Both ran with permission outside the sandbox against disposable fixtures.
+
+## Results
+
+Rust formatting, warning-free Clippy, 33 Rust tests and debug build passed. All 213 control tests and 3 Playwright tests passed. Both npm run check and the full Harness gate exited 0 with 2,582 tests passing per run. The Windows PTY case and two opt-in Yarn smoke tests were skipped. All blocking gates passed. The advisory npm audit reported 49 findings (23 moderate, 19 high, 7 critical). No dependency or lockfile changes were made.

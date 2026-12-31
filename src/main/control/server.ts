@@ -33,6 +33,8 @@ import { createBatches, type BatchOptions } from './batches';
 import { isJiraError, jiraGuidance } from './batchDiagnostics';
 import { batchMethods } from './batchManifest';
 import {
+  type ApprovalEffects,
+  decideApproval,
   grantScope,
   defaultPolicy,
   grantDeadline,
@@ -178,12 +180,18 @@ const stateSchema = z.object({
       method: z.string(),
       projectId: projectId.optional(),
       outcome: z.string(),
+      revision: revisionSchema.optional(),
       start: z.number(),
       duration: z.number(),
     }),
   ),
 });
 type State = z.infer<typeof stateSchema>;
+const auditLimit = 256;
+function recordAudit(state: State, event: State['audit'][number]) {
+  state.audit = [...state.audit, event].slice(-auditLimit);
+}
+
 type Grant = State['grants'][number];
 // Return detached, explicitly selected fields so callers cannot mutate a grant
 // or obtain the authentication digest.
@@ -232,7 +240,10 @@ interface Options {
     method: string,
     params: Record<string, unknown>,
     check: () => void,
-    approve: (detail: string) => Promise<void>,
+    approve: (
+      detail: string,
+      effects?: { archiveScript: boolean },
+    ) => Promise<void>,
     progress: (stage: string) => void,
     allowSetup: boolean,
     checkpoint?: (id: string, name: string) => void,
@@ -357,18 +368,21 @@ export function createControlServer(options: Options) {
     const ok = (data: unknown) => ({ ...base, ok: true, data });
     let grant: Grant | undefined;
     let method = '';
+    let revision = 0;
     let target: string | undefined;
     function audit(outcome: string) {
       if (!grant || !state.enabled || !stop) return;
-      state.audit.push({
+      recordAudit(state, {
+        revision,
         start,
         duration: Date.now() - start,
         method,
         outcome,
         clientId: grant.clientId,
-        projectId: target,
+        // Do not persist arbitrary caller-supplied IDs on rejected requests.
+        projectId:
+          target && grant.projectIds.includes(target) ? target : undefined,
       });
-      state.audit = state.audit.slice(-256);
       save();
     }
     try {
@@ -378,6 +392,7 @@ export function createControlServer(options: Options) {
       method = request.method;
       if (!features.includes(method)) reject('invalid_request');
       grant = authorized(request.token);
+      revision = grant?.revision ?? 0;
       if (method === 'doctor') {
         // Older v1 clients reject unknown response fields. Only return the
         // authenticated client's own grants on explicit discovery.
@@ -420,9 +435,35 @@ export function createControlServer(options: Options) {
         audit('paired');
         return ok({ token, clientId: grant.clientId });
       }
+      if (!grant || !request.token) reject('denied');
+      const client = grant;
+      // Replacing a grant invalidates outstanding requests. Membership edits
+      // also change the revision in place, even for a key with the same token.
+      const checkGrant = () => {
+        if (
+          !stop ||
+          !state.enabled ||
+          client.revision !== revision ||
+          !state.grants.includes(client) ||
+          !isGrantActive(client)
+        )
+          reject('denied');
+      };
+      const approveMutation = async (
+        effects: ApprovalEffects,
+        message: string,
+      ) => {
+        checkGrant();
+        const decision = decideApproval(client, method, effects);
+        // Only human decisions enter the shared dialog queue and rate limit.
+        // A read reaching this mutation boundary is an adapter error.
+        audit(decision);
+        if (decision === 'deny' || decision === 'read') reject('denied');
+        if (decision === 'ask') await confirm(message);
+        checkGrant();
+      };
       if (options.batches && method.startsWith('run.')) {
-        if (!grant || !grant.scopes.includes('orchestrate')) reject('denied');
-        const client = grant;
+        if (!grant.scopes.includes('orchestrate')) reject('denied');
         if (
           ['run.start', 'run.retry', 'run.resume'].includes(method) &&
           (!client.scopes.includes('workspace') ||
@@ -439,11 +480,8 @@ export function createControlServer(options: Options) {
         });
         let accepted = false;
         const check = (projectId: string) => {
+          checkGrant();
           if (
-            !stop ||
-            !state.enabled ||
-            !state.grants.includes(client) ||
-            !isGrantActive(client) ||
             !client.projectIds.includes(projectId) ||
             (!accepted && !active())
           )
@@ -453,11 +491,13 @@ export function createControlServer(options: Options) {
           clientId: client.clientId,
           requestId,
           check,
-          approve: async (detail) => {
-            await confirm(
+          approve: async (detail, projectIds) => {
+            projectIds.forEach(check);
+            await approveMutation(
+              { projectIds },
               'Client ' + client.label + ' requests batch access.\n' + detail,
             );
-            if (!accepted && !active()) reject('denied');
+            projectIds.forEach(check);
             accepted = true;
             return true;
           },
@@ -484,23 +524,18 @@ export function createControlServer(options: Options) {
         ws || chat || watch
           ? {}
           : methods[method as keyof typeof methods].parse(request.params);
-      if (!grant || !request.token) reject('denied');
-      const client = grant;
       let reserved = false;
       const changesMembership =
         method === 'project.add' ||
         method === 'project.clone' ||
         method === 'project.remove';
       const checkActive = () => {
+        checkGrant();
         if (changesMembership && client.revision >= Number.MAX_SAFE_INTEGER)
           reject('conflict');
         if (
           (!reserved && !active()) ||
-          !stop ||
-          !state.enabled ||
-          (ws && !client.projectIds.includes(ws.projectId)) ||
-          ((chat || watch) && target && !client.projectIds.includes(target)) ||
-          authorized(request.token) !== client
+          (target && !client.projectIds.includes(target))
         )
           reject('denied');
       };
@@ -586,6 +621,11 @@ export function createControlServer(options: Options) {
         )
           reject('denied');
       }
+      const workspaceEffects = {
+        projectId: ws?.projectId,
+        setup:
+          ws && 'setup' in ws && Array.isArray(ws.setup) ? ws.setup : undefined,
+      };
       const dispatchWorkspace = async (
         reservation?: State['ledger'][number],
         reserveAfterPreview?: () => void,
@@ -596,10 +636,13 @@ export function createControlServer(options: Options) {
           method,
           ws,
           checkActive,
-          async (detail) => {
+          async (detail, effects) => {
             checkActive();
             if (!active()) reject('denied');
-            await confirm(`Allow ${method} for ${client.label}?\n${detail}`);
+            await approveMutation(
+              { ...workspaceEffects, archiveScript: effects?.archiveScript },
+              `Allow ${method} for ${client.label}?\n${detail}`,
+            );
             if (!active()) reject('denied');
             checkActive();
             approved = true;
@@ -687,7 +730,8 @@ export function createControlServer(options: Options) {
           [...ids],
           async (detail) => {
             checkActive();
-            await confirm(
+            await approveMutation(
+              { projectId: target },
               'Client ' + client.label + ' — ' + method + '\n' + detail,
             );
             checkActive();
@@ -760,10 +804,17 @@ export function createControlServer(options: Options) {
         !/^https:\/\/[a-zA-Z0-9.-]+\/[a-zA-Z0-9._/-]+$/.test(params.url)
       )
         reject('invalid_request');
-      if (!needsPreview && !chat)
-        await confirm(
-          `Allow ${method} for ${client.label}?\n${JSON.stringify(ws ?? params, null, 2)}`,
+      if (!needsPreview && !chat) {
+        checkActive();
+        const expansion =
+          scope === 'register'
+            ? '\nThis project will be added to this key and inherit its permissions and automatic approvals.'
+            : '';
+        await approveMutation(
+          ws ? workspaceEffects : { projectId: target },
+          `Allow ${method} for ${client.label}?${expansion}\n${JSON.stringify(ws ?? params, null, 2)}`,
         );
+      }
       const entry: State['ledger'][number] = { key, fingerprint, at: start };
       const reserve = () => {
         checkActive();
@@ -905,6 +956,19 @@ export function createControlServer(options: Options) {
       });
     return starting;
   }
+  const auditRevocation = (
+    client: Grant,
+    method: 'grant.revoke' | 'grant.disable',
+  ) => {
+    recordAudit(state, {
+      clientId: client.clientId,
+      revision: client.revision,
+      method,
+      outcome: 'revoked',
+      start: Date.now(),
+      duration: 0,
+    });
+  };
   return {
     enable,
     close,
@@ -912,11 +976,15 @@ export function createControlServer(options: Options) {
       close();
       if (!state.enabled) return;
       state.enabled = false;
+      for (const client of state.grants)
+        auditRevocation(client, 'grant.disable');
       state.grants = [];
       save();
     },
     revoke(clientId: string) {
       batches?.revoke(clientId);
+      const client = state.grants.find((g) => g.clientId === clientId);
+      if (client) auditRevocation(client, 'grant.revoke');
       state.grants = state.grants.filter((g) => g.clientId !== clientId);
       if (state.enabled) save();
     },
@@ -955,6 +1023,14 @@ export function createControlServer(options: Options) {
         ...state,
         grants: state.grants.map((g) => (g === current ? next : g)),
       };
+      recordAudit(candidate, {
+        clientId: next.clientId,
+        method: 'grant.update',
+        outcome: 'updated',
+        revision: next.revision,
+        start: now,
+        duration: Date.now() - now,
+      });
       save(candidate);
       state = candidate;
       return details(next);

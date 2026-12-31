@@ -326,6 +326,7 @@ describe('external workspace operations', () => {
       await expect(run('archive', ids)).rejects.toThrow('conflict');
       expect(approve).toHaveBeenCalledWith(
         expect.stringContaining('dirty.txt'),
+        { archiveScript: false },
       );
       expect(workspaces.archive).not.toHaveBeenCalled();
       approve.mockImplementationOnce(async () => {

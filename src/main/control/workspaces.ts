@@ -318,7 +318,10 @@ export function controlWorkspaces(ctx: AppContext, open: (id: string) => void) {
     method: string,
     params: Record<string, unknown>,
     check: Check,
-    approve: (detail: string) => Promise<void>,
+    approve: (
+      detail: string,
+      effects?: { archiveScript: boolean },
+    ) => Promise<void>,
     progress: Progress,
     allowSetup = false,
     checkpoint?: Checkpoint,
@@ -374,6 +377,7 @@ export function controlWorkspaces(ctx: AppContext, open: (id: string) => void) {
           `Processes to stop: ${processes.length}`,
           `Run archive script: ${snapshot.archiveScript !== undefined ? 'yes' : 'no'}`,
         ].join('\n'),
+        { archiveScript: snapshot.archiveScript !== undefined },
       );
       check();
       const current = await ctx.workspaces.get(id);

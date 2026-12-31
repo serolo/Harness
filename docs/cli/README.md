@@ -39,9 +39,21 @@ harness workspace archive "$WORKSPACE_ID" --project "$PROJECT_ID" --timeout 90
 - Creation waits by default with a 660-second timeout. Use `--jsonl` for bounded progress and the final result or `--json` for the final result alone. If setup stops after creation, inspect the returned workspace ID and remediation in Desktop. Reusing the request ID avoids replaying setup.
 - Archive requires separate archive access and setup access for configured archive scripts. Check the dirty paths, processes and removal target in Desktop before approving. Approval expires after 60 seconds. After a denial or a stale preview, retry with the same request ID to see a fresh preview. If the archive already started and returns `outcome_unknown`, inspect the workspace before taking any further action. The project checkout is retained.
 
+## Desktop approval behavior
+
+CLI and MCP connections using the same key share one Desktop approval policy. Pairing always requires confirmation. Existing and newly paired keys default to asking for each write. The policy editor is still pending. Neither client can change its own permissions.
+
+| Policy | When an authorized operation needs approval |
+| --- | --- |
+| Ask | Desktop prompts for each new write. |
+| Custom | Desktop skips the prompt only when every required action is trusted. Otherwise it asks. |
+| Unattended | Desktop allows fully trusted operations and denies other writes without prompting. |
+
+Scopes and project restrictions always apply. A project added or cloned through a key inherits its permissions. Automatic registration requires explicit permission to expand project access. Creating a workspace with default setup or archiving one with an archive script also requires setup permission. Answering a question can start a follow-up turn. A trusted operation can proceed while another key waits for approval. The agent and MCP host can still require their own approvals.
+
 ## Chats and instructions
 
-Pair with the project that owns the workspace. The example uses `jq` to capture IDs. Desktop asks for approval before each mutation.
+Pair with the project that owns the workspace. The example uses `jq` to capture IDs.
 
 ```sh
 harness pair --label "Chat automation" --project "$PROJECT_ID" --scope metadata --scope chat --scope submit --scope history

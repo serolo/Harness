@@ -31,6 +31,7 @@ export function controlProjects(
       const found = ids.includes(id) ? await repo.getById(id) : null;
       if (!found) throw new Error('not_found');
       if (method === 'project.remove') {
+        check();
         await remove(id, check);
         changed();
       }
@@ -58,6 +59,7 @@ export function controlProjects(
           throw new Error('invalid_input');
         check();
         await mkdir(path, { mode: 0o700 });
+        check();
         await ctx.git.clone(url, path, undefined, {
           httpsOnly: true,
           signal: AbortSignal.timeout(10 * 60_000),

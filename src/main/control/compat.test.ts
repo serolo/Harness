@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createControlServer } from './server';
+import { listen } from './socket';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 type Reply = {
   ok: boolean;
@@ -70,7 +73,12 @@ describe.skipIf(process.platform === 'win32')(
           method === 'workspace.archive' ||
           (method === 'workspace.create' && params.pr)
         ) {
-          await confirm('Resolved preview');
+          await confirm(
+            'Resolved preview',
+            method === 'workspace.archive'
+              ? { archiveScript: false }
+              : undefined,
+          );
           begin?.();
         }
         return method === 'workspace.list'
@@ -679,7 +687,7 @@ describe.skipIf(process.platform === 'win32')(
           'archive-race',
         );
       workspaces.mockImplementationOnce(async (_m, _p, _check, confirm) => {
-        await confirm('Original preview');
+        await confirm('Original preview', { archiveScript: false });
         throw new Error('conflict');
       });
       expect(await archive()).toMatchObject({
@@ -697,7 +705,7 @@ describe.skipIf(process.platform === 'win32')(
           _checkpoint,
           begin,
         ) => {
-          await confirm('Updated preview');
+          await confirm('Updated preview', { archiveScript: false });
           begin?.();
           throw new Error('interrupted after starting archive');
         },
@@ -855,6 +863,88 @@ describe.skipIf(process.platform === 'win32')(
       });
     });
 
+    it.runIf(cli)(
+      'shares trusted sends across Rust CLI and MCP during another key’s prompt',
+      async () => {
+        const other = (await request('pair', pair)).data!;
+        const key = (await request('pair', { ...pair, scopes: ['submit'] }))
+          .data!;
+        server.updateGrant({
+          clientId: key.clientId,
+          expectedRevision: 0,
+          policy: { version: 1, mode: 'unattended', actions: ['chat.send'] },
+        });
+        // Debug Rust clients never read Keychain. Supply only the disposable
+        // credential at the fixture socket, forwarding to the real control server.
+        const root = join(home, 'client');
+        const relay = join(root, '.harness', 'control');
+        mkdirSync(relay, { recursive: true, mode: 0o700 });
+        const close = await listen(relay, async (frame) =>
+          send(
+            JSON.stringify({
+              ...(frame as object),
+              token: key.token,
+            }),
+          ),
+        );
+        const env = { HOME: root, HARNESS_TEST_FIXTURE: '2' };
+        const client = new Client({ name: 'trusted-key-test', version: '1' });
+        let release!: (allow: boolean) => void;
+        const pending = new Promise<boolean>((resolve) => {
+          release = resolve;
+        });
+        approve.mockClear().mockImplementationOnce(() => pending);
+        const waiting = request(
+          'project.add',
+          { path: home },
+          other.token,
+          'other',
+        );
+        try {
+          await vi.waitFor(() => expect(approve).toHaveBeenCalledOnce());
+          await client.connect(
+            new StdioClientTransport({ command: cli!, args: ['mcp'], env }),
+          );
+          const sendMessage = (requestId: string) =>
+            client.callTool({
+              name: 'send_message',
+              arguments: { chatId: 'c1', message: 'Review', requestId },
+            });
+          expect((await sendMessage('first')).structuredContent).toMatchObject({
+            turnId: 'turn-1',
+          });
+          const { stdout } = await promisify(execFile)(
+            cli!,
+            [
+              '--no-start',
+              '--json',
+              '--request-id',
+              'second',
+              'chat',
+              'send',
+              '--chat',
+              'c1',
+              'Review',
+            ],
+            { env, timeout: 5000 },
+          );
+          expect(JSON.parse(stdout)).toMatchObject({
+            ok: true,
+            data: { turnId: 'turn-1' },
+          });
+          expect((await sendMessage('second')).structuredContent).toMatchObject(
+            { turnId: 'turn-1' },
+          );
+          expect(chats).toHaveBeenCalledTimes(2);
+          expect(approve).toHaveBeenCalledOnce();
+        } finally {
+          release(false);
+          await waiting;
+          await client.close();
+          close();
+        }
+      },
+    );
     // The Rust CI job supplies its debug binary; ordinary npm tests need no local Rust toolchain.
     it.runIf(cli)(
       'speaks to the native Rust CLI using a disposable HOME',

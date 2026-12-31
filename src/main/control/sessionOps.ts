@@ -171,6 +171,7 @@ export function createSessionOperations(ctx: AppContext) {
         current.harness !== ws.harness
       )
         throw new Error('conflict');
+      check(ws.projectId);
       const result = await ctx.scheduler.runApproved(task, () =>
         check(ws.projectId),
       );
@@ -210,6 +211,7 @@ export function createSessionOperations(ctx: AppContext) {
       )
         throw new Error('conflict');
       // Keep final identity check and dispatch synchronous. No workspace fallback.
+      check(ws.projectId);
       ctx.harness.assertControllable(ws.id, chatId, turnId, finish);
       if (finish) await ctx.harness.finishContext(ws.id, chatId, turnId);
       else await ctx.harness.interruptContext(ws.id, chatId);

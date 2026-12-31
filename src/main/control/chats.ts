@@ -164,6 +164,7 @@ export function createChatOperations(
       await revalidate();
     }
     async function add(input: Parameters<ChatContextsRepo['create']>[0]) {
+      check();
       const created = await chats.create(input);
       changed(ws.id);
       return summary(created);
@@ -220,7 +221,6 @@ export function createChatOperations(
         current.sessionId !== source.sessionId
       )
         throw new Error('conflict');
-      check();
       return add({
         workspaceId: ws.id,
         label: name ?? 'Forked chat',
@@ -236,6 +236,7 @@ export function createChatOperations(
     if (method === 'chat.get') return summary(chat, previous);
     if (method === 'chat.rename' && name) {
       await confirm('Rename to ' + name);
+      check();
       await chats.rename(chat.id, name.trim());
       changed(ws.id);
       return summary({ ...chat, label: name.trim() }, previous);
@@ -261,6 +262,7 @@ export function createChatOperations(
     if (method === 'chat.close') {
       await confirm('Close this chat and detach its history?');
       await verifyTurn();
+      check();
       await chats.close(chat.id);
       changed(ws.id);
       return summary(chat, previous);

@@ -11,7 +11,7 @@ export interface BatchAuth {
   clientId: string;
   requestId: string;
   check: (projectId: string) => void;
-  approve: (detail: string) => Promise<boolean>;
+  approve: (detail: string, projectIds: readonly string[]) => Promise<boolean>;
 }
 export type BatchChild = (input: {
   projectId: string;
@@ -35,7 +35,7 @@ export interface BatchOptions {
     item: BatchItem,
     check: () => void,
     checkpoint: (id: string) => void,
-    approve: BatchAuth['approve'],
+    approve: (detail: string) => Promise<boolean>,
   ) => Promise<string>;
   child: BatchChild;
   answered: (
@@ -109,6 +109,11 @@ const recordSchema = z.object({
   requests: z.array(z.object({ id, method: z.string() })).max(160),
 });
 type RecordState = z.infer<typeof recordSchema>;
+// Nested PR previews must use the complete reviewed manifest, even when only
+// one child needs a checkout or a retry.
+function projectIds(items: readonly BatchItem[]) {
+  return [...new Set(items.map((item) => item.projectId))];
+}
 const storage = z.array(recordSchema).max(96);
 const planParams = z.object({ manifest: manifestSchema }).strict();
 const startParams = z.object({ planId: id }).strict();
@@ -139,8 +144,8 @@ function preview(r: RecordState) {
     manifest: r.manifest,
     approvals: [
       ...r.warnings,
-      'Desktop approval for each start, retry or resume. One retained worktree per item. No setup scripts.',
-      'PR heads require separate approval. No automatic answers or publishing.',
+      'Desktop checks key permissions for each start, retry or resume. One retained worktree per item. No setup scripts.',
+      'PR heads receive a separate permission check. No automatic answers or publishing.',
     ],
     setup: [],
   };
@@ -291,9 +296,14 @@ export function createBatches(options: BatchOptions) {
               item,
               check,
               (id) => checkpoint({ workspaceId: id }),
-              (detail) => {
+              async (detail) => {
                 check();
-                return auth.approve(detail);
+                const accepted = await auth.approve(
+                  detail,
+                  projectIds(r.manifest.items),
+                );
+                check();
+                return accepted;
               },
             );
           });
@@ -454,9 +464,8 @@ export function createBatches(options: BatchOptions) {
       if (options.validateProjects || options.warnings) {
         pending.add(key);
         try {
-          await options.validateProjects?.([
-            ...new Set(manifest.items.map((i) => i.projectId)),
-          ]);
+          await options.validateProjects?.(projectIds(manifest.items));
+          for (const item of manifest.items) auth.check(item.projectId);
           warnings = (await options.warnings?.(manifest.items)) ?? [];
           if (closed) throw new Error('unavailable');
           for (const item of manifest.items) auth.check(item.projectId);
@@ -542,9 +551,8 @@ export function createBatches(options: BatchOptions) {
             status: 'pending',
           }));
       if (!cancel) {
-        await options.validateProjects?.([
-          ...new Set(items.map((i) => i.projectId)),
-        ]);
+        await options.validateProjects?.(projectIds(r.manifest.items));
+        authorize(r, auth);
         if (r.remainingMs <= 0) conflict();
         let progressed = run?.status !== 'paused' || retry;
         for (const row of items) {
@@ -552,6 +560,7 @@ export function createBatches(options: BatchOptions) {
           if (row.status === 'needs_input') {
             if (!row.turnId) conflict();
             const answer = await options.answered(row.turnId, row.projectId);
+            authorize(r, auth);
             if (!answer) continue;
             progressed = true;
             if (typeof answer === 'object') {
@@ -567,6 +576,7 @@ export function createBatches(options: BatchOptions) {
           } else if (row.status === 'interrupted') {
             if (row.turnId && options.recover) {
               const saved = await options.recover(row.turnId, row.projectId);
+              authorize(r, auth);
               if (saved.status === 'failed') {
                 row.status = 'failed';
                 row.error = 'answer_failed';
@@ -614,6 +624,7 @@ export function createBatches(options: BatchOptions) {
             r.digest +
             '\n' +
             JSON.stringify(preview(r)),
+          projectIds(r.manifest.items),
         ))
       )
         throw new Error('denied');

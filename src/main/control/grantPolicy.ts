@@ -170,7 +170,7 @@ export function withinScopes(
 
 // Only call with a verified grant and effects derived by Desktop from validated
 // requests, resolved owners and previews. Never accept effects from the caller.
-interface Effects {
+export interface ApprovalEffects {
   projectId?: string;
   projectIds?: readonly string[];
   setup?: readonly string[];
@@ -179,7 +179,7 @@ interface Effects {
 export function decideApproval(
   grant: PolicyGrant,
   method: string,
-  effects: Effects = {},
+  effects: ApprovalEffects = {},
   now = Date.now(),
 ): 'read' | 'allow' | 'ask' | 'deny' {
   if (

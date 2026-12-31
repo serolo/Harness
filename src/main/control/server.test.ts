@@ -113,6 +113,377 @@ describe.skipIf(process.platform === 'win32')(
       });
       await server.enable();
     };
+    describe('live approval policy', () => {
+      const denied = { ok: false, error: { code: 'denied' } };
+      const ids = { projectId: 'p', workspaceId: 'w' };
+      const workspace = { ...ids, name: 'Example', status: 'idle' };
+      const grant = async (scopes: string[]) => {
+        const response = await call('pair', {
+          label: 'Agent',
+          scopes,
+          code: '123456',
+          expiresIn: 60,
+          projectIds: ['p'],
+        });
+        expect(response.ok).toBe(true);
+        return response.data as { token: string; clientId: string };
+      };
+      function trust(
+        clientId: string,
+        actions: string[],
+        mode = 'unattended',
+        expectedRevision = 0,
+      ) {
+        server.updateGrant({
+          clientId,
+          expectedRevision,
+          policy: { version: 1, mode, actions },
+        });
+      }
+      function pendingDialog() {
+        let release!: (choice: boolean) => void;
+        let opened!: () => void;
+        const shown = new Promise<void>((resolve) => {
+          opened = resolve;
+        });
+        const answer = new Promise<boolean>((resolve) => {
+          release = resolve;
+        });
+        return {
+          shown,
+          release,
+          wait: () => {
+            opened();
+            return answer;
+          },
+        };
+      }
+      it('allows 13 trusted writes and discovery during another key’s pending dialog without consuming prompt quota', async () => {
+        const approve = vi.fn(async () => true);
+        const workspaces = vi.fn(async () => workspace);
+        server = createControlServer({ dir, projects, approve, workspaces });
+        await server.enable();
+        const trusted = await grant(['workspace']);
+        const normal = await grant(['workspace']);
+        trust(trusted.clientId, ['workspace.open'], 'custom');
+        expect(approve).toHaveBeenCalledTimes(2);
+        const open = (token: string, id: string) =>
+          call('workspace.open', ids, token, id);
+        const dialog = pendingDialog();
+        approve.mockImplementationOnce(dialog.wait);
+        const pending = open(normal.token, 'waiting');
+        await dialog.shown;
+        try {
+          expect(await discover(trusted.token)).toMatchObject({ paired: true });
+          for (let i = 0; i < 13; i++)
+            expect(await open(trusted.token, 'open-' + i)).toMatchObject({
+              ok: true,
+            });
+          expect(await open(trusted.token, 'open-0')).toMatchObject({
+            ok: true,
+          });
+          expect(workspaces).toHaveBeenCalledTimes(13);
+          expect(approve).toHaveBeenCalledTimes(3);
+        } finally {
+          dialog.release(false);
+          expect(await pending).toMatchObject(denied);
+        }
+        expect(await open(normal.token, 'waiting')).toMatchObject({ ok: true });
+        expect(approve).toHaveBeenCalledTimes(4);
+      });
+      it('requires expansion consent for unattended registration and keeps pairing interactive', async () => {
+        const approve = vi.fn(async () => true);
+        server = createControlServer({ dir, projects, approve });
+        await server.enable();
+        const {
+          data: { clientId, token },
+        } = await pair();
+        const add = () => call('project.add', { path: '/new-project' }, token);
+        trust(clientId, ['project.add']);
+        expect(await add()).toMatchObject(denied);
+        expect(projects).not.toHaveBeenCalled();
+        trust(clientId, ['project.add', 'project.expand'], 'unattended', 1);
+        expect(await add()).toMatchObject({ ok: true });
+        expect(await add()).toMatchObject({ ok: true });
+        expect(projects).toHaveBeenCalledTimes(1);
+        expect(server.grantDetails()[0]?.projectIds).toEqual(['p']);
+        expect(approve).toHaveBeenCalledTimes(1);
+        approve.mockResolvedValueOnce(false);
+        expect(await pair()).toMatchObject(denied);
+      });
+      it('checks actual chat ownership, redacts audit decisions and permits retry after a policy denial', async () => {
+        const approve = vi.fn(async () => true);
+        const sent = vi.fn();
+        let owner = 'other';
+        server = createControlServer({
+          dir,
+          projects,
+          approve,
+          chats: async (_m, _p, _ids, confirm, check) => {
+            check(owner);
+            await confirm('private prompt');
+            check(owner);
+            sent();
+            return { turnId: 't' };
+          },
+        });
+        await server.enable();
+        const { clientId, token } = await grant(['submit']);
+        const send = (id = 'send') =>
+          call(
+            'chat.send',
+            { chatId: 'c', message: 'private prompt' },
+            token,
+            id,
+          );
+        trust(clientId, []);
+        expect(await send()).toMatchObject(denied);
+        owner = 'p';
+        expect(await send()).toMatchObject(denied);
+        trust(clientId, ['chat.send'], 'custom', 1);
+        owner = 'other';
+        expect(await send()).toMatchObject(denied);
+        owner = 'p';
+        expect(await send()).toMatchObject({ ok: true, data: { turnId: 't' } });
+        expect(await send()).toMatchObject({ ok: true, data: { turnId: 't' } });
+        expect(sent).toHaveBeenCalledTimes(1);
+        expect(approve).toHaveBeenCalledTimes(1);
+        trust(clientId, [], 'custom', 2);
+        approve.mockResolvedValueOnce(false);
+        expect(await send('interactive')).toMatchObject(denied);
+        expect(approve).toHaveBeenCalledTimes(2);
+        const { audit } = JSON.parse(
+          readFileSync(join(dir, 'default.electron.json'), 'utf8'),
+        );
+        for (const [revision, outcome] of [
+          [1, 'deny'],
+          [2, 'allow'],
+          [3, 'ask'],
+        ]) {
+          expect(audit).toContainEqual(
+            expect.objectContaining({
+              clientId,
+              method: 'chat.send',
+              revision,
+              outcome,
+            }),
+          );
+          expect(audit).toContainEqual(
+            expect.objectContaining({
+              clientId,
+              method: 'grant.update',
+              revision,
+              outcome: 'updated',
+            }),
+          );
+        }
+        expect(JSON.stringify(audit)).not.toContain(token);
+        expect(JSON.stringify(audit)).not.toContain('private prompt');
+      });
+      it('bounds policy edits and automated decisions in the same rolling audit trail', async () => {
+        await server.enable();
+        const {
+          data: { clientId, token },
+        } = await pair();
+        server.close();
+        const file = join(dir, 'default.electron.json');
+        const profile = JSON.parse(readFileSync(file, 'utf8'));
+        profile.audit = Array.from({ length: 256 }, (_, start) => ({
+          ...profile.audit[0],
+          start,
+        }));
+        writeFileSync(file, JSON.stringify(profile));
+        await restart();
+        trust(clientId, ['project.add', 'project.expand']);
+        expect(JSON.parse(readFileSync(file, 'utf8')).audit).toHaveLength(256);
+        expect(
+          await call('project.add', { path: '/new' }, token),
+        ).toMatchObject({ ok: true });
+        const { audit } = JSON.parse(readFileSync(file, 'utf8'));
+        expect(audit).toHaveLength(256);
+        expect(audit[0].start).toBeGreaterThanOrEqual(3);
+        expect(audit.at(-1)).toMatchObject({
+          clientId,
+          method: 'project.add',
+          outcome: 'ok',
+        });
+      });
+      it('rechecks setup and archive script consent before reserving a resolved preview', async () => {
+        const approve = vi.fn(async () => true);
+        const mutate = vi.fn();
+        server = createControlServer({
+          dir,
+          projects,
+          approve,
+          workspaces: async (
+            method,
+            _params,
+            check,
+            preview,
+            _progress,
+            _setup,
+            _save,
+            begin,
+          ) => {
+            await preview(
+              'private preview',
+              method === 'workspace.archive'
+                ? { archiveScript: true }
+                : undefined,
+            );
+            check();
+            begin?.();
+            mutate();
+            return workspace;
+          },
+        });
+        await server.enable();
+        const { clientId, token } = await grant([
+          'archive',
+          'workspace',
+          'setup',
+        ]);
+        const actions = ['workspace.archive', 'workspace.create'];
+        trust(clientId, actions);
+        const archive = () => call('workspace.archive', ids, token);
+        const create = () =>
+          call(
+            'workspace.create',
+            { projectId: 'p', pr: 2, setup: ['secret-script'] },
+            token,
+          );
+        expect(await archive()).toMatchObject(denied);
+        expect(await create()).toMatchObject(denied);
+        expect(mutate).not.toHaveBeenCalled();
+        trust(clientId, [...actions, 'workspace.setup'], 'unattended', 1);
+        for (const send of [archive, create]) {
+          expect(await send()).toMatchObject({ ok: true });
+          expect(await send()).toMatchObject({ ok: true });
+        }
+        expect(mutate).toHaveBeenCalledTimes(2);
+        expect(approve).toHaveBeenCalledTimes(1);
+        const profile = readFileSync(
+          join(dir, 'default.electron.json'),
+          'utf8',
+        );
+        expect(profile).not.toContain('secret-script');
+        expect(profile).not.toContain('private preview');
+      });
+      it.each(['edit', 'expire', 'revoke', 'expand'])(
+        'ignores late approval after %s during archive preview',
+        async (change) => {
+          const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+          const approve = vi.fn(async () => true);
+          const mutate = vi.fn();
+          const add = vi.fn(async () => ({ projectId: 'new', name: 'New' }));
+          server = createControlServer({
+            dir,
+            projects: add,
+            approve,
+            workspaces: async (
+              _method,
+              _params,
+              _check,
+              preview,
+              _progress,
+              _setup,
+              _save,
+              begin,
+            ) => {
+              await preview('preview', { archiveScript: false });
+              begin?.();
+              mutate();
+              return workspace;
+            },
+          });
+          await server.enable();
+          const { clientId, token } = await grant(['archive', 'register']);
+          trust(clientId, ['project.add', 'project.expand'], 'custom');
+          const dialog = pendingDialog();
+          approve.mockImplementationOnce(dialog.wait);
+          const pending = call('workspace.archive', ids, token);
+          await dialog.shown;
+          try {
+            if (change === 'edit') trust(clientId, [], 'unattended', 1);
+            if (change === 'expire') clock.mockReturnValue(now + 60000);
+            if (change === 'revoke') server.revoke(clientId);
+            if (change === 'expand')
+              expect(
+                await call('project.add', { path: '/another' }, token),
+              ).toMatchObject({ ok: true });
+          } finally {
+            dialog.release(true);
+            expect(await pending).toMatchObject(denied);
+          }
+          expect(mutate).not.toHaveBeenCalled();
+        },
+      );
+      it('requires all child permissions before an unattended batch starts and handles its nested preview without a dialog', async () => {
+        const approve = vi.fn(async () => true);
+        const child = vi.fn<BatchChild>(async () => ({
+          chatId: 'chat',
+          turnId: 'turn',
+        }));
+        const checkout = vi.fn();
+        server = createControlServer({
+          dir,
+          projects,
+          approve,
+          batches: {
+            child,
+            answered: async () => false,
+            createWorkspace: async (_item, check, save, preview) => {
+              if (!(await preview('nested preview'))) throw new Error('denied');
+              check();
+              checkout();
+              save('ws');
+              return 'ws';
+            },
+          },
+        });
+        await server.enable();
+        const { clientId, token } = await grant([
+          'orchestrate',
+          'workspace',
+          'chat',
+          'submit',
+        ]);
+        const {
+          data: { planId },
+        } = await call(
+          'run.plan',
+          {
+            manifest: {
+              items: [
+                {
+                  id: 'job',
+                  projectId: 'p',
+                  source: { jira: 'TEST-1' },
+                  provider: 'codex',
+                  instructions: 'Inspect issue',
+                },
+              ],
+            },
+          },
+          token,
+        );
+        const start = () => call('run.start', { planId }, token, 'start');
+        const actions = ['run.start', 'workspace.create', 'chat.create'];
+        trust(clientId, actions);
+        expect(await start()).toMatchObject(denied);
+        expect(checkout).not.toHaveBeenCalled();
+        trust(clientId, [...actions, 'chat.send'], 'unattended', 1);
+        const started = await start();
+        expect(started).toMatchObject({ ok: true });
+        expect(await start()).toMatchObject({
+          ok: true,
+          data: { runId: started.data.runId },
+        });
+        expect(checkout).toHaveBeenCalledTimes(1);
+        expect(child).toHaveBeenCalledTimes(1);
+        expect(approve).toHaveBeenCalledTimes(1);
+      });
+    });
     it('keeps v1 pairing bounded and prevents clients from selecting their own policy', async () => {
       const approve = vi.fn(async () => true);
       server = createControlServer({ dir, projects, approve });

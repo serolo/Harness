@@ -29,3 +29,24 @@ Live confirmations remain in place. Phase 2 must derive effects from validated D
 - All 174 control tests passed against the debug Rust CLI. The locked Rust workspace tests and CLI build passed.
 - Full repository gate passed formatting, lint, type checking, tests (2,524 passed, 16 skipped), build, dispatch isolation and dependency verification.
 - Advisory npm audit reported 49 dependency findings (23 moderate, 19 high, 7 critical). No dependency versions changed.
+
+# Phase 2 — Desktop enforcement
+
+Phase 1 is recorded locally in `506a399`. Two implementation agents split ownership between the control server and operation adapters. An independent test author covered server and adapter behavior. Integration added a Rust CLI and MCP interoperability regression.
+
+## Changes and security review
+
+- `server.ts` routes authenticated writes through the shared decision before acquiring the prompt lock. Pairing stays interactive. A pending dialog does not block trusted requests. Audit retains up to 256 events with grant ID, revision, operation, outcome, timing and authorized target when available. Preview text, scripts, messages and bearer credentials are excluded.
+- `grantPolicy.ts`, `workspaces.ts` and `batches.ts` carry typed effects for archive scripts and the full batch project set, including nested checkout previews. Registration prompts explain inheritance. Silent expansion needs separate consent.
+- `chats.ts`, `projects.ts` and `sessionOps.ts` recheck authorization before side effects. Stale approvals fail on grant replacement, changed membership, expiry, revocation or disable. Existing reservation, snapshot and restricted provider paths remain in force. Already started mutations cannot necessarily be rolled back.
+- Updated `src/main/AGENTS.md` and `docs/cli/README.md`. No IPC, Rust protocol, renderer privilege or database schema changes. Human review of grant enforcement and workspace writes is recommended before merging.
+
+## Evidence
+
+The final control suite passed 185 tests with the Rust binary enabled. Coverage in `server.test.ts`, `compat.test.ts`, `batches.test.ts` and `workspaces.test.ts` includes 13 silent writes during an open dialog, stale archive approvals, batch child consent, retry safety and audit redaction.
+
+The interoperability test uses real Rust CLI and MCP processes, a disposable socket relay supplying the test grant in place of Keychain, and a real Desktop control server with stubbed operation adapters. It verifies two sends, one cross-client replay and no new prompts during a different key’s dialog. This is a fixture test. Packaged-app validation is scheduled for Phase 4.
+
+Phase 3 still owns the editor and pairing controls. No existing key was switched to automatic approval.
+
+All blocking repository checks passed with the Rust CLI enabled (2,547 tests passed, 3 skipped). The final audit retention test was added after the full suite started. Formatting, lint, type checking and all 185 control tests then passed with that case included. Seven new socket regressions reproduced on Phase 1. The nonblocking npm audit still reports 49 findings. No dependencies changed.

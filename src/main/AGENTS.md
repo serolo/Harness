@@ -18,7 +18,9 @@ Keep the packaged macOS listener opt-in and separate from renderer IPC. Start it
 
 ### Local control grants
 
-Treat approval preferences as a second check on an authenticated grant. They never confer scopes or project membership. Keep pairing interactive. Resolve the actual owner and setup effects before considering an action trusted. Registration can extend project membership and needs separate consent. Phase 1 stores and evaluates policy internally only. Keep all live confirmation paths until enforcement is integrated.
+Treat approval preferences as a second check on an authenticated grant. They never confer scopes or project membership. Keep pairing interactive. Route authenticated confirmations through the server's policy decision before taking the dialog lock. Only interactive requests consume the prompt quota. Recheck identity, revision, expiry and target membership across waits. Keep audit records bounded and exclude credentials, user input and preview contents.
+
+Derive effects from resolved Desktop state. An omitted setup list can run defaults. Archive scripts require setup consent. Batch approvals cover every project in the manifest, including nested PR checks. Registration extends project membership and needs separate expansion consent for automatic approval. Preserve previews, idempotency reservations and provider isolation even when the dialog is skipped.
 
 Use the shared grant lifetime predicate everywhere, including batch recovery and status. Only explicit indefinite grants ignore the numeric expiry, which remains for older readers. Old profiles default to finite and interactive. Keep edits local, revision-checked and free of bearer credentials or digests in returned details. Never revive a revoked or expired key by editing it.
 

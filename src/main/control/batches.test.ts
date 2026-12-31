@@ -149,7 +149,9 @@ describe('Desktop batch orchestration', () => {
       return true;
     });
     await expect(f.call('start', { planId })).rejects.toThrow('denied');
-    expect(f.approve).toHaveBeenCalledWith(expect.stringContaining(digest));
+    expect(f.approve).toHaveBeenCalledWith(expect.stringContaining(digest), [
+      'test',
+    ]);
     expect(f.createWorkspace).not.toHaveBeenCalled();
     f.check.mockImplementation(() => {});
     const request = randomUUID();

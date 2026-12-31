@@ -1551,3 +1551,44 @@ export interface TurnStartArg {
   /** Source of a submitted question card. Revalidated in main before launch. */
   questionSourceTurnId?: string;
 }
+
+export interface ControlPolicy {
+  version: 1;
+  mode: 'ask' | 'custom' | 'unattended';
+  actions: string[];
+}
+export interface ControlChoices {
+  policy: ControlPolicy;
+  lifetime?: 1 | 30 | 90 | 180 | 365 | 'until-revoked';
+}
+export interface ControlGrant {
+  clientId: string;
+  label: string;
+  projectIds: string[];
+  projectNames: Record<string, string>;
+  scopes: string[];
+  availableActions: string[];
+  expiresAt: number;
+  revision: number;
+  lifetime: 'finite' | 'until-revoked';
+  policy: ControlPolicy;
+}
+export interface Commands {
+  'control:grants': { req: void; res: ControlGrant[] };
+  'control:updateGrant': {
+    req: ControlChoices & { clientId: string; expectedRevision: number };
+    res: ControlGrant;
+  };
+  'control:resolvePair': {
+    req: { requestId: string; choices: ControlChoices | null };
+    res: void;
+  };
+}
+export interface Events {
+  'control:grantPrompt': {
+    requestId: string;
+    grant: ControlGrant;
+    code?: string;
+  };
+  'control:grantClosed': { requestId: string };
+}

@@ -27,7 +27,7 @@ struct Args {
     /// Stable ID for idempotent retries of the same operation
     #[arg(long, global = true)]
     request_id: Option<String>,
-    /// Maximum seconds (watch until detached, wait 600, create/clone 660, otherwise 30)
+    /// Maximum seconds (watch until detached, wait 600, create/clone 660, pair 300, otherwise 30)
     #[arg(long, global = true, value_parser = clap::value_parser!(u64).range(1..=3600))]
     timeout: Option<u64>,
     #[command(subcommand)]
@@ -213,6 +213,8 @@ async fn run(args: Args, id: &str) -> Result<Value, Failure> {
         Duration::from_secs(args.timeout.unwrap_or(
             if matches!(method, Method::ProjectClone | Method::WorkspaceCreate) {
                 660
+            } else if method == Method::Pair {
+                300
             } else {
                 30
             },

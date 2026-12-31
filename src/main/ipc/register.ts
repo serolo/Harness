@@ -2198,14 +2198,26 @@ export function registerIpc(
   // Test contexts can intentionally be partial; overwrite on every registration so a
   // prior test/window cannot retain a stale reporting service.
   ipcTelemetry = ctx.telemetry;
-  handle('control:manage', async (req) => {
+  function requireControl() {
     if (!control)
       throw new AppError(
         'invalid_input',
         'CLI control is unavailable for this profile.',
       );
-    return control.manage(req);
+    return control;
+  }
+  handle('control:manage', async (req) => requireControl().manage(req));
+  handle('control:grants', async (req) => {
+    if (req !== undefined)
+      throw new AppError('invalid_input', 'Unexpected CLI grant parameters.');
+    return requireControl().grants();
   });
+  handle('control:updateGrant', async (req) =>
+    requireControl().updateGrant(req),
+  );
+  handle('control:resolvePair', async (req, event) =>
+    requireControl().resolvePair(req, event.sender),
+  );
   handle('nav:workspaceVisible', async (id, event) => {
     if (id !== null && (typeof id !== 'string' || !id || id.length > 256)) {
       throw new AppError('invalid_input', 'Invalid workspace ID');

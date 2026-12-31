@@ -505,7 +505,10 @@ describe.skipIf(process.platform === 'win32')(
         ok: false,
         error: { code: 'denied' },
       });
-      expect(approve).toHaveBeenCalledWith(expect.stringContaining('123456'));
+      expect(approve).toHaveBeenCalledWith(
+        expect.stringContaining('123456'),
+        expect.objectContaining({ kind: 'pair', code: '123456' }),
+      );
       expect(projects).not.toHaveBeenCalled();
       expect(server.status().clients).toHaveLength(0);
     });
@@ -739,6 +742,10 @@ describe.skipIf(process.platform === 'win32')(
       expect(approve).toHaveBeenCalledTimes(1);
       expect(approve).toHaveBeenCalledWith(
         expect.stringContaining('Resolved preview'),
+        expect.objectContaining({
+          kind: 'operation',
+          method: 'workspace.create',
+        }),
       );
     });
     it('persists workspace IDs across retries and never replays setup or archive on restart', async () => {

@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react';
 
+import { GrantPrompt } from '@renderer/features/settings/GrantPrompt';
 import { Providers } from '@renderer/app/providers';
 import { AppLayout } from '@renderer/app/AppLayout';
 import { OnboardingWizard } from '@renderer/features/onboarding/OnboardingWizard';
@@ -19,6 +20,7 @@ export function App(): React.JSX.Element {
     <Providers>
       <AppLayout />
       <OnboardingWizard />
+      <GrantPrompt />
     </Providers>
   );
 }

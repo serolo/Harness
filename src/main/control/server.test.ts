@@ -158,6 +158,153 @@ describe.skipIf(process.platform === 'win32')(
           },
         };
       }
+      it('applies Desktop pairing choices without allowing clients to gain extra scopes', async () => {
+        const policy = {
+          version: 1,
+          mode: 'unattended',
+          actions: ['workspace.open'],
+        } as const;
+        const approve = vi
+          .fn<Parameters<typeof createControlServer>[0]['approve']>()
+          .mockResolvedValue({
+            policy: { ...policy, actions: [...policy.actions] },
+            lifetime: 'until-revoked',
+          });
+        server = createControlServer({
+          dir,
+          projects,
+          approve,
+          workspaces: async () => workspace,
+        });
+        await server.enable();
+        expect((await pair()).ok).toBe(false);
+        expect(server.grantDetails()).toEqual([]);
+        const { clientId, token } = await grant(['workspace']);
+        expect(approve).toHaveBeenLastCalledWith(
+          expect.stringContaining('123456'),
+          expect.objectContaining({
+            kind: 'pair',
+            code: '123456',
+            scopes: ['workspace'],
+            projectIds: ['p'],
+          }),
+        );
+        await restart();
+        expect(server.grantDetails()).toMatchObject([
+          { clientId, policy, lifetime: 'until-revoked' },
+        ]);
+        expect((await discover(token)).scopes).toEqual(['workspace']);
+      });
+      it('remembers only the selected action and leaves the other same-label key interactive', async () => {
+        const approve = vi
+          .fn<Parameters<typeof createControlServer>[0]['approve']>()
+          .mockResolvedValue(true);
+        const workspaces = vi.fn(async () => workspace);
+        server = createControlServer({ dir, projects, approve, workspaces });
+        await server.enable();
+        const first = await grant(['workspace']);
+        const second = await grant(['workspace']);
+        const open = (token: string, id: string) =>
+          call('workspace.open', ids, token, id);
+        approve
+          .mockClear()
+          .mockResolvedValueOnce(true)
+          .mockResolvedValueOnce('always')
+          .mockResolvedValue(false);
+        expect(await open(first.token, 'once')).toMatchObject({ ok: true });
+        expect(await open(first.token, 'remember')).toMatchObject({ ok: true });
+        expect(await open(first.token, 'trusted')).toMatchObject({ ok: true });
+        expect(approve).toHaveBeenCalledTimes(2);
+        expect(approve).toHaveBeenLastCalledWith(
+          expect.any(String),
+          expect.objectContaining({
+            kind: 'operation',
+            method: 'workspace.open',
+            canRemember: true,
+            grant: expect.objectContaining({
+              clientId: first.clientId,
+              projectIds: ['p'],
+            }),
+          }),
+        );
+        expect(JSON.stringify(approve.mock.calls)).not.toContain(first.token);
+        expect(await open(second.token, 'other')).toMatchObject(denied);
+        expect(workspaces).toHaveBeenCalledTimes(3);
+        await restart();
+        expect(server.grantDetails()).toMatchObject([
+          {
+            clientId: first.clientId,
+            revision: 1,
+            policy: { mode: 'custom', actions: ['workspace.open'] },
+          },
+          {
+            clientId: second.clientId,
+            revision: 0,
+            policy: { mode: 'ask', actions: [] },
+          },
+        ]);
+      });
+      it('rejects attempts to remember composite registration as one action', async () => {
+        const approve = vi
+          .fn<Parameters<typeof createControlServer>[0]['approve']>()
+          .mockResolvedValueOnce(true)
+          .mockResolvedValue('always');
+        server = createControlServer({ dir, projects, approve });
+        await server.enable();
+        const {
+          data: { token },
+        } = await pair();
+        expect(await call('project.add', { path: root }, token)).toMatchObject(
+          denied,
+        );
+        expect(approve).toHaveBeenLastCalledWith(
+          expect.any(String),
+          expect.objectContaining({ canRemember: false }),
+        );
+        expect(server.grantDetails()).toMatchObject([
+          { revision: 0, projectIds: [], policy: { mode: 'ask' } },
+        ]);
+        expect(projects).not.toHaveBeenCalled();
+      });
+      it('discards a late pairing answer after the requesting socket disconnects', async () => {
+        const dialog = pendingDialog();
+        let active: (() => boolean) | undefined;
+        server = createControlServer({
+          dir,
+          projects,
+          approve: async (_message, context) => {
+            if (context?.kind === 'pair') active = context.active;
+            return dialog.wait();
+          },
+        });
+        await server.enable();
+        const socket = createConnection(join(dir, 'default.sock'));
+        try {
+          socket.write(
+            JSON.stringify({
+              version: 1,
+              method: 'pair',
+              requestId: 'abandon',
+              params: {
+                label: 'Agent',
+                code: '123456',
+                scopes: ['metadata'],
+                projectIds: ['p'],
+                expiresIn: 60,
+              },
+            }) + '\n',
+          );
+          await dialog.shown;
+          expect(active?.()).toBe(true);
+          socket.destroy();
+          await vi.waitFor(() => expect(active?.()).toBe(false));
+        } finally {
+          socket.destroy();
+          dialog.release(true);
+        }
+        expect(await pair()).toMatchObject({ ok: true });
+        expect(server.grantDetails()).toHaveLength(1);
+      });
       it('allows 13 trusted writes and discovery during another key’s pending dialog without consuming prompt quota', async () => {
         const approve = vi.fn(async () => true);
         const workspaces = vi.fn(async () => workspace);

@@ -79,6 +79,7 @@ export async function listen(
     socket.setTimeout(30_000, () => socket.destroy());
     let size = 0;
     let sent = false;
+    let pairing = false;
     const chunks: Buffer[] = [];
     function send(value: unknown) {
       if (socket.destroyed) return;
@@ -91,10 +92,13 @@ export async function listen(
       );
     }
     socket.on('end', () => {
-      if (!sent) socket.destroy();
+      if (!sent || pairing) socket.destroy();
     });
     socket.on('data', (chunk: Buffer) => {
-      if (sent) return;
+      if (sent) {
+        if (pairing) socket.destroy();
+        return;
+      }
       size += chunk.length;
       const end = chunk.indexOf(10);
       if (size <= maxFrame && end === -1) {
@@ -112,8 +116,21 @@ export async function listen(
         const frame = new TextDecoder('utf-8', { fatal: true }).decode(
           Buffer.concat(chunks),
         );
+        const request: unknown = JSON.parse(frame);
+        // A paused socket cannot observe EOF. Rust keeps both directions open
+        // until the pairing reply, so watch for abandonment while the editor
+        // is visible. Leave half-close behavior for all other requests intact.
+        if (
+          request &&
+          typeof request === 'object' &&
+          'method' in request &&
+          request.method === 'pair'
+        ) {
+          pairing = true;
+          socket.resume();
+        }
         void handle(
-          JSON.parse(frame),
+          request,
           () => !socket.destroyed,
           (progress) => {
             if (!socket.destroyed && socket.writable)

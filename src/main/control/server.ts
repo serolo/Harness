@@ -43,6 +43,7 @@ import {
   lifetimeSchema,
   methodScope,
   policySchema,
+  rememberableAction,
   revisionSchema,
   timestampSchema,
   withinScopes,
@@ -61,7 +62,7 @@ const text = z
 const projectId = text.refine((s) => s.length <= 128);
 const id = z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/);
 const scopes = z.array(grantScope).min(1).max(grantScope.options.length);
-const grantEdit = z
+export const grantEdit = z
   .object({
     clientId: id,
     expectedRevision: revisionSchema,
@@ -216,9 +217,37 @@ function details({
     revision,
   });
 }
+export const pairingChoice = z
+  .object({
+    policy: policySchema,
+    lifetime: lifetimeChoice.optional(),
+  })
+  .strict();
+
+export type ApprovalContext =
+  | {
+      kind: 'pair';
+      code: string;
+      label: string;
+      scopes: string[];
+      projectIds: string[];
+      expiresAt: number;
+      active: () => boolean;
+    }
+  | {
+      kind: 'operation';
+      grant: ReturnType<typeof details>;
+      method: string;
+      canRemember: boolean;
+    };
+export type ApprovalResult = boolean | 'always' | z.infer<typeof pairingChoice>;
+
 interface Options {
   dir?: string;
-  approve: (message: string) => Promise<boolean>;
+  approve: (
+    message: string,
+    context?: ApprovalContext,
+  ) => Promise<ApprovalResult>;
   chats?: (
     method: string,
     params: Record<string, unknown>,
@@ -336,14 +365,16 @@ export function createControlServer(options: Options) {
   // Pairing is reachable before authentication. Bound prompts even when the
   // caller opens a new connection for every request.
   let prompts: number[] = [];
-  async function confirm(message: string) {
+  async function confirm(message: string, context: ApprovalContext) {
     const now = Date.now();
     prompts = prompts.filter((at) => now - at < 60_000);
     if (prompting || prompts.length >= 12) reject('conflict');
     prompts.push(now);
     prompting = true;
     try {
-      if (!(await options.approve(message))) reject('denied');
+      const result = await options.approve(message, context);
+      if (!result) reject('denied');
+      return result;
     } finally {
       prompting = false;
     }
@@ -415,20 +446,46 @@ export function createControlServer(options: Options) {
         state.grants = state.grants.filter((g) => isGrantActive(g));
         if (state.grants.length >= 64) reject('conflict');
         const expiresAt = start + p.expiresIn * 1000;
-        await confirm(
+        const epoch = generation;
+        const pairingActive = () =>
+          epoch === generation &&
+          !!stop &&
+          state.enabled &&
+          active() &&
+          isGrantActive({ expiresAt });
+        const decision = await confirm(
           `Only approve if the CLI shows ${p.code}.\nClient: ${p.label}\nScopes: ${p.scopes.join(', ')}\nExpires: ${new Date(expiresAt).toISOString()}\nProject IDs: ${p.projectIds.join(', ') || 'none'}`,
+          {
+            kind: 'pair',
+            code: p.code,
+            label: p.label,
+            scopes: [...p.scopes],
+            projectIds: [...p.projectIds],
+            expiresAt,
+            active: pairingActive,
+          },
         );
-        if (!active() || !isGrantActive({ expiresAt })) reject('denied');
+        if (!pairingActive()) reject('denied');
+        const choice = pairingChoice.safeParse(
+          decision === true ? { policy: defaultPolicy() } : decision,
+        );
+        if (
+          !choice.success ||
+          !withinScopes(p.scopes, choice.data.policy.actions)
+        )
+          reject('denied');
+        const { policy, lifetime } = choice.data;
         const token = randomBytes(32).toString('hex');
         grant = {
           clientId: randomUUID(),
           label: p.label,
           scopes: p.scopes,
           projectIds: p.projectIds,
-          expiresAt,
-          lifetime: 'finite',
+          ...(lifetime === undefined
+            ? { expiresAt, lifetime: 'finite' as const }
+            : grantDeadline(lifetime, Date.now())),
           revision: 0,
-          policy: defaultPolicy(),
+          policy,
           hash: hash(token).toString('hex'),
         };
         state.grants.push(grant);
@@ -436,7 +493,7 @@ export function createControlServer(options: Options) {
         return ok({ token, clientId: grant.clientId });
       }
       if (!grant || !request.token) reject('denied');
-      const client = grant;
+      let client = grant;
       // Replacing a grant invalidates outstanding requests. Membership edits
       // also change the revision in place, even for a key with the same token.
       const checkGrant = () => {
@@ -459,7 +516,31 @@ export function createControlServer(options: Options) {
         // A read reaching this mutation boundary is an adapter error.
         audit(decision);
         if (decision === 'deny' || decision === 'read') reject('denied');
-        if (decision === 'ask') await confirm(message);
+        if (decision === 'ask') {
+          const action = rememberableAction(method, effects, client.policy);
+          const result = await confirm(message, {
+            kind: 'operation',
+            grant: details(client),
+            method,
+            canRemember: action !== undefined,
+          });
+          checkGrant();
+          if (result === true) return;
+          if (result !== 'always' || !action || !active()) reject('denied');
+          // Only this request follows its own policy edit to the next revision.
+          // Other outstanding approvals must still fail their old identity check.
+          client = updateGrant({
+            clientId: client.clientId,
+            expectedRevision: revision,
+            policy: {
+              version: 1,
+              mode: 'custom',
+              actions: [...client.policy.actions, action],
+            },
+          });
+          grant = client;
+          revision = client.revision;
+        }
         checkGrant();
       };
       if (options.batches && method.startsWith('run.')) {
@@ -956,6 +1037,45 @@ export function createControlServer(options: Options) {
       });
     return starting;
   }
+  function updateGrant(input: unknown): Grant {
+    const parsed = grantEdit.safeParse(input);
+    if (!parsed.success) reject('invalid_request');
+    const edit = parsed.data;
+    const now = Date.now();
+    const current = state.grants.find((g) => g.clientId === edit.clientId);
+    if (!stop || !state.enabled || !current || !isGrantActive(current, now))
+      reject('denied');
+    if (
+      current.revision !== edit.expectedRevision ||
+      current.revision >= Number.MAX_SAFE_INTEGER
+    )
+      reject('conflict');
+    const policy = edit.policy ?? current.policy;
+    if (!withinScopes(current.scopes, policy.actions)) reject('denied');
+    const next: Grant = {
+      ...current,
+      policy,
+      revision: current.revision + 1,
+      ...(edit.lifetime === undefined ? {} : grantDeadline(edit.lifetime, now)),
+    };
+    // Replacing the grant object invalidates outstanding identity checks. Only
+    // publish the revision after the private file was atomically replaced.
+    const candidate = {
+      ...state,
+      grants: state.grants.map((g) => (g === current ? next : g)),
+    };
+    recordAudit(candidate, {
+      clientId: next.clientId,
+      method: 'grant.update',
+      outcome: 'updated',
+      revision: next.revision,
+      start: now,
+      duration: Date.now() - now,
+    });
+    save(candidate);
+    state = candidate;
+    return next;
+  }
   const auditRevocation = (
     client: Grant,
     method: 'grant.revoke' | 'grant.disable',
@@ -995,45 +1115,7 @@ export function createControlServer(options: Options) {
         : [];
     },
     updateGrant(input: unknown) {
-      const parsed = grantEdit.safeParse(input);
-      if (!parsed.success) reject('invalid_request');
-      const edit = parsed.data;
-      const now = Date.now();
-      const current = state.grants.find((g) => g.clientId === edit.clientId);
-      if (!stop || !state.enabled || !current || !isGrantActive(current, now))
-        reject('denied');
-      if (
-        current.revision !== edit.expectedRevision ||
-        current.revision >= Number.MAX_SAFE_INTEGER
-      )
-        reject('conflict');
-      const policy = edit.policy ?? current.policy;
-      if (!withinScopes(current.scopes, policy.actions)) reject('denied');
-      const next: Grant = {
-        ...current,
-        policy,
-        revision: current.revision + 1,
-        ...(edit.lifetime === undefined
-          ? {}
-          : grantDeadline(edit.lifetime, now)),
-      };
-      // Replacing the grant object invalidates outstanding identity checks. Only
-      // publish the revision after the private file was atomically replaced.
-      const candidate = {
-        ...state,
-        grants: state.grants.map((g) => (g === current ? next : g)),
-      };
-      recordAudit(candidate, {
-        clientId: next.clientId,
-        method: 'grant.update',
-        outcome: 'updated',
-        revision: next.revision,
-        start: now,
-        duration: Date.now() - now,
-      });
-      save(candidate);
-      state = candidate;
-      return details(next);
+      return details(updateGrant(input));
     },
     status() {
       return {

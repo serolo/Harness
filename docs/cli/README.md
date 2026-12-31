@@ -41,7 +41,13 @@ harness workspace archive "$WORKSPACE_ID" --project "$PROJECT_ID" --timeout 90
 
 ## Desktop approval behavior
 
-CLI and MCP connections using the same key share one Desktop approval policy. Pairing always requires confirmation. Existing and newly paired keys default to asking for each write. The policy editor is still pending. Neither client can change its own permissions.
+CLI and MCP connections using the same key share one Desktop approval policy. Pairing always requires confirmation. Existing and newly paired keys default to asking for each write. Neither client can change its own permissions.
+
+Match the pairing code in Desktop and the terminal. Review projects, scopes, automatic actions and expiration before confirming. The CLI waits five minutes by default. A shorter `--timeout` can end the request early. Desktop closes pending pairing requests after five minutes.
+
+Use **Settings → Advanced** to edit or revoke an existing key. Keep the current expiration or choose 1, 30, 90, 180 or 365 days. **Until revoked** stays valid until you revoke the key or disable access. The optional 90-day reminder appears in Settings and does not expire the key. Pair again if a key has expired.
+
+For a single eligible action, choose **Allow once** or **Always allow this action for this key**. Remembered actions apply across the key’s authorized projects. For requests needing several permissions, **Manage permissions** declines the current request and opens the editor. Retry after saving.
 
 | Policy | When an authorized operation needs approval |
 | --- | --- |

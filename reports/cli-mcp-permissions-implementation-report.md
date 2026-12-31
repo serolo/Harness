@@ -50,3 +50,33 @@ The interoperability test uses real Rust CLI and MCP processes, a disposable soc
 Phase 3 still owns the editor and pairing controls. No existing key was switched to automatic approval.
 
 All blocking repository checks passed with the Rust CLI enabled (2,547 tests passed, 3 skipped). The final audit retention test was added after the full suite started. Formatting, lint, type checking and all 185 control tests then passed with that case included. Seven new socket regressions reproduced on Phase 1. The nonblocking npm audit still reports 49 findings. No dependencies changed.
+
+## Phase 3 — Desktop controls
+
+Phase 2 was committed locally as 4ec2533. Phase 3 adds pairing choices and
+per-key edits under Settings → Advanced. Desktop supports finite expiration
+and Until revoked, with optional review reminders in Settings. The Rust CLI
+now waits five minutes by default to allow time for review. Desktop caps a
+pending pairing at five minutes. No live grant was modified during testing.
+
+The server, UI and regression-test agents covered remembered actions,
+the editor and permission boundaries. Integration added typed IPC, parented
+confirmation, the pairing modal and keyboard dismissal coverage.
+
+### Security review — Desktop grant IPC and approval lifetime
+
+Reviewed server, socket, renderer and IPC paths for credential exposure,
+scope expansion, repeated decisions and stale approvals. Main validates
+choices, checks pairing sender and request ID, and confirms edits locally.
+Remembering a single action applies across the key’s project set. Compound
+operations require explicit editing and retry. No new preload privileges.
+A packaged-app exercise with real keys remains part of Phase 4.
+
+All 255 focused control and settings tests passed, including Rust interoperability.
+Rust workspace tests passed. The initial Escape test dispatched to the document
+instead of the dialog. The corrected test dispatches from a dialog button.
+
+The default gate timed out on different workspace tests across two attempts.
+The full suite passed with a one-run 20-second test timeout, with no test
+configuration change. Formatting, lint, types, build, dispatch isolation
+and dependency verification passed. The advisory audit reported 49 findings.

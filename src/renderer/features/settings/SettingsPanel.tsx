@@ -1,4 +1,4 @@
-import type { ControlStatus, Commands } from '@shared/ipc';
+import type { ControlGrant, ControlStatus, Commands } from '@shared/ipc';
 // SettingsPanel — the settings editor surface (Phase 6, Track B/G). Renders the
 // declarative section/field catalogue (`fields.ts`) as rows, each showing the effective
 // value + a provenance badge + a write-to-(user)-layer control. Data + writes come from
@@ -57,6 +57,7 @@ import { Button, Input, Select, Switch } from '@renderer/components/ui';
 import { invoke, subscribeStream } from '@renderer/ipc';
 import { useSettings } from './useSettings';
 import { SETTINGS_SECTIONS, getAtPath } from './fields';
+import { GrantEditor, permissionModes } from './GrantEditor';
 import { SettingRow } from './SettingRow';
 import { RunScriptEditor } from './RunScriptEditor';
 import { RepoScriptsEditor } from './RepoScriptsEditor';
@@ -2420,15 +2421,75 @@ function SettingsSection({
   );
 }
 
+// A local reminder has no bearing on the key's actual validity.
+function ReviewReminder({ clientId }: { clientId: string }): React.JSX.Element {
+  const key = 'harness:grant-review:' + clientId;
+  const [due, setDue] = useState(() => {
+    try {
+      const saved = Number(window.localStorage.getItem(key));
+      return Number.isFinite(saved) && saved > 0 ? saved : 0;
+    } catch {
+      return 0;
+    }
+  });
+  const [error, setError] = useState(false);
+  function schedule(enabled: boolean) {
+    const next = enabled ? Date.now() + 90 * 86400000 : 0;
+    try {
+      if (next) window.localStorage.setItem(key, String(next));
+      else window.localStorage.removeItem(key);
+      setDue(next);
+      setError(false);
+    } catch {
+      setError(true);
+    }
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-fg-2">
+      <label className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          className="accent-accent"
+          checked={!!due}
+          onChange={(event) => schedule(event.target.checked)}
+        />
+        Show a 90-day review reminder here
+      </label>
+      {due > 0 &&
+        (due <= Date.now() ? (
+          <>
+            <strong role="status">Review due</strong>
+            <Button size="sm" onClick={() => schedule(true)}>
+              Mark reviewed
+            </Button>
+          </>
+        ) : (
+          <span>Review on {new Date(due).toLocaleDateString()}</span>
+        ))}
+      {error && (
+        <span role="alert" className="text-danger">
+          Could not save reminder.
+        </span>
+      )}
+    </div>
+  );
+}
+
 function CliSettings(): React.JSX.Element {
   const [state, setState] = useState<ControlStatus>();
+  const [grants, setGrants] = useState<ControlGrant[]>([]);
+  const [editing, setEditing] = useState<string>();
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   const manage = useCallback(async (req: Commands['control:manage']['req']) => {
     setPending(true);
     setError('');
     try {
-      setState(await invoke('control:manage', req));
+      const status = await invoke('control:manage', req);
+      setState(status);
+      setEditing(undefined);
+      setGrants([]);
+      if (status.enabled) setGrants(await invoke('control:grants', undefined));
     } catch (e) {
       setError((e as Error)?.message || 'CLI unavailable');
     } finally {
@@ -2445,7 +2506,9 @@ function CliSettings(): React.JSX.Element {
       </h3>
       <p className="mt-1 text-sm text-fg-3">
         Include ~/.local/bin in PATH. Enable access and run harness pair to
-        connect a local client. Verify the code before allowing access.
+        connect a local client. Verify the code before allowing access. Pairing
+        again replaces the local key for this profile. Revoke old keys below.
+        Disabling access revokes all keys.
       </p>
       {error && <p role="alert">{error}</p>}
       {state && (
@@ -2475,21 +2538,83 @@ function CliSettings(): React.JSX.Element {
           >
             Refresh clients
           </Button>
-          {state.clients?.map((c) => (
+          {grants.map((grant) => (
             <div
-              key={c.clientId}
-              className="flex w-full items-center gap-2 text-sm"
+              key={grant.clientId}
+              className="w-full min-w-0 space-y-3 rounded-2 border border-border-1 p-3 text-sm"
             >
-              {c.label} · expires {new Date(c.expiresAt).toLocaleString()}
-              <Button
-                variant="secondary"
-                disabled={pending}
-                onClick={() =>
-                  void manage({ action: 'revoke', clientId: c.clientId })
-                }
-              >
-                Revoke
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="min-w-0 flex-1 basis-48">
+                  <div className="break-all font-medium text-fg-1">
+                    <bdi>{grant.label}</bdi>{' '}
+                    <code className="text-xs text-fg-3">
+                      {grant.clientId.slice(0, 8)}
+                    </code>
+                  </div>
+                  <span className="text-xs text-fg-2">
+                    {permissionModes[grant.policy.mode]} ·{' '}
+                    {grant.lifetime === 'until-revoked' ? (
+                      <strong className="rounded-2 bg-bg-3 px-1.5 py-0.5">
+                        Until revoked
+                      </strong>
+                    ) : (
+                      'Expires ' + new Date(grant.expiresAt).toLocaleString()
+                    )}
+                  </span>
+                </div>
+                <Button
+                  disabled={pending}
+                  aria-expanded={editing === grant.clientId}
+                  onClick={() =>
+                    setEditing(
+                      editing === grant.clientId ? undefined : grant.clientId,
+                    )
+                  }
+                >
+                  Manage permissions
+                </Button>
+                <Button
+                  variant="ghost"
+                  className="text-danger"
+                  disabled={pending}
+                  onClick={() =>
+                    void manage({ action: 'revoke', clientId: grant.clientId })
+                  }
+                >
+                  Revoke
+                </Button>
+              </div>
+              {grant.lifetime === 'until-revoked' && (
+                <ReviewReminder clientId={grant.clientId} />
+              )}
+              {editing === grant.clientId && (
+                <div className="border-t border-border-1 pt-3">
+                  <GrantEditor
+                    key={grant.revision}
+                    grant={grant}
+                    onCancel={() => setEditing(undefined)}
+                    onSave={async (choices) => {
+                      setPending(true);
+                      setError('');
+                      try {
+                        const updated = await invoke('control:updateGrant', {
+                          clientId: grant.clientId,
+                          expectedRevision: grant.revision,
+                          ...choices,
+                        });
+                        setGrants((previous) =>
+                          previous.map((item) =>
+                            item.clientId === updated.clientId ? updated : item,
+                          ),
+                        );
+                        setEditing(undefined);
+                      } finally {
+                        setPending(false);
+                      }
+                    }}
+                  />
+                </div>
+              )}
             </div>
           ))}
         </div>

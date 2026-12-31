@@ -26,7 +26,7 @@ vi.mock('../onboarding/OnboardingLoginTerminal', () => ({
 
 import { SettingsPanel } from './SettingsPanel';
 import { subscribeToProjectActionUpdates } from '../terminal/projectActionUpdates';
-import type { HarnessInfo } from '@shared/ipc';
+import type { ControlGrant, HarnessInfo } from '@shared/ipc';
 import type {
   EffectiveSettings,
   SettingsIssue,
@@ -343,6 +343,66 @@ afterEach(() => {
 });
 
 describe('SettingsPanel rendering', () => {
+  it('edits just one CLI key by identity and revision without extending its lifetime', async () => {
+    const { api } = installApi();
+    const grants: ControlGrant[] = ['abcdefgh-123', 'zyxwvuts-123'].map(
+      (clientId) => ({
+        clientId,
+        label: 'Automation',
+        projectIds: ['project-1'],
+        projectNames: { 'project-1': 'Demo repo' },
+        scopes: ['submit'],
+        availableActions: ['chat.send'],
+        expiresAt: Date.now() - 1,
+        lifetime: 'until-revoked',
+        revision: 4,
+        policy: { version: 1, mode: 'ask', actions: [] },
+      }),
+    );
+    const original = api.invoke.getMockImplementation()!;
+    api.invoke.mockImplementation((channel: string, ...rest: unknown[]) => {
+      if (channel === 'control:manage')
+        return Promise.resolve({
+          enabled: true,
+          installed: true,
+          clients: grants,
+        });
+      if (channel === 'control:grants') return Promise.resolve(grants);
+      if (channel === 'control:updateGrant')
+        return Promise.resolve({
+          ...grants[1],
+          revision: 5,
+          policy: { version: 1, mode: 'custom', actions: ['chat.send'] },
+        });
+      return original(channel, ...rest);
+    });
+    render(<SettingsPanel />);
+    fireEvent.click(await screen.findByTestId('settings-nav-advanced'));
+    const buttons = await screen.findAllByRole('button', {
+      name: /manage permissions/i,
+    });
+    expect(buttons).toHaveLength(2);
+    expect(screen.getAllByText(/until revoked/i).length).toBeGreaterThanOrEqual(
+      2,
+    );
+    fireEvent.click(buttons[1]!);
+    expect(
+      await screen.findByRole('radio', { name: /ask each time/i }),
+    ).toBeChecked();
+    fireEvent.click(screen.getByRole('radio', { name: /custom/i }));
+    expect(
+      screen.queryByRole('checkbox', { name: /create workspaces/i }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox', { name: /send messages/i }));
+    fireEvent.click(screen.getByRole('button', { name: /save permissions/i }));
+    await waitFor(() =>
+      expect(api.invoke).toHaveBeenCalledWith('control:updateGrant', {
+        clientId: 'zyxwvuts-123',
+        expectedRevision: 4,
+        policy: { version: 1, mode: 'custom', actions: ['chat.send'] },
+      }),
+    );
+  });
   it('keeps scrolling inside the navigation and content panes', async () => {
     installApi();
     render(<SettingsPanel onClose={vi.fn()} />);

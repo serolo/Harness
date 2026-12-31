@@ -168,6 +168,19 @@ export function withinScopes(
   return actions.every((a) => scopes.includes(actionScope[a]));
 }
 
+export function allowedActions(scopes: readonly string[]): Action[] {
+  return action.options.filter((item) => {
+    if (!scopes.includes(actionScope[item])) return false;
+    if (item === 'run.start' || item === 'run.resume' || item === 'run.retry')
+      return withinScopes(scopes, [
+        'workspace.create',
+        'chat.create',
+        'chat.send',
+      ]);
+    return true;
+  });
+}
+
 // Only call with a verified grant and effects derived by Desktop from validated
 // requests, resolved owners and previews. Never accept effects from the caller.
 export interface ApprovalEffects {
@@ -176,6 +189,47 @@ export interface ApprovalEffects {
   setup?: readonly string[];
   archiveScript?: boolean;
 }
+
+// A permanent decision from the prompt may add just the action being shown.
+// Route compound operations and grants with overlapping setup consent to the
+// full editor, where the user can see the combined effects before saving.
+export function rememberableAction(
+  method: string,
+  effects: ApprovalEffects,
+  policy: z.infer<typeof policySchema>,
+): Action | undefined {
+  switch (method) {
+    case 'workspace.create':
+      if (
+        effects.setup?.length !== 0 ||
+        policy.actions.includes('workspace.setup')
+      )
+        return;
+      return method;
+    case 'workspace.archive':
+      if (
+        effects.archiveScript !== false ||
+        policy.actions.includes('workspace.setup')
+      )
+        return;
+      return method;
+    case 'workspace.open':
+    case 'project.remove':
+    case 'chat.create':
+    case 'chat.rename':
+    case 'chat.fork':
+    case 'chat.close':
+    case 'chat.send':
+    case 'question.answer':
+    case 'session.stop':
+    case 'session.finish':
+    case 'task.run':
+      return method;
+    default:
+      return;
+  }
+}
+
 export function decideApproval(
   grant: PolicyGrant,
   method: string,

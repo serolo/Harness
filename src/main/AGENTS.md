@@ -45,3 +45,9 @@ Keep `doctor --automation` opt-in and derive tool visibility from the MCP regist
 ### Desktop approvals
 
 Always attach control approvals to a live Harness window. On macOS an unparented message box blocks the main loop and prevents other MCP clients from discovering their granted tools. Keep approval prompts exclusive while serving authenticated reads.
+
+Desktop owns CLI and MCP policy changes. Keep grant details free of credentials and digests.
+Bind pairing replies to the originating WebContents and a fresh request ID. Confirm edits
+in a parented asynchronous native dialog and recheck the revision after approval. Only
+remember single eligible actions. Composite requests require an explicit edit and retry.
+Keep discovery responsive during approval and cancel pending pairing on disable or disconnect.

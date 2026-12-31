@@ -21,22 +21,30 @@ export interface StoredProjectSettings {
   issues: SettingsIssue[];
 }
 
-// A consent preview must not import or remove a legacy file. SettingsService
-// reads that layer directly when no SQLite row exists.
+// Match Desktop's two stages. A failed strict import supplies an empty shared
+// layer, so the tolerant merge cannot pick up a rejected legacy script.
 export async function previewProjectSettings(
   db: AppDatabase,
   project: Project,
 ) {
-  const stored = await new ProjectSettingsRepo(db).get(project.id);
+  const stored = await resolveProjectSettings(db, project, 'preview');
   return new SettingsService().loadResult({
     projectDir: project.repoPath,
-    ...(stored === null ? {} : { projectSettings: stored }),
+    projectSettings: stored.value,
   }).settings;
 }
 
 export async function loadStoredProjectSettings(
   db: AppDatabase,
   project: Project,
+): Promise<StoredProjectSettings> {
+  return resolveProjectSettings(db, project, 'migrate');
+}
+
+async function resolveProjectSettings(
+  db: AppDatabase,
+  project: Project,
+  mode: 'preview' | 'migrate',
 ): Promise<StoredProjectSettings> {
   const repo = new ProjectSettingsRepo(db);
   const stored = await repo.get(project.id);
@@ -57,6 +65,9 @@ export async function loadStoredProjectSettings(
       projectSettings: value,
     });
     const concurrentlyStored = await repo.get(project.id);
+    // Consent and revalidation can read the winning layer but never migrate it.
+    if (mode === 'preview')
+      return { value: concurrentlyStored ?? value, issues: [] };
     if (concurrentlyStored !== null) {
       if (existsSync(file)) unlinkSync(file);
       return { value: concurrentlyStored, issues: [] };

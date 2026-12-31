@@ -79,3 +79,26 @@ bash ci/harness-gates.sh
 ```
 
 Rust formatting, Clippy, 33 tests and debug build passed. The control suite passed 219 tests and Playwright passed 3. Both npm run check and the full gate exited 0 with 2,589 tests passing and the same 3 skips. The advisory npm audit reported 49 findings (23 moderate, 19 high, 7 critical). No dependencies changed.
+
+## Legacy settings follow-up after review of bc4917d
+
+The pre-fix focused run had four failures. With no SQLite settings row, a valid legacy Setup and malformed local TOML, both compiled clients wrote the rejected marker under automatic approval. Desktop's strict import rejected the shared layer. Full effective settings comparisons also exposed mismatches for a schema-invalid local value and malformed user TOML.
+
+Desktop migration and the read-only preview now share strict validation, existing-row precedence, concurrent-row recheck and the empty shared layer fallback. The preview exits before any migration writes or removal. Both paths pass an explicit project layer to the tolerant user, shared and local merge. The tests check that user defaults survive rejection, local overrides apply when valid and an existing SQLite row wins even when the local file is malformed.
+
+The native CLI and real stdio MCP used a disposable automatically approved grant in the fixture. Neither ran the rejected script. Both skipped a valid script on explicit opt-out, then wrote exactly one accepted marker per checkout on omission. SQLite settings remained absent and the legacy file remained present. Repairing a malformed local layer during the synthetic Jira wait invalidated approval before checkout.
+
+Commands ran sequentially using the same Node 22.24.0, isolated HOME, Git overrides and debug client export as above. Rust used the repository toolchain.
+
+```sh
+node scripts/vitest-electron.mjs run src/main/settings/projectStore.test.ts src/main/control/workspaceSetup.test.ts
+node_modules/.bin/tsc -b
+node_modules/.bin/eslint src/main/settings/projectStore{,.test}.ts src/main/control/workspaceSetup.test.ts
+(cd crates && cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked && cargo build --locked --bin harness)
+node scripts/vitest-electron.mjs run src/main/control src/main/settings/projectStore.test.ts
+npm run check
+npm run test:e2e -- e2e/script-groups.spec.ts e2e/ipc.spec.ts
+bash ci/harness-gates.sh
+```
+
+All blocking checks passed. Rust formatting, Clippy, 33 tests and debug build succeeded. The combined control and project storage suite passed 230 tests. Desktop E2E passed 3 tests. Both npm run check and the full Harness gate passed with 2,596 tests and the same 3 skips. The advisory audit reported 49 findings (23 moderate, 19 high, 7 critical). No dependencies changed.

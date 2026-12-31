@@ -30,3 +30,12 @@ Independent review of 727faeb found a gap between approval and the durable check
 - Observer reads never control the producer. The cancellation test simulates an inactive requesting connection during lookup and verifies that approval cannot advance to checkout. It does not exercise real ACLI or wait for a wall-clock socket timeout. Existing deadlines, grant checks and post-reservation ownership remain unchanged.
 
 Human security review remains open for the complete branch.
+
+## Follow-up — P1 legacy settings validation and script execution
+
+Independent review of bc4917d identified a case where the tolerant preview kept a legacy script that Desktop rejected. Local review checked the complete settings selection path against the Desktop resolver in src/main/index.ts and the validation and read functions in src/main/settings.
+
+- The preview and migration use the same strict validation before selecting a legacy layer. Passing an explicit empty object on rejection prevents a second read of the rejected file by the tolerant merge. Valid user and local layers retain Desktop precedence. SQLite-backed projects continue to bypass legacy import.
+- The preview mode returns before either file removal or database persistence. Revalidation uses the same resolver. Automatic approval still requires the existing grant and actions. The fixed marker scripts and policy changes are confined to synthetic tests.
+- Read-only preview cannot predict later migration I/O failures such as a failed SQLite write or file removal. The tested parity covers layer selection and validation. No migration, schema or live profile was changed by the preview.
+- Independent human review of settings, execution and workspace handling remains required before integration. Signed packaged pairing and remote CI were outside the local checks.

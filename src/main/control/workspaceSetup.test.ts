@@ -1,7 +1,14 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { execa } from 'execa';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -122,8 +129,9 @@ it.runIf(cli && process.platform !== 'win32')(
           },
           () => true,
           vi.fn(),
-        )) as { data: { token: string } };
+        )) as { data: { token: string; clientId: string } };
         token = reply.data.token;
+        return reply.data.clientId;
       };
       await pair(['workspace']);
       const env = { HOME: home, HARNESS_TEST_FIXTURE: '2' };
@@ -136,7 +144,114 @@ it.runIf(cli && process.platform !== 'win32')(
       });
       expect(denied.isError).toBe(true);
       expect(await workspaces.list(projectId)).toEqual([]);
-      await pair(['workspace', 'setup']);
+      const clientId = await pair(['workspace', 'setup']);
+      const submit = async (
+        transport: string,
+        requestId: string,
+        skip = false,
+      ) => {
+        if (transport === 'cli') {
+          const { stdout } = await execa(
+            cli!,
+            [
+              '--no-start',
+              '--json',
+              '--request-id',
+              requestId,
+              'workspace',
+              'create',
+              '--project',
+              projectId,
+              '--base',
+              'main',
+              '--branch',
+              requestId,
+              ...(skip ? ['--no-setup'] : []),
+            ],
+            { env, extendEnv: false },
+          );
+          return creation.parse(JSON.parse(stdout).data);
+        }
+        const result = await client.callTool({
+          name: 'create_workspace',
+          arguments: {
+            projectId,
+            requestId,
+            base: 'main',
+            branch: requestId,
+            ...(skip ? { setup: [] } : {}),
+          },
+        });
+        expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+        return creation.parse(result.structuredContent);
+      };
+
+      // Only the disposable key may auto-approve this synthetic repository.
+      server.updateGrant({
+        clientId,
+        expectedRevision: 0,
+        policy: {
+          version: 1,
+          mode: 'unattended',
+          actions: ['workspace.create', 'workspace.setup'],
+        },
+      });
+      const dir = join(repo, '.harness');
+      mkdirSync(dir);
+      const legacy = join(dir, 'settings.toml');
+      writeFileSync(
+        legacy,
+        '[scripts]\nsetup = "echo rejected >> rejected-marker"\n',
+      );
+      writeFileSync(join(dir, 'settings.local.toml'), '[scripts\ninvalid');
+      approve.mockClear();
+      for (const transport of ['cli', 'mcp']) {
+        const result = await submit(transport, transport + '-legacy');
+        const ws = await workspaces.get(result.workspaceId);
+        expect(result.status).toBe('idle');
+        expect
+          .soft(
+            existsSync(join(ws!.worktreePath!, 'rejected-marker')),
+            transport,
+          )
+          .toBe(false);
+      }
+      expect(approve).not.toHaveBeenCalled();
+      expect(runner).not.toHaveBeenCalled();
+      expect(await stored.get(projectId)).toBeNull();
+      expect(existsSync(legacy)).toBe(true);
+      // A valid legacy script still needs to respect explicit opt-out.
+      writeFileSync(join(dir, 'settings.local.toml'), '');
+      for (const transport of ['cli', 'mcp']) {
+        const result = await submit(
+          transport,
+          transport + '-legacy-skip',
+          true,
+        );
+        expect(result.status).toBe('idle');
+      }
+      expect(runner).not.toHaveBeenCalled();
+      expect(approve).not.toHaveBeenCalled();
+      writeFileSync(
+        legacy,
+        '[scripts]\nsetup = "echo accepted >> valid-marker"\n',
+      );
+      for (const transport of ['cli', 'mcp']) {
+        const result = await submit(transport, transport + '-valid-legacy');
+        const ws = await workspaces.get(result.workspaceId);
+        expect(
+          readFileSync(join(ws!.worktreePath!, 'valid-marker'), 'utf8'),
+        ).toBe('accepted\n');
+      }
+      expect(runner).toHaveBeenCalledTimes(2);
+      expect(approve).not.toHaveBeenCalled();
+      expect(await stored.get(projectId)).toBeNull();
+      expect(existsSync(legacy)).toBe(true);
+      server.updateGrant({
+        clientId,
+        expectedRevision: 1,
+        policy: { version: 1, mode: 'ask', actions: [] },
+      });
       for (const transport of ['cli', 'mcp']) {
         for (const mode of ['success', 'failure', 'skip', 'none']) {
           const requestId = transport + '-' + mode;
@@ -154,44 +269,7 @@ it.runIf(cli && process.platform !== 'win32')(
             env: { MARK: requestId, RESULT: failed ? '7' : '0' },
           };
           await stored.save(projectId, config);
-          const create = async () => {
-            if (transport === 'cli') {
-              const { stdout } = await execa(
-                cli!,
-                [
-                  '--no-start',
-                  '--json',
-                  '--request-id',
-                  requestId,
-                  'workspace',
-                  'create',
-                  '--project',
-                  projectId,
-                  '--base',
-                  'main',
-                  '--branch',
-                  requestId,
-                  ...(skip ? ['--no-setup'] : []),
-                ],
-                { env, extendEnv: false },
-              );
-              return creation.parse(JSON.parse(stdout).data);
-            }
-            const result = await client.callTool({
-              name: 'create_workspace',
-              arguments: {
-                projectId,
-                requestId,
-                base: 'main',
-                branch: requestId,
-                ...(skip ? { setup: [] } : {}),
-              },
-            });
-            expect(result.isError, JSON.stringify(result.content)).not.toBe(
-              true,
-            );
-            return creation.parse(result.structuredContent);
-          };
+          const create = () => submit(transport, requestId, skip);
           approve.mockClear();
           runner.mockClear();
           if (requestId === 'mcp-success') {
@@ -387,7 +465,16 @@ it.runIf(process.platform !== 'win32')(
         if (mode === 'removed')
           token = await pair(['workspace', 'setup', 'observe', 'remove']);
         const setup = mode === 'named' ? ['api'] : undefined;
-        await stored.save(projectId, config);
+        // Start the first preview with a rejected legacy file. Repairing
+        // the local layer during lookup must not authorize the newly valid Setup.
+        const local = join(home, '.harness', 'settings.local.toml');
+        if (mode === 'default') {
+          writeFileSync(
+            join(home, '.harness', 'settings.toml'),
+            '[scripts]\nsetup = "legacy"\n',
+          );
+          writeFileSync(local, '[scripts\ninvalid');
+        } else await stored.save(projectId, config);
         const params = { projectId, jira: issue.key, setup };
         let release!: () => void;
         const wait = new Promise<void>((resolve) => {
@@ -463,6 +550,7 @@ it.runIf(process.platform !== 'win32')(
               error: { code: 'denied' },
             });
           } else if (mode === 'cancelled') active = false;
+          else if (mode === 'default') writeFileSync(local, '');
           else await stored.save(projectId, {});
         } finally {
           release();

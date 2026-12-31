@@ -53,7 +53,7 @@ import { ScheduledTasksRepo } from '../db/repos/tasks';
 import { ChatContextsRepo } from '../db/repos/chatContexts';
 import { TurnsRepo } from '../db/repos/turns';
 import { registerIpc } from './register';
-import { decodeAppErrorMessage } from '@shared/errors';
+import { AppError, decodeAppErrorMessage } from '@shared/errors';
 import type { AppContext } from '../context';
 import type { CommandChannel, CommandReq } from '@shared/ipc';
 
@@ -449,6 +449,45 @@ describe('chat:contexts:fork — authoritative source turn', () => {
       invokeRaw('chat:contexts:fork', { workspaceId, turnId: source.id }),
     ).rejects.toThrow();
   });
+});
+
+describe('Desktop launch admission during archive', () => {
+  it.each(['pty:open', 'run:start', 'workspace:runSetup'])(
+    'rejects %s before reading a stale workspace',
+    async (channel) => {
+      const get = vi.fn();
+      const reserveLaunch = vi.fn(() => {
+        throw new AppError('conflict', 'Archiving');
+      });
+      appContext.workspaces = {
+        get,
+        reserveLaunch,
+      } as unknown as AppContext['workspaces'];
+      const sender = {
+        send: vi.fn(),
+        isDestroyed: () => false,
+        once: vi.fn(),
+        removeListener: vi.fn(),
+      };
+      const start = capturedHandlers.get('stream:start') as Handler;
+      await start({ sender } as unknown as IpcMainInvokeEvent, {
+        channel,
+        id: '44444444-4444-4444-8444-444444444444',
+        arg: { workspaceId, scriptName: 'api', actionId: 'custom:0:api' },
+      });
+      await vi.waitFor(() =>
+        expect(sender.send).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.objectContaining({
+            t: 'error',
+            error: expect.objectContaining({ code: 'conflict' }),
+          }),
+        ),
+      );
+      expect(reserveLaunch).toHaveBeenCalledWith(workspaceId);
+      expect(get).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('turn:start — instant terminal framing', () => {

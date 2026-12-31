@@ -284,7 +284,8 @@ export class PtyService {
     if (this.ptys.get(id) !== proc || busy === false) return true;
     if (!(await confirm(busy === null))) return false;
     if (this.ptys.get(id) === proc)
-      await treeKillEscalate(proc.pid, 1_000, true);
+      await (this.scripts.stopTracked(id) ??
+        treeKillEscalate(proc.pid, 1_000, true));
     return true;
   }
 
@@ -311,6 +312,13 @@ export class PtyService {
   kill(id: string): void {
     const proc = this.ptys.get(id);
     if (proc === undefined) return;
+    const stop = this.scripts.stopTracked(id);
+    if (stop) {
+      void stop.catch(() =>
+        logger.error('[pty] Script exit could not be confirmed.'),
+      );
+      return;
+    }
     try {
       proc.kill();
     } catch (err) {

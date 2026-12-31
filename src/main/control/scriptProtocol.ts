@@ -23,18 +23,19 @@ export const scriptMethods = {
 export const scriptResult = z
   .object({ executionIds: z.array(executionId).max(16384) })
   .strict();
-const action = z.object({ actionId, name: clean(512) }).strict();
+export const scriptAction = z.object({ actionId, name: clean(512) }).strict();
+export const scriptGroup = scriptAction.extend({ members: z.array(actionId) });
 export const scriptResponses = {
   'script.list': z
     .object({
-      actions: z.array(action),
-      groups: z.array(action.extend({ members: z.array(actionId) })),
+      actions: z.array(scriptAction),
+      groups: z.array(scriptGroup),
     })
     .strict(),
   'script.executions': z
     .object({
       executions: z.array(
-        action.extend({
+        scriptAction.extend({
           executionId,
           status: z.enum(['running', 'exited', 'failed', 'stopped']),
           exitCode: z.number().int().nullable(),

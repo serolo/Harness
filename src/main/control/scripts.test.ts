@@ -13,6 +13,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import type { AppContext } from '../context';
+import { WorkspaceManager, type WorkspaceManagerDeps } from '../workspace';
 import { PtyService } from '../pty';
 import { ProcessRegistry } from '../process';
 import { ScriptExecutions } from '../pty/scripts';
@@ -27,6 +28,8 @@ describe.skipIf(process.platform === 'win32')('saved workspace scripts', () => {
     token: string,
     pty: PtyService,
     server: ReturnType<typeof createControlServer>;
+  const stopWorkspace = vi.fn(async () => {});
+  let manager: WorkspaceManager;
   const approve = vi.fn(async () => true);
   const events = vi.fn();
   const ids = { projectId: 'p', workspaceId: 'a' };
@@ -76,18 +79,30 @@ describe.skipIf(process.platform === 'win32')('saved workspace scripts', () => {
     dir = join(home, '.harness', 'control');
     for (const id of ['a', 'b']) mkdirSync(join(home, id));
     pty = new PtyService(new ProcessRegistry(), new ScriptExecutions(events));
+    manager = new WorkspaceManager({
+      repos: {
+        workspaces: {
+          getById: async (id: string) => ({
+            id,
+            projectId: id === 'foreign' ? 'q' : 'p',
+            worktreePath: join(home, id),
+            name: id,
+            status: 'idle',
+          }),
+          update: async () => {},
+        },
+        projects: { getById: async () => null },
+      },
+      settings: {
+        get: () => ({ scripts: {}, git: { deleteWorktreeOnArchive: false } }),
+      },
+      stopWorkspaceProcesses: stopWorkspace,
+      emit: () => {},
+    } as unknown as WorkspaceManagerDeps);
     const ctx = {
       pty,
       process: { listRunning: () => [] },
-      workspaces: {
-        get: async (id: string) => ({
-          id,
-          projectId: id === 'foreign' ? 'q' : 'p',
-          worktreePath: join(home, id),
-          name: id,
-          status: 'idle',
-        }),
-      },
+      workspaces: manager,
     } as unknown as AppContext;
     const settings = async () => ({
       scripts: { run, archive: 'exit 2' },
@@ -170,6 +185,119 @@ describe.skipIf(process.platform === 'win32')('saved workspace scripts', () => {
     for (const w of ['a', 'b'])
       expect(pty.scripts.list('p', w).at(-1)?.status).toBe('running');
   }, 15000);
+  it('refuses a launch approved during archive teardown without consuming its retry ID', async () => {
+    let finish!: () => void;
+    const paused = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    let archive!: Promise<void>;
+    approve.mockImplementationOnce(async () => {
+      archive = manager.archive('a');
+      await vi.waitFor(() => expect(stopped).toBe(true));
+      return true;
+    });
+    let stopped = false;
+    stopWorkspace.mockImplementationOnce(async () => {
+      stopped = true;
+      await paused;
+    });
+    try {
+      expect((await request('script.start', start)).error?.code).toBe(
+        'conflict',
+      );
+      expect(pty.scripts.tabs()).toHaveLength(0);
+      expect(
+        (await request('script.start', { ...start, workspaceId: 'b' }, 'b')).ok,
+      ).toBe(true);
+    } finally {
+      finish();
+      await archive;
+    }
+    expect((await request('script.start', start)).ok).toBe(true);
+  });
+  it('isolates incompatible actions and excludes their whole group', async () => {
+    const initial = run.length;
+    run.push(
+      { name: 'x'.repeat(513), command: 'exit 1', groups: ['stack'] },
+      { name: 'bad\nname', command: 'exit 1' },
+      { name: 'good', command: 'exit 0', groups: ['bad\ngroup'] },
+    );
+    try {
+      const catalog = (await request('script.list', ids)).data;
+      expect(catalog?.actions.map((a: { name: string }) => a.name)).toEqual([
+        'api',
+        'web',
+        'fail',
+        'ok',
+        'good',
+      ]);
+      expect(catalog.groups).toEqual([]);
+      expect(
+        (await request('script.start', { ...start, actionId: 'group:stack' }))
+          .error.code,
+      ).toBe('not_found');
+      expect((await request('script.start', start)).ok).toBe(true);
+    } finally {
+      run.length = initial;
+    }
+  });
+  it('keeps the most recent completions even if they launched first', () => {
+    const track = (n: number) =>
+      pty.scripts.track(
+        {
+          projectId: 'p',
+          remote: true,
+          action: {
+            id: start.actionId,
+            kind: 'custom',
+            title: 'api',
+            scriptName: 'api',
+            command: 'exit 0',
+          },
+        },
+        'a',
+        String(n),
+        process.pid,
+      );
+    const oldest = track(0);
+    for (let i = 1; i <= 100; i++) track(i).exit(0);
+    oldest.exit(0);
+    const ids = pty.scripts.tabs().map((t) => t.executionId);
+    expect(ids).toHaveLength(100);
+    expect(ids).toContain('0');
+    expect(ids).not.toContain('1');
+  });
+  it('waits for a TERM-resistant child after its shell exits', async () => {
+    run.push({
+      name: 'resist',
+      command: `trap 'exit 0' TERM; (trap '' TERM HUP; echo ready; exec sleep 12) & echo worker=$!; wait`,
+    });
+    try {
+      const {
+        executionIds: [executionId],
+      } = (
+        await request('script.start', { ...ids, actionId: 'custom:0:resist' })
+      ).data;
+      await vi.waitFor(() =>
+        expect(pty.scripts.tabs()[0].output).toMatch(/ready/),
+      );
+      const pid = Number(
+        pty.scripts.tabs()[0].output.match(/worker=(\d+)/)?.[1],
+      );
+      expect(pid).toBeGreaterThan(1);
+      const result = request('script.stop', { ...ids, executionId });
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      const midway = pty.scripts.tabs()[0].status;
+      const drained = pty.scripts.drainWorkspace('a');
+      expect((await result).ok).toBe(true);
+      await drained;
+      expect(() => process.kill(pid, 0)).toThrow();
+      expect(midway).toBe('running');
+      expect(pty.scripts.tabs()[0].status).toBe('stopped');
+    } finally {
+      run.pop();
+    }
+  });
   it('includes manual actions in busy selection and scoped stops', async () => {
     const action = {
       id: start.actionId,

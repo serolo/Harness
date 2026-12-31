@@ -7,7 +7,7 @@ import { terminalActionsForScripts } from '../ipc/terminalActions';
 import { buildEnv } from '../process/env';
 import type { settingsForProject } from '../ipc/register';
 import type { createControlServer } from './server';
-import { scriptResponses } from './scriptProtocol';
+import { scriptAction, scriptGroup, scriptResponses } from './scriptProtocol';
 
 type ScriptHandler = NonNullable<
   Parameters<typeof createControlServer>[0]['scripts']
@@ -33,7 +33,13 @@ export function controlScripts(
       return { cwd: ws.worktreePath, name: ws.name };
     };
     const target = await workspace();
-    const list = () => runs.list(projectId, workspaceId);
+    const list = () =>
+      runs
+        .list(projectId, workspaceId)
+        .filter(
+          ({ actionId, name }) =>
+            scriptAction.safeParse({ actionId, name }).success,
+        );
     if (method === 'script.executions') return { executions: list() };
     if (method === 'script.stop' || method === 'script.stopAll') {
       const selected = list().filter((r) =>
@@ -74,11 +80,18 @@ export function controlScripts(
     const preview = async () => {
       const config = await settings(ctx, projectId);
       const directory = await checkout();
-      const actions = terminalActionsForScripts(config.scripts).filter(
+      const configured = terminalActionsForScripts(config.scripts).filter(
         (a) => a.kind === 'custom',
       );
+      const actions = configured.filter(
+        (a) =>
+          scriptAction.safeParse({ actionId: a.id, name: a.scriptName })
+            .success,
+      );
+      const compatible = new Set(actions.map((a) => a.id));
+      // Build membership before filtering so a group can never silently launch a subset of incompatible definitions.
       const groups = new Map<string, string[]>();
-      for (const a of actions)
+      for (const a of configured)
         for (const name of a.groups ?? []) {
           const members = groups.get(name) ?? [];
           members.push(a.id);
@@ -87,12 +100,16 @@ export function controlScripts(
       const catalog = scriptResponses['script.list'].parse({
         actions: actions.map((a) => ({ actionId: a.id, name: a.scriptName })),
         groups: [...groups]
-          .filter(([, members]) => members.length >= 2)
+          .filter(
+            ([, members]) =>
+              members.length >= 2 && members.every((id) => compatible.has(id)),
+          )
           .map(([name, members]) => ({
             name,
             actionId: 'group:' + name,
             members,
-          })),
+          }))
+          .filter((group) => scriptGroup.safeParse(group).success),
       });
       const group = catalog.groups.find((g) => g.actionId === actionId);
       const busy = list().filter((r) => r.status === 'running');
@@ -123,30 +140,39 @@ export function controlScripts(
       }),
     );
     await ctx.pty.prepareActions();
-    if (
-      !isDeepStrictEqual(target, await workspace()) ||
-      !isDeepStrictEqual(before, await preview())
-    )
-      throw new AppError('conflict', 'Script preview changed.');
-    const env = buildEnv({
-      worktreePath: target.cwd,
-      name: target.name,
-      settingsEnv: before.env,
-    });
-    begin();
-    const executionIds = await Promise.all(
-      before.idle.map((action) =>
-        ctx.pty.spawn(
-          {
-            workspaceId,
-            cwd: target.cwd,
-            env,
-            saved: { projectId, action, remote: true },
-          },
-          { push: () => {}, end: () => {}, error: () => {} },
+    const release = ctx.workspaces.reserveLaunch(workspaceId);
+    try {
+      if (
+        !isDeepStrictEqual(target, await workspace()) ||
+        !isDeepStrictEqual(before, await preview())
+      )
+        throw new AppError('conflict', 'Script preview changed.');
+      const env = buildEnv({
+        worktreePath: target.cwd,
+        name: target.name,
+        settingsEnv: before.env,
+      });
+      begin();
+      const launched = await Promise.allSettled(
+        before.idle.map((action) =>
+          ctx.pty.spawn(
+            {
+              workspaceId,
+              cwd: target.cwd,
+              env,
+              saved: { projectId, action, remote: true },
+            },
+            { push: () => {}, end: () => {}, error: () => {} },
+          ),
         ),
-      ),
-    );
-    return { executionIds };
+      );
+      const executionIds = launched.map((result) => {
+        if (result.status === 'rejected') throw result.reason;
+        return result.value;
+      });
+      return { executionIds };
+    } finally {
+      release();
+    }
   };
 }

@@ -414,8 +414,13 @@ async function createAppContext(): Promise<AppContext> {
 
   // Phase 3: tree-kill the workspace's process group BEFORE its worktree is force-removed
   // (archive) — routes the Phase-1 stop hook through the shared registry.
-  const stopWorkspaceProcesses = (id: string): Promise<void> =>
-    processRegistry.stopWorkspace(id);
+  const scriptExecutions = new ScriptExecutions((tab) =>
+    emit('terminal:scriptTab', tab),
+  );
+  const stopWorkspaceProcesses = async (id: string): Promise<void> => {
+    await processRegistry.stopWorkspace(id);
+    await scriptExecutions.drainWorkspace(id);
+  };
 
   const workspaces = new WorkspaceManager({
     repos: { projects: projectsRepo, workspaces: workspacesRepo },
@@ -836,10 +841,7 @@ async function createAppContext(): Promise<AppContext> {
   });
 
   // The shared PTY service; also adapts to raw-terminal harness spawners.
-  const pty = new PtyService(
-    processRegistry,
-    new ScriptExecutions((tab) => emit('terminal:scriptTab', tab)),
-  );
+  const pty = new PtyService(processRegistry, scriptExecutions);
   const rawPtySpawner: RawPtySpawner = {
     bidirectional: true,
     spawn: (options) => pty.spawnRaw(options),

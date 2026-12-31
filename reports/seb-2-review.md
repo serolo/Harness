@@ -1,6 +1,6 @@
 # SEB-2 security and implementation review
 
-Codex performed a single-agent self-review against the root and subsystem agreements and the three checked-in rules under .claude/rules. No independent review was performed. The repository requires a named human reviewer for the following changes before merge.
+Codex performed a single-agent self-review against the root and subsystem agreements and the three checked-in rules under .claude/rules. The subsequent independent Codex review of bccad70 identified four findings. The fixes are recorded below. The repository requires a named human reviewer for the following changes before merge.
 
 ## Security review areas
 
@@ -14,3 +14,14 @@ Codex performed a single-agent self-review against the root and subsystem agreem
 The disconnect regression test initially reproduced a launch after observer timeout. The script write socket now observes EOF while awaiting approval. The test passed after the fix. No outstanding blocking finding in self-review.
 
 The PTY runner starts group members independently. If native spawn fails partway through a group, inspect executions before retrying. The ledger preserves the reservation once mutation begins. Desktop history is bounded and in memory. No signed release, live pairing, installed-app permission edit, live workspace or provider session was used. The real CLI/MCP fixture and the renderer tests exercise separate sides of the integration. The Playwright case exercises the existing Desktop group flow.
+
+## Follow-up to independent review of bccad70
+
+Each finding was reproduced in a failing regression test before the fix. The focused rerun passed all four.
+
+- **P1 archive admission** — WorkspaceManager owns a per-workspace launch count and exclusive archive reservation. Control acquires admission after approval and before revalidation. Desktop takes the same reservation for PTY, managed run and startup streams. The group waits for every launch attempt to settle. Tests cover a paused archive, an independent workspace, nested launch reservations, teardown failure, retry and all three Desktop IPC paths.
+- **P1 process ownership** — ScriptTree reads same-user process metadata via /bin/ps on POSIX. It starts at the PTY child owned by this process, follows parent links and retains PID and start time across reparenting. Only verified PIDs receive signals. Stop escalates after one second and rejects on inspection failure or a bounded timeout. The regression uses a shell that exits on TERM with a worker ignoring TERM and HUP. It checks the intermediate status and verifies the worker PID is gone when stop succeeds. Archive joins pending script cleanup. Windows retains the existing taskkill tree path and was not exercised.
+- **P2 discovery** — validate each action and group independently. Omit a group containing an incompatible action. A fixture with a 513-character name and a control character proves valid discovery and unrelated starts remain available.
+- **P2 retention** — a completion queue evicts the first completion after 101 exits. The earliest launch finishing last remains visible.
+
+Human security review remains required for archive admission, process identity and signal targeting, and the new Desktop IPC guards. Process snapshots cannot guarantee capture of a daemon detached before observation. The verification used isolated test data only.

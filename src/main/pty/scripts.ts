@@ -1,6 +1,6 @@
 import type { ScriptTab, TerminalActionInfo } from '@shared/ipc';
 import { AppError } from '@shared/errors';
-import { treeKillEscalate } from '../process/kill';
+import { ScriptTree } from './scriptTree';
 
 export interface SavedAction {
   projectId: string;
@@ -12,7 +12,10 @@ interface Execution {
   projectId: string;
   tab: ScriptTab;
   remote: boolean;
-  pid: number;
+  tree: ScriptTree;
+  exited: boolean;
+  stoppingRequested: boolean;
+  publish: () => void;
   stopping?: Promise<void>;
   timer?: NodeJS.Timeout;
 }
@@ -20,6 +23,7 @@ interface Execution {
 // Only custom action PTYs enter this table. Neither arbitrary terminals nor
 // agent handles can be addressed, even with a valid PTY ID.
 export class ScriptExecutions {
+  private completed: string[] = [];
   private runs = new Map<string, Execution>();
   constructor(private emit: (tab: ScriptTab) => void = () => {}) {}
 
@@ -67,12 +71,20 @@ export class ScriptExecutions {
       status: 'running',
       exitCode: null,
     };
-    const run: Execution = { projectId, remote, pid, tab };
-    this.runs.set(executionId, run);
     const publish = () => {
       run.timer = undefined;
       if (remote) this.emit({ ...tab });
     };
+    const run: Execution = {
+      projectId,
+      remote,
+      tree: new ScriptTree(pid),
+      tab,
+      exited: false,
+      stoppingRequested: false,
+      publish,
+    };
+    this.runs.set(executionId, run);
     publish();
     return {
       data: (data: string) => {
@@ -83,29 +95,52 @@ export class ScriptExecutions {
       exit: (code: number, signal?: number) => {
         clearTimeout(run.timer);
         tab.exitCode = signal ? null : code;
-        tab.status = run.stopping
-          ? 'stopped'
-          : signal || code !== 0
-            ? 'failed'
-            : 'exited';
-        publish();
-        const completed = [...this.runs.values()].filter(
-          (r) => r.tab.status !== 'running',
-        );
-        if (completed.length > 100)
-          this.runs.delete(completed[0].tab.executionId);
+        run.exited = true;
+        // A shell exit alone cannot prove its children have terminated.
+        if (!run.stoppingRequested)
+          this.finish(run, signal || code !== 0 ? 'failed' : 'exited');
       },
     };
   }
+  private finish(
+    run: Execution,
+    status: Exclude<ScriptTab['status'], 'running'>,
+  ) {
+    run.tab.status = status;
+    this.completed.push(run.tab.executionId);
+    if (this.completed.length > 100) this.runs.delete(this.completed.shift()!);
+    run.publish();
+  }
+  // The registry removes handles before awaiting teardown. Archive must also
+  // join outstanding stops whose PTY leader has already exited.
+  async drainWorkspace(workspaceId: string) {
+    const pending = [...this.runs.values()].filter(
+      ({ tab }) => tab.workspaceId === workspaceId && tab.status === 'running',
+    );
+    await Promise.all(
+      pending.map(({ tab }) => this.stop(workspaceId, tab.executionId)),
+    );
+  }
+
+  stopTracked(id: string) {
+    const run = this.runs.get(id);
+    if (run) return this.stop(run.tab.workspaceId, id);
+    return undefined;
+  }
+
   async stop(workspaceId: string, id: string, desktop = false) {
     const run = this.runs.get(id);
     if (!run || run.tab.workspaceId !== workspaceId || (desktop && !run.remote))
       throw new AppError('not_found', 'Unknown script execution.');
     if (run.tab.status !== 'running') return;
-    run.stopping ??= treeKillEscalate(run.pid, 1000, true).catch(() => {
-      run.stopping = undefined;
-      throw new AppError('io', 'Script exit could not be confirmed.');
-    });
+    run.stoppingRequested = true;
+    run.stopping ??= run.tree
+      .stop(() => run.exited)
+      .then(() => this.finish(run, 'stopped'))
+      .catch(() => {
+        run.stopping = undefined;
+        throw new AppError('io', 'Script exit could not be confirmed.');
+      });
     await run.stopping;
   }
 }

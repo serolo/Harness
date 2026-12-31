@@ -64,3 +64,7 @@ idle selection, settings and grant after approval. Reserve the write immediately
 before launch or tree stop. Stop-all uses only the IDs previewed for that workspace.
 Only Desktop tabs receive PTY output. Keep external results and durable replay
 records free of output, commands and environment values.
+
+Skip actions incompatible with the control schema. Omit any group containing
+an incompatible action so clients cannot launch a partial definition. Busy
+members of an otherwise compatible group still follow Desktop's idle-only rule.

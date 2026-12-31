@@ -75,8 +75,11 @@ export function controlProjects(
         if (
           (await realpath(project.repoPath).catch(() => project.repoPath)) ===
           path
-        )
+        ) {
+          // Registration may expand access to new projects only.
+          if (!ids.includes(project.id)) throw new Error('not_found');
           return summary(project);
+        }
       }
       const info = await ctx.git.open(path, { localOnly: true });
       const name = basename(path);

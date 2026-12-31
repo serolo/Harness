@@ -1,0 +1,372 @@
+[
+  {
+    "name": "legacy read",
+    "grant": {
+      "projectIds": ["p1"],
+      "scopes": ["metadata"],
+      "expiresAt": 7776000000
+    },
+    "method": "project.list",
+    "effects": {},
+    "now": 2678400000,
+    "expected": "read"
+  },
+  {
+    "name": "legacy write",
+    "grant": {
+      "projectIds": ["p1"],
+      "scopes": ["chat"],
+      "expiresAt": 7776000000
+    },
+    "method": "chat.create",
+    "effects": {
+      "projectId": "p1"
+    },
+    "now": 2678400000,
+    "expected": "ask",
+    "writeParams": {
+      "workspaceId": "w1"
+    }
+  },
+  {
+    "name": "explicit ask",
+    "grant": {
+      "projectIds": ["p1"],
+      "scopes": ["chat"],
+      "expiresAt": 7776000000,
+      "policy": {
+        "version": 1,
+        "mode": "ask",
+        "actions": []
+      }
+    },
+    "method": "chat.create",
+    "effects": {
+      "projectId": "p1"
+    },
+    "now": 2678400000,
+    "expected": "ask"
+  },
+  {
+    "name": "remembered at day 31",
+    "grant": {
+      "projectIds": ["p1"],
+      "scopes": ["submit"],
+      "expiresAt": 7776000000,
+      "policy": {
+        "version": 1,
+        "mode": "custom",
+        "actions": ["chat.send"]
+      }
+    },
+    "method": "chat.send",
+    "effects": {
+      "projectId": "p1"
+    },
+    "now": 2678400000,
+    "expected": "allow",
+    "writeParams": {
+      "chatId": "c1",
+      "message": "Hello"
+    }
+  },
+  {
+    "name": "custom unreviewed",
+    "grant": {
+      "projectIds": ["p1"],
+      "scopes": ["submit"],
+      "expiresAt": 7776000000,
+      "policy": {
+        "version": 1,
+        "mode": "custom",
+        "actions": []
+      }
+    },
+    "method": "chat.send",
+    "effects": {
+      "projectId": "p1"
+    },
+    "now": 2678400000,
+    "expected": "ask"
+  },
+  {
+    "name": "unattended unreviewed",
+    "grant": {
+      "projectIds": ["p1"],
+      "scopes": ["submit"],
+      "expiresAt": 7776000000,
+      "policy": {
+        "version": 1,
+        "mode": "unattended",
+        "actions": []
+      }
+    },
+    "method": "chat.send",
+    "effects": {
+      "projectId": "p1"
+    },
+    "now": 2678400000,
+    "expected": "deny"
+  },
+  {
+    "name": "deadline reached",
+    "grant": {
+      "projectIds": ["p1"],
+      "scopes": ["submit"],
+      "expiresAt": 7776000000,
+      "policy": {
+        "version": 1,
+        "mode": "unattended",
+        "actions": ["chat.send"]
+      }
+    },
+    "method": "chat.send",
+    "effects": {
+      "projectId": "p1"
+    },
+    "now": 7776000000,
+    "expected": "deny"
+  },
+  {
+    "name": "until revoked at day 366",
+    "grant": {
+      "projectIds": ["p1"],
+      "scopes": ["submit"],
+      "expiresAt": 2592000000,
+      "policy": {
+        "version": 1,
+        "mode": "unattended",
+        "actions": ["chat.send"]
+      },
+      "lifetime": "until-revoked"
+    },
+    "method": "chat.send",
+    "effects": {
+      "projectId": "p1"
+    },
+    "now": 31622400000,
+    "expected": "allow",
+    "writeParams": {
+      "chatId": "c1",
+      "message": "Hello"
+    }
+  },
+  {
+    "name": "other project",
+    "grant": {
+      "projectIds": ["p1"],
+      "scopes": ["submit"],
+      "expiresAt": 7776000000,
+      "policy": {
+        "version": 1,
+        "mode": "unattended",
+        "actions": ["chat.send"]
+      }
+    },
+    "method": "chat.send",
+    "effects": {
+      "projectId": "p2"
+    },
+    "now": 2678400000,
+    "expected": "deny"
+  },
+  {
+    "name": "scope missing",
+    "grant": {
+      "projectIds": ["p1"],
+      "scopes": ["metadata"],
+      "expiresAt": 7776000000,
+      "policy": {
+        "version": 1,
+        "mode": "unattended",
+        "actions": ["chat.send"]
+      }
+    },
+    "method": "chat.send",
+    "effects": {
+      "projectId": "p1"
+    },
+    "now": 2678400000,
+    "expected": "deny"
+  },
+  {
+    "name": "unknown write",
+    "grant": {
+      "projectIds": ["p1"],
+      "scopes": ["chat"],
+      "expiresAt": 7776000000,
+      "policy": {
+        "version": 1,
+        "mode": "unattended",
+        "actions": ["chat.create"]
+      }
+    },
+    "method": "chat.future",
+    "effects": {
+      "projectId": "p1"
+    },
+    "now": 2678400000,
+    "expected": "deny"
+  },
+  {
+    "name": "defaults require setup consent",
+    "grant": {
+      "projectIds": ["p1"],
+      "scopes": ["workspace", "setup"],
+      "expiresAt": 7776000000,
+      "policy": {
+        "version": 1,
+        "mode": "unattended",
+        "actions": ["workspace.create"]
+      }
+    },
+    "method": "workspace.create",
+    "effects": {
+      "projectId": "p1"
+    },
+    "now": 2678400000,
+    "expected": "deny"
+  },
+  {
+    "name": "explicitly skip setup",
+    "grant": {
+      "projectIds": ["p1"],
+      "scopes": ["workspace"],
+      "expiresAt": 7776000000,
+      "policy": {
+        "version": 1,
+        "mode": "unattended",
+        "actions": ["workspace.create"]
+      }
+    },
+    "method": "workspace.create",
+    "effects": {
+      "projectId": "p1",
+      "setup": []
+    },
+    "now": 2678400000,
+    "expected": "allow",
+    "writeParams": {
+      "projectId": "p1",
+      "base": "main",
+      "setup": []
+    }
+  },
+  {
+    "name": "archive script needs setup",
+    "grant": {
+      "projectIds": ["p1"],
+      "scopes": ["archive", "setup"],
+      "expiresAt": 7776000000,
+      "policy": {
+        "version": 1,
+        "mode": "custom",
+        "actions": ["workspace.archive"]
+      }
+    },
+    "method": "workspace.archive",
+    "effects": {
+      "projectId": "p1",
+      "archiveScript": true
+    },
+    "now": 2678400000,
+    "expected": "ask"
+  },
+  {
+    "name": "registration without expansion",
+    "grant": {
+      "projectIds": ["p1"],
+      "scopes": ["register"],
+      "expiresAt": 7776000000,
+      "policy": {
+        "version": 1,
+        "mode": "unattended",
+        "actions": ["project.add"]
+      }
+    },
+    "method": "project.add",
+    "effects": {},
+    "now": 2678400000,
+    "expected": "deny"
+  },
+  {
+    "name": "approved expansion",
+    "grant": {
+      "projectIds": ["p1"],
+      "scopes": ["register"],
+      "expiresAt": 7776000000,
+      "policy": {
+        "version": 1,
+        "mode": "unattended",
+        "actions": ["project.add", "project.expand"]
+      }
+    },
+    "method": "project.add",
+    "effects": {},
+    "now": 2678400000,
+    "expected": "allow",
+    "writeParams": {
+      "path": "/fixture/demo"
+    }
+  },
+  {
+    "name": "batch missing nested submit",
+    "grant": {
+      "projectIds": ["p1"],
+      "scopes": ["orchestrate", "workspace", "chat", "submit"],
+      "expiresAt": 7776000000,
+      "policy": {
+        "version": 1,
+        "mode": "unattended",
+        "actions": ["run.start", "workspace.create", "chat.create"]
+      }
+    },
+    "method": "run.start",
+    "effects": {
+      "projectIds": ["p1"]
+    },
+    "now": 2678400000,
+    "expected": "deny"
+  },
+  {
+    "name": "batch with ungranted project",
+    "grant": {
+      "projectIds": ["p1"],
+      "scopes": ["orchestrate", "workspace", "chat", "submit"],
+      "expiresAt": 7776000000,
+      "policy": {
+        "version": 1,
+        "mode": "unattended",
+        "actions": ["run.start", "workspace.create", "chat.create", "chat.send"]
+      }
+    },
+    "method": "run.start",
+    "effects": {
+      "projectIds": ["p1", "p2"]
+    },
+    "now": 2678400000,
+    "expected": "deny"
+  },
+  {
+    "name": "batch approved",
+    "grant": {
+      "projectIds": ["p1"],
+      "scopes": ["orchestrate", "workspace", "chat", "submit"],
+      "expiresAt": 7776000000,
+      "policy": {
+        "version": 1,
+        "mode": "unattended",
+        "actions": ["run.start", "workspace.create", "chat.create", "chat.send"]
+      }
+    },
+    "method": "run.start",
+    "effects": {
+      "projectIds": ["p1"]
+    },
+    "now": 2678400000,
+    "expected": "allow",
+    "writeParams": {
+      "planId": "plan1"
+    }
+  }
+]

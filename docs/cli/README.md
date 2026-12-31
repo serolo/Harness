@@ -45,6 +45,8 @@ CLI and MCP connections using the same key share one Desktop approval policy. Pa
 
 Match the pairing code in Desktop and the terminal. Review projects, scopes, automatic actions and expiration before confirming. The CLI waits five minutes by default. A shorter `--timeout` can end the request early. Desktop closes pending pairing requests after five minutes.
 
+The v1 CLI accepts `--expires-in` from 60 to 2592000 seconds (30 days). It defaults to one day. Choose longer durations in Desktop during pairing or later. Codex and Claude Code may still ask for their own tool approvals independently of Desktop.
+
 Use **Settings → Advanced** to edit or revoke an existing key. Keep the current expiration or choose 1, 30, 90, 180 or 365 days. **Until revoked** stays valid until you revoke the key or disable access. The optional 90-day reminder appears in Settings and does not expire the key. Pair again if a key has expired.
 
 For a single eligible action, choose **Allow once** or **Always allow this action for this key**. Remembered actions apply across the key’s authorized projects. For requests needing several permissions, **Manage permissions** declines the current request and opens the editor. Retry after saving.
@@ -55,7 +57,7 @@ For a single eligible action, choose **Allow once** or **Always allow this actio
 | Custom | Desktop skips the prompt only when every required action is trusted. Otherwise it asks. |
 | Unattended | Desktop allows fully trusted operations and denies other writes without prompting. |
 
-Scopes and project restrictions always apply. A project added or cloned through a key inherits its permissions. Automatic registration requires explicit permission to expand project access. Creating a workspace with default setup or archiving one with an archive script also requires setup permission. Answering a question can start a follow-up turn. A trusted operation can proceed while another key waits for approval. The agent and MCP host can still require their own approvals.
+Scopes and project restrictions always apply. A newly registered project inherits the key’s permissions. Adding the path of an existing project outside the key’s project list is rejected. Pair with that project explicitly. Automatic registration requires explicit permission to expand project access. Creating a workspace with default setup or archiving one with an archive script also requires setup permission. Answering a question can start a follow-up turn. A trusted operation can proceed while another key waits for approval. The agent and MCP host can still require their own approvals.
 
 ## Chats and instructions
 

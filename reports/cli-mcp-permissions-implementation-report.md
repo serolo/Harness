@@ -80,3 +80,76 @@ The default gate timed out on different workspace tests across two attempts.
 The full suite passed with a one-run 20-second test timeout, with no test
 configuration change. Formatting, lint, types, build, dispatch isolation
 and dependency verification passed. The advisory audit reported 49 findings.
+
+## Phase 4 — Compatibility and rollout verification
+
+Phase 3 was committed locally as 9ee2e30. The independent test author added
+19 cases in contracts/control/v1/approval-decisions.json. Electron evaluates
+the policy decisions. The synthetic Tauri listener rejects six valid writes
+across five methods even when Desktop would allow them. Production Tauri
+authorization is still future work. The v1 request duration remains unchanged.
+
+### Named security review — security4 and verify4
+
+The security4 review of authorization, IPC, storage, project expansion and
+batch isolation found one high-severity issue. A duplicate repository path
+could bring an existing project outside the grant into its trusted set.
+The regression reproduced before the fix. The adapter now returns not_found
+unless the existing project ID is in scope. The independent verify4 review
+confirmed rejection and authorized reuse with SQLite and Git. All 212 control
+tests passed with the debug Rust client. Rust passed 33 tests and built the CLI.
+
+### Packaged check — incomplete
+
+No Developer ID signing identity was available. An ad hoc arm64 bundle passed
+deep strict codesign verification. The first Playwright launch overlapped
+signing. A second launch after signing exited with code 1 before a window
+opened. Stopped at the plan’s two-attempt dependency limit. No test grants or
+worktrees were created and the empty profiles were removed. The live CLI and
+MCP dialog counts, simultaneous writes, retry side effects and Apple-signed
+peer and Keychain checks still require a signed package on a working host.
+Socket interoperability tests are separate from that release check.
+
+Full repository gate passed with default timeouts and the Rust client enabled.
+2,580 tests passed and 3 were skipped. The advisory audit reported 49 findings.
+
+### Packaged follow-up — startup diagnosis and local verification
+
+The failed archive’s first SHA-256 mismatch was out/types/main/main/control/projects.js.
+Reading package.json by its ASAR offset returned TypeScript build metadata before
+the JSON. The package job overlapped with tsc. The package now includes only the
+three Vite runtime directories from out. The package contents regression checks
+those paths, source map exclusion and exclusion of TypeScript output. All 14,128
+packed file hashes matched in the rebuilt archive. Deep strict codesign verification
+passed for the ad hoc signature. Release signing and notarization remain unverified.
+
+An initial diagnostic launch used a temporary user data directory but the listener
+had already resolved the Mac home directory. It briefly enabled the normal control
+listener with zero grants. Access was disabled and verified off with zero grants.
+Subsequent runs set CFFIXED_USER_HOME before launch and checked the resolved home,
+profile and socket. Test grants, repositories and profiles were disposable.
+
+Playwright exercised the packaged Electron app with a mock Keychain. A test relay
+supplied the test grant to the Rust debug CLI and MCP server. Native message box
+calls were counted and answered by the test. These checks do not validate the
+production Keychain, Apple team peer check or physical native dialog presentation.
+
+The initial pairing used the renderer and a 90-day expiration. CLI and MCP each
+registered one project while a separate pairing was pending. A CLI retry did not
+duplicate the project. The Desktop edit handler accepted 1, 30, 180 and 365 days
+and Until revoked. The 90-day key worked after restart at simulated day 31 and
+Until revoked worked after restart at simulated day 366. Revocation denied the
+next write. Custom without project expansion prompted. Unattended without
+expansion denied silently. Both permitted registration with expansion enabled.
+
+Codex exec used the phase4 MCP server and the CLI in a disposable workspace.
+Its read-only shell initially could not reach the Unix socket. With workspace
+socket access both transports exercised the same four registration cases.
+Ask produced two native approval calls, both declined by the test. Custom with
+expansion allowed both clients with zero additional prompts. Unattended without
+expansion rejected both without prompting. Until revoked with Unattended and
+expansion allowed both without prompting. Successful calls returned the same
+project ID per checkout. Neither declined checkout appeared in the final list.
+
+The updated full run passed 2,580 tests and skipped three. One workspace city
+and port allocation test exceeded five seconds and passed separately in 2.56s.

@@ -73,11 +73,16 @@ describe.skipIf(process.platform === 'win32')('CLI project operations', () => {
     expect(lookup).not.toHaveBeenCalled();
     lookup.mockRestore();
     expect(first).toEqual({ name: 'sample', projectId: expect.any(String) });
-    expect(await commands('project.add', { path }, [], check)).toEqual(first);
+    await expect(commands('project.add', { path }, [], check)).rejects.toThrow(
+      'not_found',
+    );
     expect(changed).toHaveBeenCalledTimes(1);
     const rows = await repo.list();
     expect(rows).toHaveLength(1);
     const projectId = rows[0]!.id;
+    expect(await commands('project.add', { path }, [projectId], check)).toEqual(
+      first,
+    );
     expect(await commands('project.list', {}, [], check)).toEqual({
       projects: [],
     });

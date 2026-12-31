@@ -51,3 +51,7 @@ Bind pairing replies to the originating WebContents and a fresh request ID. Conf
 in a parented asynchronous native dialog and recheck the revision after approval. Only
 remember single eligible actions. Composite requests require an explicit edit and retry.
 Keep discovery responsive during approval and cancel pending pairing on disable or disconnect.
+
+Registration consent covers new repositories only. Never return an existing project
+for a duplicate path unless its ID is already in the grant. The v1 pair request
+remains capped at 30 days. Only Desktop can extend it or remove the expiry.

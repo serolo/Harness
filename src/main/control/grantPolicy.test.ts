@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { decideApproval, isGrantActive } from './grantPolicy';
 
@@ -174,3 +175,22 @@ describe('grant lifetime', () => {
     ).toBe(true);
   });
 });
+
+// These are host decisions after resolving effects, never client-supplied grants.
+const vectors: {
+  name: string;
+  grant: Parameters<typeof decideApproval>[0];
+  method: string;
+  effects: Parameters<typeof decideApproval>[2];
+  now: number;
+  expected: ReturnType<typeof decideApproval>;
+}[] = JSON.parse(
+  readFileSync('contracts/control/v1/approval-decisions.json', 'utf8'),
+);
+
+it.each(vectors)(
+  'shared approval contract — $name',
+  ({ grant, method, effects, now, expected }) => {
+    expect(decideApproval(grant, method, effects, now)).toBe(expected);
+  },
+);

@@ -15,7 +15,11 @@ directories:
   output: dist
 
 files:
-  - out/**/*
+  # Only Vite runtime outputs. Concurrent tsc writes under out/types can
+  # invalidate ASAR offsets between file enumeration and packing.
+  - out/main/**/*
+  - out/preload/**/*
+  - out/renderer/**/*
   - '!out/**/*.map'
   - package.json
 

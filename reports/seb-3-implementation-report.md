@@ -62,3 +62,20 @@ bash ci/harness-gates.sh
 ```
 
 All blocking checks passed. Rust formatting, Clippy, 33 tests and debug build succeeded. The cross-runtime control run passed 218 tests and Playwright passed 3. Both npm run check and the full Harness gate passed with 2,588 tests and the same 3 platform or opt-in skips per run. The advisory audit again reported 49 findings (23 moderate, 19 high, 7 critical). No dependencies changed.
+
+## Monitoring follow-up after review of 727faeb
+
+A synthetic Jira promise held the real control adapter after approval. Before the fix, operation.watch returned `not_found` during the lookup. With the fix, both a direct control read and the compiled stdio MCP get_operation tool return running with the resolving stage. The test covers omitted and named setup, an empty on-disk ledger while pending, concurrent duplicate rejection, stale settings, inactive requester, removal of project access, other grants, cursor resync and a same-ID retry through terminal replay. It stubs Jira and checkout for this test. The separate full creation fixture still uses real Git and Setup.
+
+Commands ran sequentially with Node 22.24.0 and the isolation variables above for Node commands. Rust used the repository toolchain.
+
+```sh
+node scripts/vitest-electron.mjs run src/main/control/workspaceSetup.test.ts -t "observes approved Jira"
+(cd crates && cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked && cargo build --locked --bin harness)
+node scripts/vitest-electron.mjs run src/main/control
+npm run check
+npm run test:e2e -- e2e/script-groups.spec.ts e2e/ipc.spec.ts
+bash ci/harness-gates.sh
+```
+
+Rust formatting, Clippy, 33 tests and debug build passed. The control suite passed 219 tests and Playwright passed 3. Both npm run check and the full gate exited 0 with 2,589 tests passing and the same 3 skips. The advisory npm audit reported 49 findings (23 moderate, 19 high, 7 critical). No dependencies changed.

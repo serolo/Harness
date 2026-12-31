@@ -26,7 +26,7 @@ Use the shared grant lifetime predicate everywhere, including batch recovery and
 
 ### Local control monitoring
 
-Keep observer data limited to validated metadata. Register the target before reading durable state, bind each cursor to its channel epoch, and recover evicted history with a fresh snapshot. Polling must recheck the paired client's project grant and must never acknowledge Desktop notifications or cancel work on disconnect. Creation watches use the originating client's request ledger. Keep stop and finish scoped to the exact manual turn and route saved task runs through scheduler claims.
+Keep observer data limited to validated metadata. Register the target before reading durable state, bind each cursor to its channel epoch, and recover evicted history with a fresh snapshot. Polling must recheck the paired client's project grant and must never acknowledge Desktop notifications or cancel work on disconnect. Creation watches use the originating client's request ID and current project access. Track approved lookups in memory until the durable checkout reservation. A failed preview must release its ID and a fresh attempt must start a new cursor epoch. Keep stop and finish scoped to the exact manual turn and route saved task runs through scheduler claims.
 
 Use the same session snapshot for status, wait and watch. Only report `needs_input` for the latest eligible, unclaimed structured question. Metadata responses omit usage. A contextless turn is observable only while a saved non-meta task in that workspace points to it. Verify the association again after finalization. Never use this exception for chat history, stop or finish.
 

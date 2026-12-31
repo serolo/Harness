@@ -71,6 +71,10 @@ export class Monitor {
   clear() {
     this.channels.clear();
   }
+  // A retry after a stale preview must not inherit another attempt's cursors.
+  resetOperation(key: string) {
+    this.channels.delete('operation/' + key);
+  }
   private channel(key: string): Channel {
     const stream = this.channels.get(key) ?? {
       epoch: randomUUID(),

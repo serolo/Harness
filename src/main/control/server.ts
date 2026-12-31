@@ -297,7 +297,11 @@ function reject(code: string): never {
 
 export function createControlServer(options: Options) {
   const monitor = options.monitor ?? new Monitor();
-  const creating = new Set<string>();
+  // Approved lookups are observable before checkout is durably reserved.
+  const creating = new Map<
+    string,
+    { projectId: string; runId: string; stage?: string }
+  >();
   let batches: ReturnType<typeof createBatches> | undefined;
   const features = [
     ...(options.batches ? batchMethods : []),
@@ -341,6 +345,7 @@ export function createControlServer(options: Options) {
   function close() {
     generation++;
     monitor.clear();
+    creating.clear();
     stop?.();
     stop = undefined;
     const engine = batches;
@@ -654,10 +659,12 @@ export function createControlServer(options: Options) {
             checkActive();
             if ('operationId' in watch) {
               const entry = state.ledger.find((row) => row.key === key);
-              if (!entry?.creationProjectId) reject('not_found');
-              checkOwner(entry.creationProjectId);
+              const live = creating.get(key);
+              const owner = entry?.creationProjectId ?? live?.projectId;
+              if (!owner) reject('not_found');
+              checkOwner(owner);
               const saved =
-                entry.result &&
+                entry?.result &&
                 'workspaceId' in entry.result &&
                 'projectId' in entry.result
                   ? entry.result
@@ -665,9 +672,10 @@ export function createControlServer(options: Options) {
               return {
                 operationId: watch.operationId,
                 workspaceId: saved?.workspaceId,
-                status: creating.has(key)
+                stage: entry ? undefined : live?.stage,
+                status: live
                   ? 'running'
-                  : entry.creationFailed
+                  : entry?.creationFailed
                     ? 'error'
                     : (saved?.status ?? 'outcome_unknown'),
               };
@@ -686,6 +694,7 @@ export function createControlServer(options: Options) {
         return ok(result);
       }
       const runId = randomUUID();
+      const key = [client.clientId, method, requestId].join('/');
       const stages: string[] = [];
       const allowSetup = client.scopes.includes('setup');
       const create = method === 'workspace.create';
@@ -701,6 +710,14 @@ export function createControlServer(options: Options) {
         if (create && !allowSetup && !skipSetup) reject('denied');
       }
       const workspaceEffects = { projectId: ws?.projectId, setup };
+      const startCreation = () => {
+        if (!create || !ws) return;
+        // Recheck after async confirmation. Another request can win this ID.
+        if (creating.has(key) || state.ledger.some((row) => row.key === key))
+          reject('conflict');
+        monitor.resetOperation(key);
+        creating.set(key, { projectId: ws.projectId, runId });
+      };
       const dispatchWorkspace = async (
         reservation?: State['ledger'][number],
         reserveAfterPreview?: () => void,
@@ -720,6 +737,7 @@ export function createControlServer(options: Options) {
             );
             if (!active()) reject('denied');
             checkActive();
+            startCreation();
             approved = true;
           },
           (stage) => {
@@ -733,16 +751,16 @@ export function createControlServer(options: Options) {
             const message = stage.slice(0, 160);
             if (stages.at(-1) === message) return;
             stages.push(message);
-            monitor.publish(
-              'operation',
-              [client.clientId, 'workspace.create', requestId].join('/'),
-              {
+            const live = creating.get(key);
+            if (live?.runId === runId) {
+              live.stage = message;
+              monitor.publish('operation', key, {
                 type: 'progress',
                 operationId: requestId,
                 status: 'running',
                 stage: message,
-              },
-            );
+              });
+            }
             sendProgress({ ...base, progress: message });
             options.onStage?.({ runId, message });
           },
@@ -853,7 +871,6 @@ export function createControlServer(options: Options) {
         audit('ok');
         return ok(data);
       }
-      const key = [client.clientId, method, requestId].join('/');
       const fingerprint = createHmac('sha256', request.token)
         .update(JSON.stringify(chat ?? ws ?? params))
         .digest('hex');
@@ -872,6 +889,7 @@ export function createControlServer(options: Options) {
           reject('denied');
         return ok(previous.result);
       }
+      if (create && creating.has(key)) reject('conflict');
       if (target && !ids.includes(target)) reject('denied');
       if (state.ledger.length >= 1024) reject('unavailable');
       if (
@@ -897,10 +915,13 @@ export function createControlServer(options: Options) {
         if (state.ledger.some((item) => item.key === key)) reject('conflict');
         if (state.ledger.length >= 1024) reject('unavailable');
         if (target && !client.projectIds.includes(target)) reject('denied');
-        if (create) entry.creationProjectId = ws?.projectId;
+        if (create) {
+          if (!needsPreview) startCreation();
+          if (creating.get(key)?.runId !== runId) reject('conflict');
+          entry.creationProjectId = ws?.projectId;
+        }
         state.ledger.push(entry);
         save();
-        if (create) creating.add(key);
       };
       // A declined or stale preview must leave no durable reservation, even
       // across restart. Reserve synchronously just before the first mutation.
@@ -938,7 +959,7 @@ export function createControlServer(options: Options) {
           if (create && reserved) entry.creationFailed = true;
           throw error;
         } finally {
-          if (create && reserved) creating.delete(key);
+          if (creating.get(key)?.runId === runId) creating.delete(key);
           if (create) options.onStage?.({ runId, message: null });
         }
       } else {

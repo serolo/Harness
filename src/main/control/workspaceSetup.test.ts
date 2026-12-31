@@ -30,6 +30,21 @@ const creation = z.object({
   remediation: z.string().optional(),
 });
 
+function fixtureSocket(credential: () => string) {
+  // Debug clients bypass Keychain. Authenticate only at the disposable socket.
+  const listen = socket.listen;
+
+  let handle!: Parameters<typeof listen>[1];
+  const spy = vi.spyOn(socket, 'listen').mockImplementation((dir, handler) => {
+    handle = handler;
+    return listen(dir, (frame, active, progress) =>
+      handler({ ...(frame as object), token: credential() }, active, progress),
+    );
+  });
+  const dispatch: typeof handle = (...args) => handle(...args);
+  return { handle: dispatch, spy };
+}
+
 const cli = process.env.HARNESS_TEST_CLI;
 it.runIf(cli && process.platform !== 'win32')(
   'uses project Setup once through CLI and stdio MCP',
@@ -67,18 +82,8 @@ it.runIf(cli && process.platform !== 'win32')(
       projects: async () => ({ projects: [] }),
       workspaces: controlWorkspaces({ db, workspaces } as AppContext, vi.fn()),
     });
-    // Debug clients bypass Keychain. Authenticate only at the disposable socket.
-    const listen = socket.listen;
     let token: string;
-    let handle!: Parameters<typeof listen>[1];
-    const spy = vi
-      .spyOn(socket, 'listen')
-      .mockImplementation((dir, handler) => {
-        handle = handler;
-        return listen(dir, (frame, active, progress) =>
-          handler({ ...(frame as object), token }, active, progress),
-        );
-      });
+    const { handle, spy } = fixtureSocket(() => token);
     try {
       const repo = join(home, 'repo');
       await execa('git', ['init', '-b', 'main', repo]);
@@ -286,4 +291,238 @@ it.runIf(cli && process.platform !== 'win32')(
     }
   },
   30000,
+);
+
+it.runIf(process.platform !== 'win32')(
+  'observes approved Jira lookup before reservation and retries stale previews',
+  async () => {
+    const home = mkdtempSync('/tmp/harness-watch-');
+    setUserDataRoot(home);
+    const db = openDb(join(home, 'test.db'));
+    const dir = join(home, '.harness', 'control');
+    const client = new Client({ name: 'watch-test', version: '1' });
+    const projects = new ProjectsRepo(db);
+    const { id: projectId } = await projects.create({
+      name: 'demo',
+      originUrl: '',
+      repoPath: home,
+      defaultBranch: 'main',
+    });
+    const stored = new ProjectSettingsRepo(db);
+    const config = {
+      scripts: {
+        setup: 'private-command',
+        run: [{ name: 'api', command: 'private-start' }],
+      },
+    };
+    const issue = { key: 'EX-3' };
+    const getIssue = vi.fn(async () => issue);
+    const create = vi.fn(async () => ({
+      id: 'w1',
+      name: 'Demo',
+      projectId,
+      status: 'idle',
+    }));
+    const ctx = {
+      db,
+      jira: { getIssue, associationForCreate: () => issue },
+      workspaces: { create },
+    } as unknown as AppContext;
+    const approve = vi.fn(async () => true);
+    const server = createControlServer({
+      dir,
+      approve,
+      projects: async () => ({ projectId, name: 'demo' }),
+      snapshot: async () => ({}),
+      workspaces: controlWorkspaces(ctx, vi.fn()),
+    });
+    let token: string;
+    const { handle, spy } = fixtureSocket(() => token);
+    const call = (
+      method: string,
+      params: object,
+      requestId: string,
+      key?: string,
+      active = () => true,
+    ) =>
+      handle(
+        { version: 1, method, params, requestId, token: key },
+        active,
+        vi.fn(),
+      );
+    const pair = async (scopes: string[]) => {
+      const reply = (await call(
+        'pair',
+        {
+          label: 'Fixture',
+          code: '123456',
+          scopes,
+          projectIds: [projectId],
+          expiresIn: 3600,
+        },
+        'pair',
+      )) as { data: { token: string } };
+      return reply.data.token;
+    };
+    try {
+      await server.enable();
+      const owner = await pair(['workspace', 'setup', 'observe']);
+      token = owner;
+      const other = await pair(['observe']);
+      const blind = await pair(['workspace', 'setup']);
+      if (cli)
+        await client.connect(
+          new StdioClientTransport({
+            command: cli,
+            args: ['mcp'],
+            env: { HOME: home, HARNESS_TEST_FIXTURE: '2' },
+          }),
+        );
+      const operationId = 'jira-watch';
+      const watch = (key = token, cursor?: string) =>
+        call('operation.watch', { operationId, cursor }, 'read', key);
+      const missing = { ok: false, error: { code: 'not_found' } };
+      let cursor: string | undefined;
+      for (const mode of ['default', 'named', 'cancelled', 'removed']) {
+        if (mode === 'removed')
+          token = await pair(['workspace', 'setup', 'observe', 'remove']);
+        const setup = mode === 'named' ? ['api'] : undefined;
+        await stored.save(projectId, config);
+        const params = { projectId, jira: issue.key, setup };
+        let release!: () => void;
+        const wait = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        getIssue.mockClear().mockImplementationOnce(async () => {
+          await wait;
+          return issue;
+        });
+        approve.mockImplementationOnce(async () => {
+          expect(await watch()).toMatchObject(missing);
+          return true;
+        });
+        let active = true;
+        const pending = call(
+          'workspace.create',
+          params,
+          operationId,
+          token,
+          () => active,
+        );
+        try {
+          await vi.waitFor(() => expect(getIssue).toHaveBeenCalledOnce());
+          const running = {
+            done: false,
+            events: [
+              { operationId, status: 'running', stage: 'Resolving Jira issue' },
+            ],
+          };
+          const page = await watch();
+          expect(page).toMatchObject({ ok: true, data: running });
+          if (cursor)
+            expect(await watch(token, cursor)).toMatchObject({
+              ok: true,
+              data: {
+                events: [{ type: 'resync_required' }, { type: 'snapshot' }],
+              },
+            });
+          cursor = z
+            .object({ data: z.object({ cursor: z.string() }) })
+            .parse(page).data.cursor;
+          expect(await watch(token, cursor)).toMatchObject({
+            ok: true,
+            data: { done: false, events: [] },
+          });
+          expect(
+            JSON.parse(readFileSync(join(dir, 'default.electron.json'), 'utf8'))
+              .ledger,
+          ).toEqual([]);
+          if (cli) {
+            const result = await client.callTool({
+              name: 'get_operation',
+              arguments: { operationId },
+            });
+            expect(result.structuredContent).toMatchObject(running);
+          }
+          expect(await watch(other)).toMatchObject(missing);
+          expect(await watch(blind)).toMatchObject({
+            ok: false,
+            error: { code: 'denied' },
+          });
+          expect(
+            await call('workspace.create', params, operationId, token),
+          ).toMatchObject({ ok: false, error: { code: 'conflict' } });
+          expect(getIssue).toHaveBeenCalledOnce();
+          if (mode === 'removed') {
+            // Remove membership only in this fixture's synthetic grant.
+            expect(
+              await call('project.remove', { projectId }, 'remove', token),
+            ).toMatchObject({ ok: true });
+            expect(await watch()).toMatchObject({
+              ok: false,
+              error: { code: 'denied' },
+            });
+          } else if (mode === 'cancelled') active = false;
+          else await stored.save(projectId, {});
+        } finally {
+          release();
+          await pending;
+        }
+        expect(await pending).toMatchObject({
+          ok: false,
+          error: {
+            code:
+              mode === 'cancelled' || mode === 'removed'
+                ? 'denied'
+                : 'conflict',
+          },
+        });
+        expect(await watch()).toMatchObject(missing);
+        expect(create).not.toHaveBeenCalled();
+      }
+      token = owner;
+      getIssue.mockImplementationOnce(async () => {
+        cursor = z
+          .object({ data: z.object({ cursor: z.string() }) })
+          .parse(await watch()).data.cursor;
+        return issue;
+      });
+      const retry = () =>
+        call(
+          'workspace.create',
+          { projectId, jira: issue.key },
+          operationId,
+          token,
+        );
+      const result = await retry();
+      expect(result).toMatchObject({ ok: true, data: { workspaceId: 'w1' } });
+      expect(await retry()).toMatchObject({
+        ok: true,
+        data: { workspaceId: 'w1' },
+      });
+      expect(create).toHaveBeenCalledOnce();
+      expect(await watch(token, cursor)).toMatchObject({
+        ok: true,
+        data: {
+          done: true,
+          events: [
+            { type: 'progress', stage: 'Preparing checkout' },
+            { type: 'progress', stage: 'Workspace ready' },
+            { type: 'terminal', workspaceId: 'w1' },
+          ],
+        },
+      });
+      expect(await watch()).toMatchObject({
+        ok: true,
+        data: { done: true, events: [{ workspaceId: 'w1' }] },
+      });
+    } finally {
+      await client.close();
+      server.close();
+      spy.mockRestore();
+      await db.destroy();
+      setUserDataRoot(undefined);
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
 );

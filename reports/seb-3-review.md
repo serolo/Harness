@@ -19,3 +19,14 @@ The old MCP default was an intentional opt-out. Clients with existing setup perm
 - The preview reads the effective settings without importing or removing a legacy file. The adapter checks the project path and full settings after approval before reserving the request. A stale decision produces a conflict. During checkout the manager uses the approved settings and named steps retain their resolved commands. This pins configuration, not the contents of repository files invoked by those commands.
 - Only status, names and readiness information from script configuration appear in the dialog. No command bodies, environment values or new audit fields. No new grants or renderer privileges.
 - Human security review remains required for settings, project script execution and workspace handling. The integration fixture captures the actual approval callback text. It does not automate a native approval dialog or pair with a live profile.
+
+## Follow-up — P2 creation monitoring and project isolation
+
+Independent review of 727faeb found a gap between approval and the durable checkout reservation. Local review of the fix covered every workspace creation source.
+
+- A live operation belongs to the originating client, method and request ID. Every read requires observe and current membership in the recorded project. Only the matching run may publish stages, reserve or clear its record. Closing control clears transient state. Nothing from Jira, script bodies, the setup environment or credentials is added to watch payloads.
+- Base and current checkout can now be watched through settings revalidation. Jira lookup follows approval and reports its stage while pending. PR resolution before approval stays private. The approved PR recheck is visible as running. Non-PR explicit skip already reserves before lookup. Batch creation uses separate run monitoring and still skips setup.
+- Concurrent operations with the same client and ID cannot replace an approved lookup. The existing ledger still handles exact replay and post-reservation uncertainty. A pre-mutation failure releases the transient record. New attempts reset the operation cursor epoch to avoid replaying prior progress. A successful attempt keeps the same cursor through reservation and completion.
+- Observer reads never control the producer. The cancellation test simulates an inactive requesting connection during lookup and verifies that approval cannot advance to checkout. It does not exercise real ACLI or wait for a wall-clock socket timeout. Existing deadlines, grant checks and post-reservation ownership remain unchanged.
+
+Human security review remains open for the complete branch.

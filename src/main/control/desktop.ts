@@ -29,6 +29,7 @@ export function desktopControl(
     Parameters<typeof createControlServer>[0],
     | 'workspaces'
     | 'onStage'
+    | 'scripts'
     | 'chats'
     | 'actions'
     | 'batches'

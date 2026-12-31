@@ -94,12 +94,14 @@ import { PricingService } from './billing/pricing';
 import { SecretStore } from './integrations/secrets';
 import { PrWorkflow } from './integrations/github/pr';
 import { IntegrationsRepo } from './db/repos/integrations';
+import { ScriptExecutions } from './pty/scripts';
 import { Monitor } from './control/monitor';
 import { desktopBatches } from './control/desktopBatches';
 import { createSessionOperations, sessionSnapshot } from './control/sessionOps';
 import { createQuestionOperations } from './control/questions';
 import { chatHub } from './control/chatHub';
 import { createChatOperations } from './control/chats';
+import { controlScripts } from './control/scripts';
 import { controlWorkspaces } from './control/workspaces';
 import { desktopControl } from './control/desktop';
 import { controlProjects } from './control/projects';
@@ -114,6 +116,7 @@ import type { AppContext } from './context';
 import {
   consumeDevelopmentResetRequest,
   registerIpc,
+  settingsForProject,
   removeInactiveProject,
   nextProjectDirectoryName,
   focusRefreshWorkspaceIds,
@@ -407,12 +410,18 @@ async function createAppContext(): Promise<AppContext> {
 
   // ProcessRegistry is shared: the runner owns it (`.registry`) and PtyService registers
   // its children into the SAME one, so archive + quit tree-kill runs AND terminals.
-  const processRegistry = new ProcessRegistry();
+  const processRegistry = new ProcessRegistry(
+    new ScriptExecutions(
+      (tab) => emit('terminal:scriptTab', tab),
+      (tab) => emit('terminal:scriptEvicted', tab),
+    ),
+  );
 
-  // Phase 3: tree-kill the workspace's process group BEFORE its worktree is force-removed
-  // (archive) — routes the Phase-1 stop hook through the shared registry.
-  const stopWorkspaceProcesses = (id: string): Promise<void> =>
-    processRegistry.stopWorkspace(id);
+  // Also join script trees whose PTY leader already exited.
+  const stopWorkspaceProcesses = async (id: string): Promise<void> => {
+    await processRegistry.stopWorkspace(id);
+    await processRegistry.scripts.drainWorkspace(id);
+  };
 
   const workspaces = new WorkspaceManager({
     repos: { projects: projectsRepo, workspaces: workspacesRepo },
@@ -1304,6 +1313,7 @@ if (!gotSingleInstanceLock) {
                   createWindow())
                 : undefined,
             {
+              scripts: controlScripts(ctx, settingsForProject),
               chats,
               actions: createSessionOperations(ctx),
               batches: desktopBatches(ctx),

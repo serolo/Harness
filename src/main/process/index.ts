@@ -20,6 +20,7 @@ import { execa } from 'execa';
 import { v7 as uuidv7 } from 'uuid';
 
 import type { WorkspaceStatus } from '@shared/models';
+import { ScriptExecutions } from '../pty/scripts';
 import { logger } from '../logging';
 import { treeKillEscalate } from './kill';
 
@@ -105,6 +106,10 @@ export interface RunningRunInfo {
  * also registered into by `PtyService`, so one teardown covers runs AND terminals.
  */
 export class ProcessRegistry {
+  // Shared by terminal PTYs and startup sequences so neither can race the
+  // other across the async binding load or a readiness wait.
+  constructor(readonly scripts = new ScriptExecutions()) {}
+
   private readonly handles = new Map<string, ProcessHandle>();
 
   /** Record a started process. */
@@ -155,8 +160,12 @@ export class ProcessRegistry {
   async killAll(): Promise<void> {
     const targets = [...this.handles.values()];
     this.handles.clear();
+    // Close launch admission synchronously. A shell may already have exited
+    // and dropped its handle while descendant escalation is still pending.
+    const trees = this.scripts.drainAll();
     const results = await Promise.allSettled(targets.map((h) => h.stop()));
     this.logRejections('killAll', results);
+    this.logRejections('killAll', await trees);
   }
 
   /** Log any best-effort teardown failures without letting them surface to the caller. */

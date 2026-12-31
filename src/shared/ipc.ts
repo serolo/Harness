@@ -1592,3 +1592,27 @@ export interface Events {
   };
   'control:grantClosed': { requestId: string };
 }
+
+export interface ScriptTab {
+  workspaceId: string;
+  executionId: string;
+  actionId: string;
+  name: string;
+  title: string;
+  output: string;
+  status: 'running' | 'stopped' | 'failed' | 'exited';
+  exitCode: number | null;
+}
+export interface Commands {
+  'terminal:scriptTabs': { req: void; res: ScriptTab[] };
+  'terminal:stopScript': {
+    req: { workspaceId: string; executionId: string };
+    res: void;
+  };
+}
+export interface Events {
+  'terminal:scriptTab': ScriptTab;
+}
+export interface Events {
+  'terminal:scriptEvicted': Pick<ScriptTab, 'workspaceId' | 'executionId'>;
+}

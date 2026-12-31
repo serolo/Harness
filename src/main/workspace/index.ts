@@ -235,6 +235,25 @@ export interface WorkspaceManagerDeps {
 export class WorkspaceManager {
   constructor(private readonly deps: WorkspaceManagerDeps) {}
 
+  private readonly archiving = new Set<string>();
+  private readonly launching = new Map<string, number>();
+
+  // Multiple group members may launch concurrently. Acquire before reading the
+  // workspace and release only after process registration (including failures).
+  reserveLaunch(id: string): () => void {
+    if (this.archiving.has(id))
+      throw new AppError('conflict', 'Workspace is being archived.');
+    this.launching.set(id, (this.launching.get(id) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const remaining = this.launching.get(id)! - 1;
+      if (remaining) this.launching.set(id, remaining);
+      else this.launching.delete(id);
+    };
+  }
+
   private async isRegisteredWorktree(
     repoPath: string,
     worktreePath: string,
@@ -978,6 +997,24 @@ export class WorkspaceManager {
       deleteWorktree: boolean;
       beforeDelete: () => Promise<void>;
     },
+  ): Promise<void> {
+    if (this.archiving.has(id) || this.launching.has(id))
+      throw new AppError(
+        'conflict',
+        'Workspace launch or archive in progress.',
+      );
+    this.archiving.add(id);
+    try {
+      await this.archiveReserved(id, onProgress, control);
+    } finally {
+      this.archiving.delete(id);
+    }
+  }
+
+  private async archiveReserved(
+    id: string,
+    onProgress?: (event: WorkspaceArchiveEvent) => void,
+    control?: Parameters<WorkspaceManager['archive']>[2],
   ): Promise<void> {
     const ws = await this.deps.repos.workspaces.getById(id);
     if (ws === null) {

@@ -12,6 +12,7 @@
 import { create } from 'zustand';
 
 export interface StartupRun {
+  executionId?: string;
   output: string;
   runId?: string;
   status: string;
@@ -84,6 +85,7 @@ export function runningAction(
         tab.startupRun?.runId) &&
       (tab.actionId === actionId ||
         (tab.startupRun &&
+          tab.startupRun.executionId === undefined &&
           scriptName !== undefined &&
           tab.scriptName === scriptName)),
   );

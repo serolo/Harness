@@ -1668,8 +1668,10 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
     const liveRuns = new Map<string, string>();
     let ready = false;
     void (async () => {
+      let release: (() => void) | undefined;
       try {
         assertWorkspaceId(arg?.workspaceId);
+        release = ctx.workspaces.reserveLaunch(arg.workspaceId);
         const workspace = await ctx.workspaces.get(arg.workspaceId);
         if (!workspace?.worktreePath || workspace.status === 'archived') {
           throw new AppError('conflict', 'Workspace checkout is unavailable.');
@@ -1721,6 +1723,8 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
         if (liveRuns.size === 0) sink.end();
       } catch (error) {
         sink.error(toAppError(error));
+      } finally {
+        release?.();
       }
     })();
     return () => {
@@ -1764,10 +1768,12 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
     const controller = new AbortController();
     let ptyId: string | undefined;
     void (async () => {
+      let release: (() => void) | undefined;
       try {
         if (typeof arg?.workspaceId !== 'string' || arg.workspaceId === '') {
           throw new AppError('invalid_input', 'workspaceId is required');
         }
+        release = ctx.workspaces.reserveLaunch(arg.workspaceId);
         const workspace = await ctx.workspaces.get(arg.workspaceId);
         if (!workspace) {
           throw new AppError('not_found', 'workspace not found', {
@@ -1815,6 +1821,15 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
             cols: arg.cols,
             rows: arg.rows,
             actionCommand: action?.command,
+            ...(action?.kind === 'custom'
+              ? {
+                  saved: {
+                    projectId: workspace.projectId,
+                    action,
+                    remote: false,
+                  },
+                }
+              : {}),
             signal: controller.signal,
           },
           ptySink,
@@ -1829,6 +1844,8 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
         for (const data of buffered) sink.push({ kind: 'data', data });
       } catch (e) {
         sink.error(toAppError(e));
+      } finally {
+        release?.();
       }
     })();
     return () => {
@@ -1846,6 +1863,7 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
   // until `started` is sent. Async work runs in an IIFE; failures route to `sink.error`.
   'run:start': (arg, ctx, sink) => {
     void (async () => {
+      let release: (() => void) | undefined;
       try {
         if (typeof arg.workspaceId !== 'string' || arg.workspaceId === '') {
           throw new AppError('invalid_input', 'workspaceId is required');
@@ -1853,13 +1871,14 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
         if (typeof arg.scriptName !== 'string' || arg.scriptName === '') {
           throw new AppError('invalid_input', 'scriptName is required');
         }
+        release = ctx.workspaces.reserveLaunch(arg.workspaceId);
         const workspace = await ctx.workspaces.get(arg.workspaceId);
         if (!workspace) {
           throw new AppError('not_found', 'workspace not found', {
             workspaceId: arg.workspaceId,
           });
         }
-        if (!workspace.worktreePath) {
+        if (!workspace.worktreePath || workspace.status === 'archived') {
           throw new AppError(
             'conflict',
             'workspace has no worktree (archived?)',
@@ -1916,6 +1935,8 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
         for (const fn of buffered) fn();
       } catch (e) {
         sink.error(toAppError(e));
+      } finally {
+        release?.();
       }
     })();
   },
@@ -3152,6 +3173,18 @@ export function registerIpc(
         : await dialog.showMessageBox(options);
       return result.response === 1;
     });
+  });
+
+  handle('terminal:scriptTabs', async () => ctx.pty.scripts.tabs());
+  handle('terminal:stopScript', async (req) => {
+    if (
+      typeof req?.workspaceId !== 'string' ||
+      !req.workspaceId ||
+      typeof req.executionId !== 'string' ||
+      !/^[a-f0-9-]{36}$/i.test(req.executionId)
+    )
+      throw new AppError('invalid_input', 'Invalid script target.');
+    await ctx.pty.scripts.stop(req.workspaceId, req.executionId, true);
   });
 
   // run:stop — tree-kill a running run script (SIGTERM→SIGKILL), resolving once gone.

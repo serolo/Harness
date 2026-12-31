@@ -14,6 +14,7 @@
 // a handle in the shared ProcessRegistry and every exit/kill DEREGISTERS it — a leaked
 // PTY would survive window close (README §7.4).
 
+import type { SavedAction } from './scripts';
 import { v7 as uuidv7 } from 'uuid';
 
 import type { StreamSink } from '@shared/ipc';
@@ -35,6 +36,7 @@ export interface PtySpawnOptions {
   /** Arguments passed to the shell/command (an ARRAY — never a shell string). */
   args?: string[];
   /** A complete script from project settings. Its exit ends the PTY stream. */
+  saved?: SavedAction;
   actionCommand?: string;
   /** A tab can close while the native binding is still loading. */
   signal?: AbortSignal;
@@ -102,6 +104,15 @@ export class PtyService {
 
   constructor(private readonly registry: ProcessRegistry) {}
 
+  get scripts() {
+    return this.registry.scripts;
+  }
+
+  /** Resolve the native binding before the approval snapshot is revalidated. */
+  async prepareActions(): Promise<void> {
+    await loadNodePty();
+  }
+
   /**
    * Spawn a PTY, streaming its output into `sink` as {@link PtyChunk}s. Async because
    * the native module is dynamically imported on first use; resolves with the allocated
@@ -115,7 +126,7 @@ export class PtyService {
     const nodePty = await loadNodePty();
     options.signal?.throwIfAborted();
     const shell = options.shell ?? defaultTerminalShell();
-    const command = options.actionCommand;
+    const command = options.saved?.action.command ?? options.actionCommand;
     const env = childProcessEnv(options.env);
     let args = options.args ?? [];
     if (command !== undefined) {
@@ -137,6 +148,8 @@ export class PtyService {
     }
     const id = uuidv7();
 
+    if (options.saved)
+      this.scripts.assertIdle(options.workspaceId, options.saved.action);
     const proc = nodePty.spawn(shell, args, {
       name: 'xterm-color',
       cwd: options.cwd,
@@ -145,6 +158,9 @@ export class PtyService {
       rows: options.rows ?? 24,
     });
 
+    const tracked = options.saved
+      ? this.scripts.track(options.saved, options.workspaceId, id, proc.pid)
+      : undefined;
     this.ptys.set(id, proc);
     if (command !== undefined) this.actionPtys.add(id);
     this.registry.register({
@@ -153,15 +169,20 @@ export class PtyService {
       kind: 'pty',
       pid: proc.pid,
       stop: async () => {
-        this.kill(id);
+        if (tracked) await this.scripts.stop(options.workspaceId, id);
+        else this.kill(id);
       },
     });
 
-    proc.onData((data) => sink.push({ ptyId: id, data }));
+    proc.onData((data) => {
+      tracked?.data(data);
+      sink.push({ ptyId: id, data });
+    });
     // onExit is the SINGLE cleanup point: drop from the map + registry and end the
     // stream. `kill` only signals the process; this fires whether it exited on its own,
     // by our kill, or by registry teardown.
-    proc.onExit(() => {
+    proc.onExit((event) => {
+      tracked?.exit(event.exitCode, event.signal);
       this.ptys.delete(id);
       this.actionPtys.delete(id);
       this.registry.unregister(id);
@@ -264,7 +285,8 @@ export class PtyService {
     if (this.ptys.get(id) !== proc || busy === false) return true;
     if (!(await confirm(busy === null))) return false;
     if (this.ptys.get(id) === proc)
-      await treeKillEscalate(proc.pid, 1_000, true);
+      await (this.scripts.stopTracked(id) ??
+        treeKillEscalate(proc.pid, 1_000, true));
     return true;
   }
 
@@ -291,6 +313,13 @@ export class PtyService {
   kill(id: string): void {
     const proc = this.ptys.get(id);
     if (proc === undefined) return;
+    const stop = this.scripts.stopTracked(id);
+    if (stop) {
+      void stop.catch(() =>
+        logger.error('[pty] Script exit could not be confirmed.'),
+      );
+      return;
+    }
     try {
       proc.kill();
     } catch (err) {

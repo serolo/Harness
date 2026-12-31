@@ -987,6 +987,27 @@ describe('WorkspaceManager.setBaseBranch', () => {
 // ---------------------------------------------------------------------------
 
 describe('WorkspaceManager.archive', () => {
+  it('holds archive admission through all concurrent launch registrations and releases on failure', async () => {
+    const manager = buildManager('echo ok', false);
+    const ws = await manager.create({ projectId });
+    const first = manager.reserveLaunch(ws.id);
+    const second = manager.reserveLaunch(ws.id);
+    first();
+    first();
+    await expect(manager.archive(ws.id)).rejects.toMatchObject({
+      code: 'conflict',
+    });
+    expect(stopSpy).not.toHaveBeenCalled();
+    second();
+    stopSpy.mockImplementationOnce(() => {
+      throw new Error('stop failed');
+    });
+    await expect(manager.archive(ws.id)).rejects.toThrow('stop failed');
+    manager.reserveLaunch(ws.id)();
+    await manager.archive(ws.id);
+    expect((await manager.get(ws.id))?.status).toBe('archived');
+  });
+
   it('removes the worktree from disk', async () => {
     const manager = buildManager('echo ok');
     const ws = await manager.create({ projectId });

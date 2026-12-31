@@ -73,3 +73,16 @@ itself and reject symlink mode `120000` even when the nested configuration path
 is absent. Git does not traverse symlinks during tree inspection.
 The checked-out filesystem and its ancestors
 must still pass the Codex policy before creating a chat or running the provider.
+
+## Archive and launch admission
+
+Acquire WorkspaceManager.reserveLaunch before the last workspace read and hold
+it through registration of every member, including partial failure. Never hold
+it across a Desktop consent prompt. Concurrent launches are allowed. Archive
+and launch exclude each other for the same workspace until the database update
+or failure cleanup finishes. An overlap returns conflict and can be retried.
+
+Reserve all selected startup names in the workspace before the first await
+in runSetupSteps. Recheck before each runner start. Release on actual exit
+(port readiness can leave a server running) and cancel remaining reservations
+on failure. Both control preview and Desktop spawn consult the same tracker.

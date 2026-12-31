@@ -91,10 +91,13 @@ describe('workspace setup steps', () => {
       scripts,
     );
     const events: string[] = [];
+    const registry = new ProcessRegistry();
+    let exitServer!: () => void;
     const start = vi.fn(
       async ({ name }: { name: string }, handlers: RunHandlers) => {
         events.push(name);
         if (name === 'api') {
+          exitServer = () => handlers.onExit(0, 5);
           server.listen(address.port, '127.0.0.1', () =>
             events.push('api listening'),
           );
@@ -109,13 +112,17 @@ describe('workspace setup steps', () => {
     );
     try {
       await runSetupSteps(
-        { start, registry: new ProcessRegistry() },
+        { start, registry },
         workspace,
         steps,
         {},
         new AbortController().signal,
         vi.fn(),
       );
+      expect(registry.scripts.startupBusy(workspace.id, 'api')).toBe(true);
+      expect(registry.scripts.startupBusy(workspace.id, 'build')).toBe(false);
+      exitServer();
+      expect(registry.scripts.startupBusy(workspace.id, 'api')).toBe(false);
       expect(events).toEqual([
         'build',
         'build exited',
@@ -167,5 +174,6 @@ describe('workspace setup steps', () => {
     ).rejects.toThrow('exit 1');
     expect(start).toHaveBeenCalledTimes(1);
     expect(stop).toHaveBeenCalledOnce();
+    expect(registry.scripts.startupBusy(workspace.id, 'web')).toBe(false);
   });
 });

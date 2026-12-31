@@ -1,5 +1,6 @@
 // Persistent project tree: project membership stays visible while each workspace list collapses independently.
 
+import { listenScriptTabs } from '../terminal/scriptTabs';
 import { onEvent } from '@renderer/ipc';
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, ChevronDown, FolderPlus, X } from 'lucide-react';
@@ -14,6 +15,7 @@ import { useWorkspaceCreationStore } from '@renderer/stores/workspaceCreation';
 
 export function Sidebar(): React.JSX.Element {
   useWorkspaceEvents();
+  useEffect(listenScriptTabs, []);
   const [cliProgress, setCliProgress] = useState<Record<string, string>>({});
   useEffect(
     () =>

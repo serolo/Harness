@@ -7,6 +7,7 @@ import { expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { AppContext } from '../context';
 import { openDb } from '../db';
+import { ProjectSettingsRepo } from '../db/repos/projectSettings';
 import { ProjectsRepo } from '../db/repos/projects';
 import { WorkspacesRepo } from '../db/repos/workspaces';
 import { GitService } from '../git';
@@ -37,9 +38,9 @@ it.runIf(cli && process.platform !== 'win32')(
     setUserDataRoot(home);
     const db = openDb(join(home, 'test.db'));
     const client = new Client({ name: 'setup-test', version: '1' });
-    const approve = vi.fn(async () => true);
+    const approve = vi.fn(async (_detail: string) => true);
     const projects = new ProjectsRepo(db);
-    const settings = new SettingsService();
+    const stored = new ProjectSettingsRepo(db);
     const stages: string[] = [];
     const runner = vi.fn(async (...args: Parameters<typeof runSetup>) => {
       stages.push('Setup started');
@@ -52,7 +53,7 @@ it.runIf(cli && process.platform !== 'win32')(
       git: new GitService(),
       naming,
       ports,
-      settings,
+      settings: new SettingsService(),
       runSetup: runner,
       stopWorkspaceProcesses: vi.fn(),
       emit: vi.fn(),
@@ -137,19 +138,17 @@ it.runIf(cli && process.platform !== 'win32')(
           const skip = mode === 'skip';
           const failed = mode === 'failure';
           stages.length = 0;
-          settings.load({
-            projectDir: repo,
-            projectSettings: {
-              scripts:
-                mode === 'none'
-                  ? {}
-                  : {
-                      setup:
-                        'echo "$MARK $WORKSPACE_PATH" >> marker && exit "$RESULT"',
-                    },
-              env: { MARK: requestId, RESULT: failed ? '7' : '0' },
-            },
-          });
+          const config = {
+            scripts:
+              mode === 'none'
+                ? {}
+                : {
+                    setup:
+                      'echo "$MARK $WORKSPACE_PATH" >> marker && exit "$RESULT"',
+                  },
+            env: { MARK: requestId, RESULT: failed ? '7' : '0' },
+          };
+          await stored.save(projectId, config);
           const create = async () => {
             if (transport === 'cli') {
               const { stdout } = await execa(
@@ -206,6 +205,26 @@ it.runIf(cli && process.platform !== 'win32')(
             expect(runner).not.toHaveBeenCalled();
             expect(approve).toHaveBeenCalledOnce();
             approve.mockClear();
+            approve.mockImplementationOnce(async () => {
+              await stored.save(projectId, {
+                ...config,
+                scripts: { setup: 'exit 42' },
+              });
+              return true;
+            });
+            const stale = await client.callTool({
+              name: 'create_workspace',
+              arguments: {
+                projectId,
+                requestId,
+                base: 'main',
+                branch: requestId,
+              },
+            });
+            expect(stale.isError).toBe(true);
+            expect(runner).not.toHaveBeenCalled();
+            await stored.save(projectId, config);
+            approve.mockClear();
           }
           const result = await create();
           const status = failed ? 'needs_attention' : 'idle';
@@ -229,6 +248,15 @@ it.runIf(cli && process.platform !== 'win32')(
             status,
           });
           expect(approve).toHaveBeenCalledTimes(1);
+          const detail = approve.mock.calls[0]![0];
+          expect(detail).toContain(
+            skip
+              ? 'Setup: disabled'
+              : mode === 'none'
+                ? 'Default setup: none'
+                : 'Default setup: run',
+          );
+          expect(detail).not.toMatch(/WORKSPACE_PATH|RESULT|MARK/);
           const ws = await workspaces.get(result.workspaceId);
           expect(ws?.status).toBe(status);
           const cwd = ws!.worktreePath!;

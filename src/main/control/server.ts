@@ -690,23 +690,17 @@ export function createControlServer(options: Options) {
       const allowSetup = client.scopes.includes('setup');
       const create = method === 'workspace.create';
       const archive = method === 'workspace.archive';
-      const needsPreview = archive || (create && ws && 'pr' in ws);
+      // Only an explicit skip can be approved without resolving project settings.
+      const setup =
+        ws && 'setup' in ws && Array.isArray(ws.setup) ? ws.setup : undefined;
+      const skipSetup = setup?.length === 0;
+      const needsPreview =
+        archive || (create && (!skipSetup || (ws && 'pr' in ws)));
       if (ws) {
         checkActive();
-        if (
-          create &&
-          !allowSetup &&
-          (!('setup' in ws) ||
-            !Array.isArray(ws.setup) ||
-            ws.setup.length !== 0)
-        )
-          reject('denied');
+        if (create && !allowSetup && !skipSetup) reject('denied');
       }
-      const workspaceEffects = {
-        projectId: ws?.projectId,
-        setup:
-          ws && 'setup' in ws && Array.isArray(ws.setup) ? ws.setup : undefined,
-      };
+      const workspaceEffects = { projectId: ws?.projectId, setup };
       const dispatchWorkspace = async (
         reservation?: State['ledger'][number],
         reserveAfterPreview?: () => void,
@@ -887,8 +881,9 @@ export function createControlServer(options: Options) {
         reject('invalid_request');
       if (!needsPreview && !chat) {
         checkActive();
-        const expansion =
-          scope === 'register'
+        const expansion = create
+          ? '\nSetup: disabled'
+          : scope === 'register'
             ? '\nThis project will be added to this key and inherit its permissions and automatic approvals.'
             : '';
         await approveMutation(

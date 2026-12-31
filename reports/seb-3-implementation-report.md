@@ -8,9 +8,9 @@ Before changing production code, the built Desktop creation stream wrote a workt
 
 ## Change and verification
 
-The MCP adapter preserves absent, empty and named selections. No host, CLI, shared contract or database change. The tool description and CLI guide explain the compatibility change. A replay of a pre-update omitted MCP request should use an explicit empty list to match the original wire arguments.
+The MCP adapter preserves absent, empty and named selections. The follow-up also updates Desktop approval for CLI and MCP. The CLI argument mapping, shared contract and database schema are unchanged. The tool description and CLI guide explain the compatibility change. A replay of a pre-update omitted MCP request should use an explicit empty list to match the original wire arguments.
 
-The Playwright test configures project settings through the built app. The control fixture loads synthetic project settings through SettingsService, uses real SQLite, Git, WorkspaceManager and runSetup, and supplies a temporary pairing credential at the private test socket. It simulates Desktop approval decisions. Debug clients bypass Keychain and signed-app checks. Both fixtures use the same marker command, project variables and WORKSPACE_PATH. Neither contacts external providers.
+The Playwright test configures project settings through the built app. The control fixture saves synthetic project settings in SQLite and loads them through SettingsService, uses real SQLite, Git, WorkspaceManager and runSetup, and supplies a temporary pairing credential at the private test socket. It simulates Desktop approval decisions. Debug clients bypass Keychain and signed-app checks. Both fixtures use the same marker command, project variables and WORKSPACE_PATH. Neither contacts external providers.
 
 - Desktop, CLI and MCP write one line inside the new checkout on success.
 - CLI and MCP persist before setup, then report ready after exit 0. Exit 7 preserves the marker and workspace with needs_attention and remediation, without a ready event. Script output stays off the control connection.
@@ -38,6 +38,27 @@ bash ci/harness-gates.sh
 
 The pre-fix focused command was `node scripts/vitest-electron.mjs run src/main/control/workspaceSetup.test.ts` with the debug binary exported. The initial sandbox blocked GUI launch and socket binding. Both ran with permission outside the sandbox against disposable fixtures.
 
-## Results
+## Initial results at 225123f
 
 Rust formatting, warning-free Clippy, 33 Rust tests and debug build passed. All 213 control tests and 3 Playwright tests passed. Both npm run check and the full Harness gate exited 0 with 2,582 tests passing per run. The Windows PTY case and two opt-in Yarn smoke tests were skipped. All blocking gates passed. The advisory npm audit reported 49 findings (23 moderate, 19 high, 7 critical). No dependency or lockfile changes were made.
+
+## Consent follow-up after review of 225123f
+
+Before fixing the host, the four-file focused command failed five tests. The CLI callback lacked the project Setup disclosure, the base, Jira and current checkout adapters never requested resolved approval, and a changed named script proceeded instead of conflicting. After the fix, the focused suite including project storage passed 92 tests.
+
+The approval fixture uses the real control server and temporary SQLite project settings. It edits the saved command within the approval callback, verifies the MCP request fails without calling the runner and retries the same ID successfully after restoring the configuration. Separate tests cover named command changes, denial before Jira lookup and read-only legacy settings preview. The existing signed application and native dialog remain outside this fixture.
+
+Sequential follow-up checks used the same toolchains, isolated HOME, Git overrides and debug client export as above. Rust ran with the installed toolchain before setting the temporary HOME for npm commands.
+
+```sh
+node scripts/vitest-electron.mjs run src/main/control/{workspaceSetup,workspaces,compat,server}.test.ts
+node scripts/vitest-electron.mjs run src/main/control/{workspaceSetup,workspaces,compat,server}.test.ts src/main/settings/projectStore.test.ts
+node_modules/.bin/tsc -b
+(cd crates && cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked && cargo build --locked --bin harness)
+npm run check
+node scripts/vitest-electron.mjs run src/main/control
+npm run test:e2e -- e2e/script-groups.spec.ts e2e/ipc.spec.ts
+bash ci/harness-gates.sh
+```
+
+All blocking checks passed. Rust formatting, Clippy, 33 tests and debug build succeeded. The cross-runtime control run passed 218 tests and Playwright passed 3. Both npm run check and the full Harness gate passed with 2,588 tests and the same 3 platform or opt-in skips per run. The advisory audit again reported 49 findings (23 moderate, 19 high, 7 critical). No dependencies changed.

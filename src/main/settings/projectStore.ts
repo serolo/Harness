@@ -21,6 +21,19 @@ export interface StoredProjectSettings {
   issues: SettingsIssue[];
 }
 
+// A consent preview must not import or remove a legacy file. SettingsService
+// reads that layer directly when no SQLite row exists.
+export async function previewProjectSettings(
+  db: AppDatabase,
+  project: Project,
+) {
+  const stored = await new ProjectSettingsRepo(db).get(project.id);
+  return new SettingsService().loadResult({
+    projectDir: project.repoPath,
+    ...(stored === null ? {} : { projectSettings: stored }),
+  }).settings;
+}
+
 export async function loadStoredProjectSettings(
   db: AppDatabase,
   project: Project,

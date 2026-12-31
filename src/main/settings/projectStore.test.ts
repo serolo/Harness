@@ -3,10 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { openDb, type AppDatabase } from '../db';
+import { ProjectSettingsRepo } from '../db/repos/projectSettings';
 import { ProjectsRepo } from '../db/repos/projects';
 import { setUserDataRoot } from '../paths';
 import {
   loadStoredProjectSettings,
+  previewProjectSettings,
   saveStoredProjectSetting,
 } from './projectStore';
 
@@ -33,6 +35,22 @@ async function fixture() {
 }
 
 describe('database-backed project settings', () => {
+  it('previews legacy setup without migrating it and prefers saved settings', async () => {
+    const { root, db, project } = await fixture();
+    const legacy = join(root, '.harness', 'settings.toml');
+    writeFileSync(legacy, '[scripts]\nsetup = "legacy"\n');
+    const stored = new ProjectSettingsRepo(db);
+    expect((await previewProjectSettings(db, project)).scripts.setup).toBe(
+      'legacy',
+    );
+    expect(await stored.get(project.id)).toBeNull();
+    await stored.save(project.id, { scripts: { setup: 'saved' } });
+    expect((await previewProjectSettings(db, project)).scripts.setup).toBe(
+      'saved',
+    );
+    expect(existsSync(legacy)).toBe(true);
+  });
+
   it('imports a legacy settings.toml, persists it, and removes the file', async () => {
     const { root, db, project } = await fixture();
     const legacyFile = join(root, '.harness', 'settings.toml');

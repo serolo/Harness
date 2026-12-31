@@ -2,10 +2,12 @@ import { afterEach, beforeEach, expect, it, describe, vi } from 'vitest';
 import { createConnection } from 'node:net';
 import {
   mkdtempSync,
+  chmodSync,
   existsSync,
   statSync,
   symlinkSync,
   readFileSync,
+  writeFileSync,
   rmSync,
   mkdirSync,
 } from 'node:fs';
@@ -31,6 +33,7 @@ describe.skipIf(process.platform === 'win32')(
       projects.mockClear();
     });
     afterEach(() => {
+      vi.restoreAllMocks();
       server.close();
       rmSync(root, { force: true, recursive: true });
     });
@@ -97,6 +100,270 @@ describe.skipIf(process.platform === 'win32')(
         error: { code: 'denied' },
       });
     });
+    const day = 86_400_000;
+    const now = Date.UTC(2026, 0, 1);
+    const discover = async (token: string) =>
+      (await call('doctor', { includeScopes: true }, token)).data;
+    const restart = async () => {
+      server.close();
+      server = createControlServer({
+        dir,
+        projects,
+        approve: async () => true,
+      });
+      await server.enable();
+    };
+    it('keeps v1 pairing bounded and prevents clients from selecting their own policy', async () => {
+      const approve = vi.fn(async () => true);
+      server = createControlServer({ dir, projects, approve });
+      await server.enable();
+      const request = {
+        label: 'Agent',
+        projectIds: [],
+        scopes: ['metadata'],
+        expiresIn: 2592000,
+        code: '123456',
+      };
+      for (const extra of [
+        { expiresIn: 2592001 },
+        { lifetime: 'until-revoked' },
+        { policy: { version: 1, mode: 'unattended', actions: [] } },
+      ]) {
+        expect(await call('pair', { ...request, ...extra })).toMatchObject({
+          error: { code: 'invalid_request' },
+        });
+      }
+      expect(approve).not.toHaveBeenCalled();
+      expect(await call('pair', request)).toMatchObject({ ok: true });
+      expect(approve).toHaveBeenCalledOnce();
+    });
+    it('preserves the original deadline and prompts when loading a pre-policy grant', async () => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      await server.enable();
+      const {
+        data: { token, clientId },
+      } = await pair();
+      server.close();
+      const file = join(dir, 'default.electron.json');
+      const stored = JSON.parse(readFileSync(file, 'utf8'));
+      const { label, hash, scopes, projectIds, expiresAt } = stored.grants[0];
+      stored.grants = [
+        { label, hash, scopes, projectIds, expiresAt, clientId },
+      ];
+      writeFileSync(file, JSON.stringify(stored));
+      const approve = vi.fn(async () => false);
+      server = createControlServer({ dir, projects, approve });
+      await server.enable();
+      expect(server.grantDetails()).toMatchObject([
+        {
+          clientId,
+          revision: 0,
+          lifetime: 'finite',
+          expiresAt: now + 60000,
+          policy: { mode: 'ask' },
+        },
+      ]);
+      expect(await call('project.add', { path: root }, token)).toMatchObject({
+        error: { code: 'denied' },
+      });
+      expect(approve).toHaveBeenCalledOnce();
+      expect(projects).not.toHaveBeenCalled();
+      clock.mockReturnValue(now + 60000);
+      expect((await discover(token)).paired).toBe(false);
+    });
+    it.each([1, 30, 90, 180, 365] as const)(
+      'expires a %i-day key at the exact deadline across restart',
+      async (lifetime) => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+        await server.enable();
+        const {
+          data: { token, clientId },
+        } = await pair();
+        server.updateGrant({ clientId, expectedRevision: 0, lifetime });
+        const deadline = now + lifetime * day;
+        clock.mockReturnValue(lifetime > 30 ? now + 31 * day : now + day - 1);
+        await restart();
+        expect(await discover(token)).toMatchObject({
+          paired: true,
+          scopes: ['register', 'metadata'],
+        });
+        clock.mockReturnValue(deadline - 1);
+        expect(server.status().clients).toMatchObject([
+          { clientId, expiresAt: deadline },
+        ]);
+        clock.mockReturnValue(deadline);
+        expect(server.status().clients).toEqual([]);
+        expect((await discover(token)).paired).toBe(false);
+        expect(() =>
+          server.updateGrant({
+            clientId,
+            expectedRevision: 1,
+            lifetime: 'until-revoked',
+          }),
+        ).toThrow();
+      },
+    );
+    it('keeps indefinite consent private to one key across restart, pruning and revocation', async () => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      await server.enable();
+      const {
+        data: { token, clientId },
+      } = await pair();
+      const other = await pair();
+      const policy = {
+        version: 1,
+        mode: 'unattended',
+        actions: ['project.add', 'project.expand'],
+      } as const;
+      server.updateGrant({
+        clientId,
+        expectedRevision: 0,
+        lifetime: 'until-revoked',
+        policy,
+      });
+      const rollback = server
+        .status()
+        .clients.find((c) => c.clientId === clientId)!.expiresAt;
+      expect(rollback).toBeGreaterThan(now);
+      expect(rollback).toBeLessThanOrEqual(now + 30 * day);
+      expect(server.grantDetails()).toMatchObject([
+        { clientId, policy, revision: 1 },
+        { clientId: other.data.clientId, policy: { mode: 'ask' }, revision: 0 },
+      ]);
+      clock.mockReturnValue(now + 366 * day);
+      await restart();
+      await pair();
+      expect(server.grantDetails()).toContainEqual(
+        expect.objectContaining({
+          clientId,
+          policy,
+          lifetime: 'until-revoked',
+          revision: 1,
+        }),
+      );
+      expect(await discover(token)).toMatchObject({
+        paired: true,
+        scopes: ['register', 'metadata'],
+      });
+      expect((await discover(other.data.token)).paired).toBe(false);
+      expect(JSON.stringify(server.grantDetails())).not.toContain(token);
+      expect(server.grantDetails()[0]).not.toHaveProperty('hash');
+      server.revoke(clientId);
+      await restart();
+      expect((await discover(token)).paired).toBe(false);
+      expect(() =>
+        server.updateGrant({ clientId, expectedRevision: 1, lifetime: 365 }),
+      ).toThrow();
+    });
+    it('invalidates a pending grant edit when project.add expands the project set', async () => {
+      await server.enable();
+      const {
+        data: { clientId, token },
+      } = await pair();
+      const pending = {
+        clientId,
+        expectedRevision: 0,
+        lifetime: 'until-revoked',
+      };
+      expect(await call('project.add', { path: root }, token)).toMatchObject({
+        ok: true,
+      });
+      expect(() => server.updateGrant(pending)).toThrow('conflict');
+      await restart();
+      expect(server.grantDetails()).toMatchObject([
+        { clientId, projectIds: ['p'], revision: 1, lifetime: 'finite' },
+      ]);
+    });
+    it('does not let a stale revision, bad duration or ungranted action overwrite a trusted edit', async () => {
+      await server.enable();
+      const {
+        data: { clientId },
+      } = await pair();
+      const policy = {
+        version: 1,
+        mode: 'custom',
+        actions: ['project.add', 'project.expand'],
+      } as const;
+      const edited = server.updateGrant({
+        clientId,
+        expectedRevision: 0,
+        policy,
+      });
+      edited.scopes.push('submit');
+      edited.policy.actions.length = 0;
+      const before = server.grantDetails();
+      expect(before).toMatchObject([
+        { scopes: ['register', 'metadata'], policy, revision: 1 },
+      ]);
+      expect(() =>
+        server.updateGrant({ clientId, expectedRevision: 0, lifetime: 365 }),
+      ).toThrow('conflict');
+      for (const invalid of [
+        { lifetime: 0 },
+        { lifetime: 366 },
+        { lifetime: null },
+        { policy: { ...policy, actions: ['chat.send'] } },
+        { policy: { ...policy, actions: ['new.action'] } },
+        { scopes: ['submit'] },
+      ]) {
+        expect(() =>
+          server.updateGrant({ clientId, expectedRevision: 1, ...invalid }),
+        ).toThrow();
+      }
+      await restart();
+      expect(server.grantDetails()).toEqual(before);
+    });
+    it('fails closed on an unsafe save and reloads only the last committed grant', async () => {
+      await server.enable();
+      const {
+        data: { clientId },
+      } = await pair();
+      const before = server.grantDetails();
+      chmodSync(dir, 0o755);
+      try {
+        expect(() =>
+          server.updateGrant({
+            clientId,
+            expectedRevision: 0,
+            lifetime: 'until-revoked',
+          }),
+        ).toThrow('unavailable');
+        expect(server.status().enabled).toBe(false);
+      } finally {
+        chmodSync(dir, 0o700);
+      }
+      await restart();
+      expect(server.grantDetails()).toEqual(before);
+    });
+    it.each([
+      { policy: { version: 2, mode: 'ask', actions: [] } },
+      { policy: null },
+      { policy: { version: 1, mode: 'unattended', actions: ['chat.send'] } },
+      { expiresAt: 1e20 },
+      { expiresAt: 123.5 },
+      { lifetime: 'forever' },
+      { revision: -1 },
+    ])(
+      'refuses a malformed stored grant without rewriting it (%j)',
+      async (invalid) => {
+        await server.enable();
+        await pair();
+        server.close();
+        const file = join(dir, 'default.electron.json');
+        const stored = JSON.parse(readFileSync(file, 'utf8'));
+        Object.assign(stored.grants[0], invalid);
+        const damaged = JSON.stringify(stored);
+        writeFileSync(file, damaged);
+        server = createControlServer({
+          dir,
+          projects,
+          approve: async () => true,
+        });
+        expect(server.status()).toEqual({ enabled: false, clients: [] });
+        await expect(server.enable()).rejects.toThrow();
+        expect(readFileSync(file, 'utf8')).toBe(damaged);
+      },
+    );
     it('requires project and execution grants over the socket and aborts a running child on revoke', async () => {
       const createWorkspace = vi.fn(async () => 'ws1');
       const child = vi.fn<BatchChild>(

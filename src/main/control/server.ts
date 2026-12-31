@@ -32,31 +32,25 @@ import { questionMethods, questionResponses } from './questionsProtocol';
 import { createBatches, type BatchOptions } from './batches';
 import { isJiraError, jiraGuidance } from './batchDiagnostics';
 import { batchMethods } from './batchManifest';
+import {
+  grantScope,
+  defaultPolicy,
+  grantDeadline,
+  isGrantActive,
+  lifetimeChoice,
+  lifetimeSchema,
+  methodScope,
+  policySchema,
+  revisionSchema,
+  timestampSchema,
+  withinScopes,
+} from './grantPolicy';
 const operations = { ...chatMethods, ...actionMethods, ...questionMethods };
 const responses = {
   ...chatResponses,
   ...actionResponses,
   ...questionResponses,
 };
-const operationScopes = {
-  'chat.list': 'metadata',
-  'chat.get': 'metadata',
-  'session.status': 'metadata',
-  'chat.history': 'history',
-  'chat.send': 'submit',
-  'chat.create': 'chat',
-  'chat.rename': 'chat',
-  'chat.fork': 'chat',
-  'chat.close': 'chat',
-  'question.list': 'questions',
-  'question.answer': 'answer',
-  'session.stop': 'stop',
-  'session.finish': 'finish',
-  'task.list': 'tasks',
-  'task.status': 'tasks',
-  'task.run': 'run',
-} as const satisfies Record<keyof typeof operations, string>;
-
 const text = z
   .string()
   .min(1)
@@ -64,30 +58,16 @@ const text = z
   .refine((s) => s.trim() !== '' && !/[\p{Cc}\p{Cf}]/u.test(s));
 const projectId = text.refine((s) => s.length <= 128);
 const id = z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/);
-const scopes = z
-  .array(
-    z.enum([
-      'metadata',
-      'register',
-      'remove',
-      'workspace',
-      'setup',
-      'archive',
-      'chat',
-      'history',
-      'submit',
-      'observe',
-      'stop',
-      'finish',
-      'questions',
-      'answer',
-      'tasks',
-      'run',
-      'orchestrate',
-    ]),
-  )
-  .min(1)
-  .max(17);
+const scopes = z.array(grantScope).min(1).max(grantScope.options.length);
+const grantEdit = z
+  .object({
+    clientId: id,
+    expectedRevision: revisionSchema,
+    policy: policySchema.optional(),
+    lifetime: lifetimeChoice.optional(),
+  })
+  .strict()
+  .refine((e) => e.policy !== undefined || e.lifetime !== undefined);
 const label = text.refine((s) => Array.from(s).length <= 80);
 const pair = z
   .object({
@@ -132,6 +112,17 @@ const workspaceMethods = {
         (p.readyPort === undefined || Boolean(p.setup?.length)),
     ),
 };
+// Newly exposed operations must explicitly declare a grant scope.
+type RestrictedMethod =
+  | keyof typeof methods
+  | keyof typeof workspaceMethods
+  | keyof typeof operations
+  | keyof typeof watchMethods
+  | (typeof batchMethods)[number];
+const operationScopes = methodScope satisfies Record<
+  RestrictedMethod,
+  z.infer<typeof grantScope>
+>;
 const coreFeatures = ['doctor', 'pair', ...Object.keys(methods)];
 const envelope = z
   .object({
@@ -153,14 +144,20 @@ type Project = z.infer<typeof project>;
 const stateSchema = z.object({
   enabled: z.boolean(),
   grants: z.array(
-    z.object({
-      clientId: id,
-      label,
-      scopes,
-      projectIds: z.array(projectId),
-      expiresAt: z.number(),
-      hash: z.string().regex(/^[a-f0-9]{64}$/),
-    }),
+    z
+      .object({
+        clientId: id,
+        label,
+        scopes,
+        projectIds: z.array(projectId),
+        expiresAt: timestampSchema,
+        lifetime: lifetimeSchema.default('finite'),
+        revision: revisionSchema.default(0),
+        policy: policySchema.default(defaultPolicy),
+        hash: z.string().regex(/^[a-f0-9]{64}$/),
+      })
+      .strict()
+      .refine((g) => withinScopes(g.scopes, g.policy.actions)),
   ),
   ledger: z.array(
     z.object({
@@ -188,6 +185,29 @@ const stateSchema = z.object({
 });
 type State = z.infer<typeof stateSchema>;
 type Grant = State['grants'][number];
+// Return detached, explicitly selected fields so callers cannot mutate a grant
+// or obtain the authentication digest.
+function details({
+  clientId,
+  label,
+  scopes,
+  projectIds,
+  policy,
+  expiresAt,
+  lifetime,
+  revision,
+}: Grant) {
+  return structuredClone({
+    clientId,
+    label,
+    scopes,
+    projectIds,
+    policy,
+    expiresAt,
+    lifetime,
+    revision,
+  });
+}
 interface Options {
   dir?: string;
   approve: (message: string) => Promise<boolean>;
@@ -287,11 +307,11 @@ export function createControlServer(options: Options) {
     batches = undefined;
     engine?.close();
   }
-  function save() {
+  function save(candidate: State = state) {
     const tmp = file + '.' + randomUUID();
     try {
       if (!privateDirectory(dir, false)) reject('unavailable');
-      const json = JSON.stringify(state);
+      const json = JSON.stringify(candidate);
       if (Buffer.byteLength(json) > 16 * 1024 * 1024) reject('unavailable');
       writeFileSync(tmp, json, { flag: 'wx', mode: 0o600, flush: true });
       renameSync(tmp, file);
@@ -322,8 +342,7 @@ export function createControlServer(options: Options) {
     const digest = hash(token);
     return state.grants.find(
       (g) =>
-        g.expiresAt > Date.now() &&
-        timingSafeEqual(digest, Buffer.from(g.hash, 'hex')),
+        isGrantActive(g) && timingSafeEqual(digest, Buffer.from(g.hash, 'hex')),
     );
   }
   async function handle(
@@ -378,13 +397,13 @@ export function createControlServer(options: Options) {
       if (method === 'pair') {
         if (request.token) reject('invalid_request');
         const p = pair.parse(request.params);
-        state.grants = state.grants.filter((g) => g.expiresAt > Date.now());
+        state.grants = state.grants.filter((g) => isGrantActive(g));
         if (state.grants.length >= 64) reject('conflict');
         const expiresAt = start + p.expiresIn * 1000;
         await confirm(
           `Only approve if the CLI shows ${p.code}.\nClient: ${p.label}\nScopes: ${p.scopes.join(', ')}\nExpires: ${new Date(expiresAt).toISOString()}\nProject IDs: ${p.projectIds.join(', ') || 'none'}`,
         );
-        if (!active() || expiresAt <= Date.now()) reject('denied');
+        if (!active() || !isGrantActive({ expiresAt })) reject('denied');
         const token = randomBytes(32).toString('hex');
         grant = {
           clientId: randomUUID(),
@@ -392,6 +411,9 @@ export function createControlServer(options: Options) {
           scopes: p.scopes,
           projectIds: p.projectIds,
           expiresAt,
+          lifetime: 'finite',
+          revision: 0,
+          policy: defaultPolicy(),
           hash: hash(token).toString('hex'),
         };
         state.grants.push(grant);
@@ -413,9 +435,7 @@ export function createControlServer(options: Options) {
           ...options.batches,
           dir,
           hasGrant: (id) =>
-            state.grants.some(
-              (g) => g.clientId === id && g.expiresAt > Date.now(),
-            ),
+            state.grants.some((g) => g.clientId === id && isGrantActive(g)),
         });
         let accepted = false;
         const check = (projectId: string) => {
@@ -423,7 +443,7 @@ export function createControlServer(options: Options) {
             !stop ||
             !state.enabled ||
             !state.grants.includes(client) ||
-            client.expiresAt <= Date.now() ||
+            !isGrantActive(client) ||
             !client.projectIds.includes(projectId) ||
             (!accepted && !active())
           )
@@ -467,7 +487,13 @@ export function createControlServer(options: Options) {
       if (!grant || !request.token) reject('denied');
       const client = grant;
       let reserved = false;
+      const changesMembership =
+        method === 'project.add' ||
+        method === 'project.clone' ||
+        method === 'project.remove';
       const checkActive = () => {
+        if (changesMembership && client.revision >= Number.MAX_SAFE_INTEGER)
+          reject('conflict');
         if (
           (!reserved && !active()) ||
           !stop ||
@@ -644,17 +670,7 @@ export function createControlServer(options: Options) {
         if (stages.length) result.progress = stages;
         return result;
       };
-      const scope = chat
-        ? operationScopes[chatKey]
-        : archive
-          ? 'archive'
-          : create || method === 'workspace.open'
-            ? 'workspace'
-            : method === 'project.remove'
-              ? 'remove'
-              : params.path
-                ? 'register'
-                : 'metadata';
+      const scope = operationScopes[method as RestrictedMethod];
       if (!client.scopes.includes(scope)) reject('denied');
       const ids = client.projectIds;
       const dispatchChat = async () => {
@@ -805,10 +821,16 @@ export function createControlServer(options: Options) {
       }
       checkActive();
       target = result.projectId;
-      if (scope === 'register' && !client.projectIds.includes(target))
+      // Consent is for the reviewed project set. Invalidate open policy editors
+      // when registration or removal changes that set.
+      if (scope === 'register' && !client.projectIds.includes(target)) {
         client.projectIds.push(target);
-      if (scope === 'remove')
+        client.revision++;
+      }
+      if (scope === 'remove' && client.projectIds.includes(target)) {
         client.projectIds = client.projectIds.filter((x) => x !== target);
+        client.revision++;
+      }
       // Keep transient progress out of the durable idempotency ledger.
       entry.result =
         'workspaceId' in result ? { ...result, progress: undefined } : result;
@@ -898,11 +920,50 @@ export function createControlServer(options: Options) {
       state.grants = state.grants.filter((g) => g.clientId !== clientId);
       if (state.enabled) save();
     },
+    // Internal Desktop operations only. Pairing and the v1 socket cannot edit policy.
+    grantDetails() {
+      return state.enabled
+        ? state.grants.filter((g) => isGrantActive(g)).map(details)
+        : [];
+    },
+    updateGrant(input: unknown) {
+      const parsed = grantEdit.safeParse(input);
+      if (!parsed.success) reject('invalid_request');
+      const edit = parsed.data;
+      const now = Date.now();
+      const current = state.grants.find((g) => g.clientId === edit.clientId);
+      if (!stop || !state.enabled || !current || !isGrantActive(current, now))
+        reject('denied');
+      if (
+        current.revision !== edit.expectedRevision ||
+        current.revision >= Number.MAX_SAFE_INTEGER
+      )
+        reject('conflict');
+      const policy = edit.policy ?? current.policy;
+      if (!withinScopes(current.scopes, policy.actions)) reject('denied');
+      const next: Grant = {
+        ...current,
+        policy,
+        revision: current.revision + 1,
+        ...(edit.lifetime === undefined
+          ? {}
+          : grantDeadline(edit.lifetime, now)),
+      };
+      // Replacing the grant object invalidates outstanding identity checks. Only
+      // publish the revision after the private file was atomically replaced.
+      const candidate = {
+        ...state,
+        grants: state.grants.map((g) => (g === current ? next : g)),
+      };
+      save(candidate);
+      state = candidate;
+      return details(next);
+    },
     status() {
       return {
         enabled: state.enabled,
         clients: state.grants
-          .filter((g) => g.expiresAt > Date.now())
+          .filter((g) => isGrantActive(g))
           .map(({ clientId, label, expiresAt }) => ({
             clientId,
             label,

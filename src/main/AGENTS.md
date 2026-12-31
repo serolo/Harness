@@ -16,6 +16,12 @@ nav:workspaceVisible so a click that recreates the window survives renderer star
 
 Keep the packaged macOS listener opt-in and separate from renderer IPC. Start it after interrupted-chat recovery, close it before DB teardown and exclude E2E or alternate data roots. Keep bearer credentials out of renderer events, logs, persisted grant metadata and process arguments. Recheck grants after approval and before repository writes. Use local-only Git discovery for registration. Preserve existing checkout files on failure or archive. Keep the JSON schemas in contracts/control/v1 and Rust DTOs aligned with server validation. Run the cross-runtime commands in docs/cli/README.md.
 
+### Local control grants
+
+Treat approval preferences as a second check on an authenticated grant. They never confer scopes or project membership. Keep pairing interactive. Resolve the actual owner and setup effects before considering an action trusted. Registration can extend project membership and needs separate consent. Phase 1 stores and evaluates policy internally only. Keep all live confirmation paths until enforcement is integrated.
+
+Use the shared grant lifetime predicate everywhere, including batch recovery and status. Only explicit indefinite grants ignore the numeric expiry, which remains for older readers. Old profiles default to finite and interactive. Keep edits local, revision-checked and free of bearer credentials or digests in returned details. Never revive a revoked or expired key by editing it.
+
 ### Local control monitoring
 
 Keep observer data limited to validated metadata. Register the target before reading durable state, bind each cursor to its channel epoch, and recover evicted history with a fresh snapshot. Polling must recheck the paired client's project grant and must never acknowledge Desktop notifications or cancel work on disconnect. Creation watches use the originating client's request ledger. Keep stop and finish scoped to the exact manual turn and route saved task runs through scheduler claims.

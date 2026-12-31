@@ -88,6 +88,11 @@ export async function confirmChoices(
       ...(actions.includes('project.expand')
         ? ['New projects can inherit these permissions automatically.']
         : []),
+      ...(actions.includes('script.start')
+        ? [
+            'This key can run saved project code without another Desktop prompt.',
+          ]
+        : []),
       ...(actions.includes('chat.send') ||
       actions.includes('question.answer') ||
       actions.includes('task.run')

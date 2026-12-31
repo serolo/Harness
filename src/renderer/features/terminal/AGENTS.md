@@ -6,3 +6,7 @@
 - Reserve a script when its tab opens. Use the action ID for manual launches and the script name for workspace startup. Also check the workspace creation and archive stores for automatic lifecycle jobs. Titles and tab visibility do not identify a running script.
 - Main resolves `pty:open.actionId` against project settings. No renderer-provided command or group name is executed. Local shells omit the ID. An action PTY lives for one run, and the tab retains its output after exit. Release the reservation when the stream settles. Stop sends Ctrl+C and Rerun waits for exit before opening the next PTY.
 - Exercise the real flow with `npm run build` and `npm run test:e2e -- e2e/script-groups.spec.ts` on macOS or Linux.
+
+Remote actions use host-owned run tabs. Subscribe before fetching the initial
+snapshot and update by execution ID. Never open a second PTY for these tabs.
+Route Stop to terminal:stopScript with the workspace and execution IDs.

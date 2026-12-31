@@ -45,6 +45,13 @@ const actions = [
   ['question.answer', 'Answer questions', 'Can resume agent work.'],
   ['session.stop', 'Stop turns'],
   ['session.finish', 'Finish turns', 'May stop child services.'],
+  [
+    'script.start',
+    'Start saved scripts and groups',
+    'Can execute project code.',
+  ],
+  ['script.stop', 'Stop a saved script'],
+  ['script.stopAll', 'Stop all saved scripts in a workspace'],
   ['task.run', 'Run saved tasks', 'Can execute saved instructions.'],
   ['run.start', 'Start batches'],
   ['run.retry', 'Retry batches'],

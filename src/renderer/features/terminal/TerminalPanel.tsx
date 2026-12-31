@@ -395,6 +395,19 @@ export function TerminalPanel({
   }>();
 
   async function stopStartupRun(owner: string, runId: string): Promise<void> {
+    if (
+      useTerminalStore
+        .getState()
+        .tabsByWorkspace[owner]?.some(
+          (t) => t.startupRun?.executionId === runId,
+        )
+    ) {
+      await invoke('terminal:stopScript', {
+        workspaceId: owner,
+        executionId: runId,
+      });
+      return;
+    }
     await invoke('run:stop', { workspaceId: owner, runId });
   }
 

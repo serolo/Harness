@@ -18,6 +18,7 @@ export const grantScope = z.enum([
   'tasks',
   'run',
   'orchestrate',
+  'scripts',
 ]);
 
 // Explicit snapshots only. A future action must never inherit an old "allow all".
@@ -39,6 +40,9 @@ const action = z.enum([
   'session.stop',
   'session.finish',
   'task.run',
+  'script.start',
+  'script.stop',
+  'script.stopAll',
   'run.start',
   'run.retry',
   'run.resume',
@@ -62,6 +66,9 @@ const actionScope = {
   'question.answer': 'answer',
   'session.stop': 'stop',
   'session.finish': 'finish',
+  'script.start': 'scripts',
+  'script.stop': 'scripts',
+  'script.stopAll': 'scripts',
   'task.run': 'run',
   'run.start': 'orchestrate',
   'run.retry': 'orchestrate',
@@ -71,6 +78,8 @@ const actionScope = {
 
 // Read includes plan previews, which can be journaled but do not start a child.
 const readScope = {
+  'script.list': 'metadata',
+  'script.executions': 'metadata',
   'project.list': 'metadata',
   'project.get': 'metadata',
   'workspace.list': 'metadata',
@@ -223,6 +232,9 @@ export function rememberableAction(
     case 'question.answer':
     case 'session.stop':
     case 'session.finish':
+    case 'script.start':
+    case 'script.stop':
+    case 'script.stopAll':
     case 'task.run':
       return method;
     default:

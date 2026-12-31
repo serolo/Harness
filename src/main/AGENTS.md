@@ -55,3 +55,12 @@ Keep discovery responsive during approval and cancel pending pairing on disable 
 Registration consent covers new repositories only. Never return an existing project
 for a duplicate path unless its ID is already in the grant. The v1 pair request
 remains capped at 30 days. Only Desktop can extend it or remove the expiry.
+
+### Saved script control
+
+Resolve custom action IDs and groups from Desktop settings. Keep scripts separate
+from lifecycle setup, agents and local terminals. Recheck the project, workspace,
+idle selection, settings and grant after approval. Reserve the write immediately
+before launch or tree stop. Stop-all uses only the IDs previewed for that workspace.
+Only Desktop tabs receive PTY output. Keep external results and durable replay
+records free of output, commands and environment values.

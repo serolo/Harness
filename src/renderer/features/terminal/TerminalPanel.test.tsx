@@ -11,6 +11,7 @@ import {
 import type { TerminalActionInfo, WorkspaceStartupChunk } from '@shared/ipc';
 import { useWorkspaceArchiveStore } from '@renderer/stores/workspaceArchive';
 import { useWorkspaceCreationStore } from '@renderer/stores/workspaceCreation';
+import { showScriptTab } from './scriptTabs';
 import { TerminalPanel } from './TerminalPanel';
 import { startWorkspaceScripts } from './startWorkspaceScripts';
 import { publishProjectActionsChanged } from './projectActionUpdates';
@@ -313,6 +314,39 @@ describe('TerminalPanel', () => {
     expect(screen.getByRole('tab', { name: 'Service' })).toBeInTheDocument();
   });
 
+  it('updates the same host execution tab without launching a second PTY', async () => {
+    const api = (window as unknown as { api: ApiStub }).api;
+    const tab = {
+      workspaceId: 'ws1',
+      executionId: 'run-1',
+      actionId: apiAction.id,
+      title: 'API',
+      name: 'api',
+      status: 'running' as const,
+      exitCode: null,
+      output: 'listening',
+    };
+    showScriptTab(tab);
+    render(
+      <TerminalPanel
+        workspaceId="ws1"
+        collapsed={false}
+        onToggleCollapsed={vi.fn()}
+        onConfigureActions={vi.fn()}
+      />,
+    );
+    await screen.findByLabelText('No project actions configured');
+    expect(screen.getByLabelText('API output')).toHaveTextContent('listening');
+    fireEvent.click(screen.getByRole('button', { name: 'Stop script' }));
+    expect(api.invoke).toHaveBeenCalledWith('terminal:stopScript', {
+      workspaceId: 'ws1',
+      executionId: 'run-1',
+    });
+    act(() => showScriptTab({ ...tab, status: 'stopped', output: 'done' }));
+    expect(screen.getByLabelText('API output')).toHaveTextContent('done');
+    expect(screen.getAllByRole('tab')).toHaveLength(1);
+    expect(api.stream).not.toHaveBeenCalled();
+  });
   it('shows startup output in separate run tabs and stops the selected script', async () => {
     const api = (window as unknown as { api: ApiStub }).api;
     const { openTab } = useTerminalStore.getState();

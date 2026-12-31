@@ -1815,6 +1815,15 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
             cols: arg.cols,
             rows: arg.rows,
             actionCommand: action?.command,
+            ...(action?.kind === 'custom'
+              ? {
+                  saved: {
+                    projectId: workspace.projectId,
+                    action,
+                    remote: false,
+                  },
+                }
+              : {}),
             signal: controller.signal,
           },
           ptySink,
@@ -3152,6 +3161,18 @@ export function registerIpc(
         : await dialog.showMessageBox(options);
       return result.response === 1;
     });
+  });
+
+  handle('terminal:scriptTabs', async () => ctx.pty.scripts.tabs());
+  handle('terminal:stopScript', async (req) => {
+    if (
+      typeof req?.workspaceId !== 'string' ||
+      !req.workspaceId ||
+      typeof req.executionId !== 'string' ||
+      !/^[a-f0-9-]{36}$/i.test(req.executionId)
+    )
+      throw new AppError('invalid_input', 'Invalid script target.');
+    await ctx.pty.scripts.stop(req.workspaceId, req.executionId, true);
   });
 
   // run:stop — tree-kill a running run script (SIGTERM→SIGKILL), resolving once gone.

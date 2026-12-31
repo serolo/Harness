@@ -9,6 +9,17 @@ pub const MAX_FRAME: usize = 1024 * 1024;
 #[serde(rename_all = "lowercase")]
 pub enum Method {
     Doctor,
+    #[serde(rename = "script.list")]
+    ScriptList,
+    #[serde(rename = "script.executions")]
+    ScriptExecutions,
+    #[serde(rename = "script.start")]
+    ScriptStart,
+    #[serde(rename = "script.stop")]
+    ScriptStop,
+    #[serde(rename = "script.stopAll")]
+    ScriptStopAll,
+
     Pair,
     #[serde(rename = "project.list")]
     ProjectList,
@@ -163,6 +174,25 @@ impl Request {
             Method::ProjectClone => {
                 p.len() == 2 && valid_text(string("path")) && valid_text(string("url"))
             }
+            Method::ScriptList
+            | Method::ScriptExecutions
+            | Method::ScriptStopAll
+            | Method::ScriptStart
+            | Method::ScriptStop => {
+                project_id(string("projectId"))
+                    && project_id(string("workspaceId"))
+                    && match self.method {
+                        Method::ScriptStart => {
+                            p.len() == 3
+                                && valid_text(string("actionId"))
+                                && string("actionId").encode_utf16().count() <= 512
+                        }
+                        Method::ScriptStop => {
+                            p.len() == 3 && valid_execution_id(string("executionId"))
+                        }
+                        _ => p.len() == 2,
+                    }
+            }
             Method::WorkspaceList => p.len() == 1 && project_id(string("projectId")),
             Method::WorkspaceGet | Method::WorkspaceOpen | Method::WorkspaceArchive => {
                 p.len() == 2 && project_id(string("projectId")) && project_id(string("workspaceId"))
@@ -278,7 +308,7 @@ impl Request {
                         .and_then(Value::as_u64)
                         .is_some_and(|s| (60..=2592000).contains(&s))
                     && p.get("scopes").and_then(Value::as_array).is_some_and(|a| {
-                        (1..=17).contains(&a.len())
+                        (1..=18).contains(&a.len())
                             && a.iter().all(|x| {
                                 matches!(
                                     x.as_str(),
@@ -300,6 +330,7 @@ impl Request {
                                             | "tasks"
                                             | "run"
                                             | "orchestrate"
+                                            | "scripts"
                                     )
                                 )
                             })
@@ -569,4 +600,105 @@ pub fn valid_question_id(value: &str) -> bool {
         && digest
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn valid_execution_id(s: &str) -> bool {
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit() && !b.is_ascii_uppercase()
+            }
+        })
+}
+
+pub fn valid_script_response(request: &Request, data: &Value) -> bool {
+    let Some(root) = data.as_object() else {
+        return false;
+    };
+    let text = |v: &Value| {
+        v.as_str()
+            .is_some_and(|s| valid_text(s) && s.encode_utf16().count() <= 512)
+    };
+    let action = |v: &Value, n| {
+        v.as_object().is_some_and(|o| o.len() == n) && text(&v["actionId"]) && text(&v["name"])
+    };
+    let id = |v: &Value| v.as_str().is_some_and(valid_execution_id);
+    match request.method {
+        Method::ScriptList => {
+            root.len() == 2
+                && data["actions"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().all(|v| action(v, 2)))
+                && data["groups"].as_array().is_some_and(|a| {
+                    a.iter().all(|v| {
+                        action(v, 3) && v["members"].as_array().is_some_and(|m| m.iter().all(text))
+                    })
+                })
+        }
+        Method::ScriptExecutions => {
+            root.len() == 1
+                && data["executions"].as_array().is_some_and(|a| {
+                    a.iter().all(|v| {
+                        action(v, 5)
+                            && id(&v["executionId"])
+                            && matches!(
+                                v["status"].as_str(),
+                                Some("running" | "exited" | "failed" | "stopped")
+                            )
+                            && v.get("exitCode").is_some_and(|c| c.is_null() || c.is_i64())
+                    })
+                })
+        }
+        Method::ScriptStart | Method::ScriptStop | Method::ScriptStopAll => {
+            root.len() == 1
+                && data["executionIds"].as_array().is_some_and(|a| {
+                    a.len() <= 16384
+                        && a.iter().all(id)
+                        && match request.method {
+                            Method::ScriptStop => {
+                                a.len() == 1 && a[0] == request.params["executionId"]
+                            }
+                            Method::ScriptStart => !a.is_empty(),
+                            _ => true,
+                        }
+                })
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod script_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn scripts_reject_command_overrides_and_mismatched_stops() {
+        let mut request = Request {
+            version: VERSION,
+            request_id: "retry".into(),
+            method: Method::ScriptStart,
+            params: json!({"projectId":"p","workspaceId":"w","actionId":"group:dev"}),
+            token: None,
+        };
+        assert!(request.validate());
+        request.params["command"] = json!("no");
+        assert!(!request.validate());
+        request.method = Method::ScriptStop;
+        let id = "01911111-1234-7000-8111-000000000001";
+        request.params = json!({"projectId":"p","workspaceId":"w","executionId":id});
+        assert!(request.validate());
+        assert!(valid_script_response(
+            &request,
+            &json!({"executionIds":[id]})
+        ));
+        assert!(!valid_script_response(
+            &request,
+            &json!({"executionIds":["01911111-1234-7000-8111-000000000002"]})
+        ));
+        request.params["executionId"] = json!("1234");
+        assert!(!request.validate());
+    }
 }

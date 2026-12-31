@@ -94,12 +94,14 @@ import { PricingService } from './billing/pricing';
 import { SecretStore } from './integrations/secrets';
 import { PrWorkflow } from './integrations/github/pr';
 import { IntegrationsRepo } from './db/repos/integrations';
+import { ScriptExecutions } from './pty/scripts';
 import { Monitor } from './control/monitor';
 import { desktopBatches } from './control/desktopBatches';
 import { createSessionOperations, sessionSnapshot } from './control/sessionOps';
 import { createQuestionOperations } from './control/questions';
 import { chatHub } from './control/chatHub';
 import { createChatOperations } from './control/chats';
+import { controlScripts } from './control/scripts';
 import { controlWorkspaces } from './control/workspaces';
 import { desktopControl } from './control/desktop';
 import { controlProjects } from './control/projects';
@@ -114,6 +116,7 @@ import type { AppContext } from './context';
 import {
   consumeDevelopmentResetRequest,
   registerIpc,
+  settingsForProject,
   removeInactiveProject,
   nextProjectDirectoryName,
   focusRefreshWorkspaceIds,
@@ -833,7 +836,10 @@ async function createAppContext(): Promise<AppContext> {
   });
 
   // The shared PTY service; also adapts to raw-terminal harness spawners.
-  const pty = new PtyService(processRegistry);
+  const pty = new PtyService(
+    processRegistry,
+    new ScriptExecutions((tab) => emit('terminal:scriptTab', tab)),
+  );
   const rawPtySpawner: RawPtySpawner = {
     bidirectional: true,
     spawn: (options) => pty.spawnRaw(options),
@@ -1304,6 +1310,7 @@ if (!gotSingleInstanceLock) {
                   createWindow())
                 : undefined,
             {
+              scripts: controlScripts(ctx, settingsForProject),
               chats,
               actions: createSessionOperations(ctx),
               batches: desktopBatches(ctx),

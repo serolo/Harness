@@ -39,6 +39,34 @@ harness workspace archive "$WORKSPACE_ID" --project "$PROJECT_ID" --timeout 90
 - Creation waits by default with a 660-second timeout. Use `--jsonl` for bounded progress and the final result or `--json` for the final result alone. If setup stops after creation, inspect the returned workspace ID and remediation in Desktop. Reusing the request ID avoids replaying setup.
 - Archive requires separate archive access and setup access for configured archive scripts. Check the dirty paths, processes and removal target in Desktop before approving. Approval expires after 60 seconds. After a denial or a stale preview, retry with the same request ID to see a fresh preview. If the archive already started and returns `outcome_unknown`, inspect the workspace before taking any further action. The project checkout is retained.
 
+## Saved workspace scripts
+
+Use a grant for the owning project. The `metadata` scope allows discovery and observation. The separate `scripts` scope allows requests to start and stop actions. Desktop asks before each write by default. Automatic approval of `script.start` permits running project code across the key’s granted projects, including future changes to saved commands. Review the project and its checkout before approving. The two stop permissions are independent.
+
+| CLI under `harness script` | MCP tool | v1 method | Additional argument |
+| --- | --- | --- | --- |
+| `list` | `list_scripts` | `script.list` | |
+| `start` | `start_script` | `script.start` | `--action` / `actionId` |
+| `executions` | `list_script_executions` | `script.executions` | |
+| `stop` | `stop_script` | `script.stop` | `--execution` / `executionId` |
+| `stop-all` | `stop_all_scripts` | `script.stopAll` | |
+
+Every call requires both `--project` and `--workspace` (MCP `projectId` and `workspaceId`). Use `harness doctor --automation --json` to check availability. Copy the exact `actionId` from `actions` or `groups`. Group `members` are action IDs in project order.
+
+```sh
+harness script list --project "$PROJECT_ID" --workspace "$WORKSPACE_ID" --json
+harness script start --project "$PROJECT_ID" --workspace "$WORKSPACE_ID" --action "$ACTION_ID" --request-id start-1 --json
+harness script executions --project "$PROJECT_ID" --workspace "$WORKSPACE_ID" --json
+harness script stop --project "$PROJECT_ID" --workspace "$WORKSPACE_ID" --execution "$EXECUTION_ID" --request-id stop-1 --json
+harness script stop-all --project "$PROJECT_ID" --workspace "$WORKSPACE_ID" --request-id stop-all-1 --json
+```
+
+Start returns `executionIds` without waiting for completion. Desktop runs saved custom actions in the workspace checkout with the project environment. Groups need two configured members and start idle members concurrently in independent PTYs, regardless of managed `run_mode`. A start accepts up to 100 idle members. A fully busy selection returns `conflict`. Setup, archive, agent sessions and arbitrary commands are excluded.
+
+Poll `executions` for `running`, `exited`, `failed` or `stopped` and `exitCode` (null until available or for signal termination). Desktop tracks manual and remote custom terminal actions, retaining the latest 100 completions across the session. Remote runs appear in Desktop run tabs with bounded output. External responses omit output, commands and environment. Creation-time startup jobs remain under their existing lifecycle controls.
+
+Stop targets an execution tree. Stop-all targets the running custom actions captured for approval in that workspace, including manual runs. Reuse the same request ID and arguments across CLI and MCP (`requestId`) for a retry. A timeout does not cancel accepted work. Inspect executions after `outcome_unknown` before issuing a new request. The seven-day request ledger can outlive the Desktop session.
+
 ## Desktop approval behavior
 
 CLI and MCP connections using the same key share one Desktop approval policy. Pairing always requires confirmation. Existing and newly paired keys default to asking for each write. Neither client can change its own permissions.
@@ -189,7 +217,8 @@ For clients using the mcpServers configuration format, replace the example path 
 
 | Grant | Tools |
 | --- | --- |
-| `metadata` | `list_projects`, `list_workspaces`, `list_chats`, `get_turn` |
+| `metadata` | `list_projects`, `list_workspaces`, `list_chats`, `get_turn`, `list_scripts`, `list_script_executions` |
+| `scripts` | `start_script`, `stop_script`, `stop_all_scripts` |
 | `register` | `add_project` |
 | `workspace` | `create_workspace` (setup scripts also require `setup`) |
 | `chat` | `create_chat`, `rename_chat` |

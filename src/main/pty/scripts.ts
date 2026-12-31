@@ -25,7 +25,60 @@ interface Execution {
 export class ScriptExecutions {
   private completed: string[] = [];
   private runs = new Map<string, Execution>();
-  constructor(private emit: (tab: ScriptTab) => void = () => {}) {}
+  private readonly startup = new Map<string, Set<string>>();
+  private closing = false;
+  constructor(
+    private emit: (tab: ScriptTab) => void = () => {},
+    private evict: (
+      tab: Pick<ScriptTab, 'workspaceId' | 'executionId'>,
+    ) => void = () => {},
+  ) {}
+
+  startupBusy(workspaceId: string, name: string) {
+    return this.startup.get(workspaceId)?.has(name) ?? false;
+  }
+
+  // Startup resolves by name. PTY-to-PTY exclusion stays keyed by action ID
+  // because legacy projects can contain multiple actions with the same name.
+  reserveStartup(workspaceId: string, names: readonly string[]) {
+    const pending = new Set(names);
+    const assertFree = (name: string) => {
+      if (
+        this.closing ||
+        [...this.runs.values()].some(
+          ({ tab }) =>
+            tab.workspaceId === workspaceId &&
+            tab.name === name &&
+            tab.status === 'running',
+        )
+      )
+        throw new AppError('conflict', 'Startup action is already running.');
+    };
+    for (const name of pending) {
+      assertFree(name);
+      if (this.startupBusy(workspaceId, name))
+        throw new AppError('conflict', 'Startup action already reserved.');
+    }
+    const busy = this.startup.get(workspaceId) ?? new Set<string>();
+    if (pending.size) this.startup.set(workspaceId, busy);
+    for (const name of pending) busy.add(name);
+    const release = (name: string) => {
+      if (!pending.delete(name)) return;
+      busy.delete(name);
+      if (!busy.size) this.startup.delete(workspaceId);
+    };
+    return {
+      check: (name: string) => {
+        if (!pending.has(name))
+          throw new AppError('conflict', 'Startup reservation lost.');
+        assertFree(name);
+      },
+      release,
+      cancel: () => {
+        for (const name of pending) release(name);
+      },
+    };
+  }
 
   tabs() {
     return [...this.runs.values()]
@@ -45,11 +98,13 @@ export class ScriptExecutions {
         exitCode,
       }));
   }
-  assertIdle(workspaceId: string, actionId: string) {
+  assertIdle(workspaceId: string, action: TerminalActionInfo) {
+    if (this.closing || this.startupBusy(workspaceId, action.scriptName!))
+      throw new AppError('conflict', 'Script unavailable for terminal launch.');
     for (const { tab } of this.runs.values())
       if (
         tab.workspaceId === workspaceId &&
-        tab.actionId === actionId &&
+        tab.actionId === action.id &&
         tab.status === 'running'
       )
         throw new AppError('conflict', 'Script already running.');
@@ -108,7 +163,13 @@ export class ScriptExecutions {
   ) {
     run.tab.status = status;
     this.completed.push(run.tab.executionId);
-    if (this.completed.length > 100) this.runs.delete(this.completed.shift()!);
+    if (this.completed.length > 100) {
+      const executionId = this.completed.shift()!;
+      const expired = this.runs.get(executionId);
+      this.runs.delete(executionId);
+      if (expired?.remote)
+        this.evict({ workspaceId: expired.tab.workspaceId, executionId });
+    }
     run.publish();
   }
   // The registry removes handles before awaiting teardown. Archive must also
@@ -119,6 +180,15 @@ export class ScriptExecutions {
     );
     await Promise.all(
       pending.map(({ tab }) => this.stop(workspaceId, tab.executionId)),
+    );
+  }
+
+  drainAll() {
+    this.closing = true;
+    return Promise.allSettled(
+      [...this.runs.values()]
+        .filter(({ tab }) => tab.status === 'running')
+        .map(({ tab }) => this.stop(tab.workspaceId, tab.executionId)),
     );
   }
 

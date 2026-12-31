@@ -86,3 +86,34 @@ git diff --check
 Rust fmt, Clippy, all 34 tests and both build commands passed. An intermediate lint check flagged a constant loop condition in ScriptTree. The loop now has an explicit time bound and the lint rerun passed.
 
 Both npm run check and the full gate passed with 2,585 tests passing and 18 skipped. The isolated Playwright group case passed. The full gate returned zero, including dispatch isolation and dependency verification. The advisory audit repeated the prior 49 findings (23 moderate, 19 high, 7 critical). The final post-rebuild control suite passed 226 tests across 16 files, including the real CLI and MCP fixture. No live pairing or external changes were made.
+
+## Second review verification on 59e2aeb
+
+The local origin/main base c5e9dae (0.0.20) is an ancestor. The five new cases reproduced all four findings before the fix (5 failed, 13 passed, 1 skipped). The focused rerun passed 31 tests. Expanded coverage passed 549 tests with 3 skipped. The commands below ran sequentially with Node v22.24.0. The HOME path file points to the isolated test home /tmp/seb2-home-59120.
+
+```sh
+export PATH="$HOME/.nvm/versions/node/v22.24.0/bin:$PATH"
+# Regression reproduction before the fixes
+HOME=$(cat /tmp/seb2-home-path) node scripts/vitest-electron.mjs run src/main/control/scripts.test.ts src/renderer/features/terminal/scriptTabs.test.ts
+# Focused check after the fixes
+HOME=$(cat /tmp/seb2-home-path) HARNESS_TEST_CLI="$PWD/crates/target/debug/harness" node scripts/vitest-electron.mjs run src/main/control/scripts.test.ts src/renderer/features/terminal/scriptTabs.test.ts src/main/workspace/setupSteps.test.ts src/main/process/registry.test.ts
+# Expanded checks after adding cleanup and reconciliation assertions
+node_modules/.bin/prettier --write $(git ls-files -mo --exclude-standard |grep -E '\.ts$')
+node_modules/.bin/tsc -b
+node_modules/.bin/eslint $(git ls-files -mo --exclude-standard |grep -E '\.ts$')
+HOME=$(cat /tmp/seb2-home-path) HARNESS_TEST_CLI="$PWD/crates/target/debug/harness" node scripts/vitest-electron.mjs run src/main/control src/main/pty src/main/process src/main/shutdown.test.ts src/main/workspace src/main/ipc src/renderer/features/terminal src/renderer/features/sidebar/Sidebar.test.tsx
+(cd crates && cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked && cargo build --workspace --locked && cargo build --locked --bin harness)
+(
+  export HOME=$(cat /tmp/seb2-home-path)
+  npm run check
+  npm run test:e2e -- e2e/script-groups.spec.ts
+  bash ci/harness-gates.sh
+  HARNESS_TEST_CLI="$PWD/crates/target/debug/harness" node scripts/vitest-electron.mjs run src/main/control
+)
+git diff --check
+git diff --cached --check
+```
+
+TypeScript, lint, Rust formatting and Clippy passed. All 34 Rust tests and both builds passed. The npm check and repository gate each passed with 2,590 tests passing and 18 skipped. Playwright passed the script-group case. Dispatch isolation and dependency verification passed. The advisory audit reported 49 vulnerabilities (23 moderate, 19 high, 7 critical). The post-rebuild control suite passed all 229 tests, including the compiled CLI and stdio MCP smoke test with one disposable grant. The smoke test checks discovery, shared request replay, matching observations, single stop and workspace stop-all.
+
+Verification used isolated fixtures on macOS. No installed application permissions, live pairing, live workspace or user settings were used or modified. Windows shutdown and signed application behavior remain unverified. Human security review is still required.

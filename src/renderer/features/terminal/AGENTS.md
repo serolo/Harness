@@ -10,3 +10,9 @@
 Remote actions use host-owned run tabs. Subscribe before fetching the initial
 snapshot and update by execution ID. Never open a second PTY for these tabs.
 Route Stop to terminal:stopScript with the workspace and execution IDs.
+
+Match custom actions by action ID. Only creation-time startup runs without
+an execution ID use name matching. Subscribe to terminal:scriptEvicted before
+loading the snapshot. Drop the matching completed remote tab and its output,
+preserving live, manual and startup tabs. Events take precedence over a stale
+snapshot, including eviction events.

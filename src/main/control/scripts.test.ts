@@ -15,7 +15,8 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import type { AppContext } from '../context';
 import { WorkspaceManager, type WorkspaceManagerDeps } from '../workspace';
 import { PtyService } from '../pty';
-import { ProcessRegistry } from '../process';
+import { runSetupSteps, resolveSetupSteps } from '../workspace/setupSteps';
+import { ProcessRegistry, ProcessRunner, type RunHandlers } from '../process';
 import { ScriptExecutions } from '../pty/scripts';
 import { controlScripts } from './scripts';
 import { createControlServer } from './server';
@@ -30,8 +31,10 @@ describe.skipIf(process.platform === 'win32')('saved workspace scripts', () => {
     server: ReturnType<typeof createControlServer>;
   const stopWorkspace = vi.fn(async () => {});
   let manager: WorkspaceManager;
+  let registry: ProcessRegistry;
   const approve = vi.fn(async () => true);
   const events = vi.fn();
+  const evictions = vi.fn();
   const ids = { projectId: 'p', workspaceId: 'a' };
   const start = { ...ids, actionId: 'custom:0:api' };
   const run = [
@@ -78,7 +81,8 @@ describe.skipIf(process.platform === 'win32')('saved workspace scripts', () => {
     home = realpathSync(mkdtempSync('/tmp/seb-'));
     dir = join(home, '.harness', 'control');
     for (const id of ['a', 'b']) mkdirSync(join(home, id));
-    pty = new PtyService(new ProcessRegistry(), new ScriptExecutions(events));
+    registry = new ProcessRegistry(new ScriptExecutions(events, evictions));
+    pty = new PtyService(registry);
     manager = new WorkspaceManager({
       repos: {
         workspaces: {
@@ -101,7 +105,7 @@ describe.skipIf(process.platform === 'win32')('saved workspace scripts', () => {
     } as unknown as WorkspaceManagerDeps);
     const ctx = {
       pty,
-      process: { listRunning: () => [] },
+      process: new ProcessRunner(registry, async () => {}),
       workspaces: manager,
     } as unknown as AppContext;
     const settings = async () => ({
@@ -266,6 +270,10 @@ describe.skipIf(process.platform === 'win32')('saved workspace scripts', () => {
     expect(ids).toHaveLength(100);
     expect(ids).toContain('0');
     expect(ids).not.toContain('1');
+    expect(evictions).toHaveBeenCalledWith({
+      workspaceId: 'a',
+      executionId: '1',
+    });
   });
   it('waits for a TERM-resistant child after its shell exits', async () => {
     run.push({
@@ -297,6 +305,159 @@ describe.skipIf(process.platform === 'win32')('saved workspace scripts', () => {
     } finally {
       run.pop();
     }
+  });
+  it('joins orphaned script stops across workspaces on shutdown', async () => {
+    run.push({
+      name: 'stubborn',
+      command: `trap 'exit 0' TERM; (trap '' TERM HUP; echo ready; exec sleep 12) & echo worker=$!; wait`,
+    });
+    const stops: Promise<void>[] = [];
+    try {
+      for (const workspaceId of ['a', 'b'])
+        expect(
+          (
+            await request(
+              'script.start',
+              { ...ids, workspaceId, actionId: 'custom:0:stubborn' },
+              workspaceId,
+            )
+          ).ok,
+        ).toBe(true);
+      await vi.waitFor(() =>
+        expect(
+          pty.scripts
+            .tabs()
+            .filter(
+              (t) => t.output.includes('ready') && t.output.includes('worker='),
+            ),
+        ).toHaveLength(2),
+      );
+      const pids = pty.scripts
+        .tabs()
+        .map((t) => Number(t.output.match(/worker=(\d+)/)?.[1]));
+      for (const t of pty.scripts.tabs())
+        stops.push(pty.scripts.stop(t.workspaceId, t.executionId));
+      await vi.waitFor(() => expect(registry.list()).toHaveLength(0));
+      for (const pid of pids) {
+        expect(pid).toBeGreaterThan(1);
+        expect(() => process.kill(pid, 0)).not.toThrow();
+      }
+      const quitting = registry.killAll();
+      expect(() => registry.scripts.reserveStartup('a', ['api'])).toThrow();
+      await quitting;
+      for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow();
+      expect(pty.scripts.tabs().map((t) => t.status)).toEqual([
+        'stopped',
+        'stopped',
+      ]);
+    } finally {
+      await Promise.allSettled(stops);
+      run.pop();
+    }
+  });
+  async function beginStartup() {
+    const workspace = await manager.get('a');
+    const steps = resolveSetupSteps(
+      [
+        { scriptName: 'ok', waitFor: 'exit' },
+        { scriptName: 'api', waitFor: 'exit' },
+      ],
+      run,
+    );
+    let finish!: () => void;
+    const launch = vi.fn(
+      async ({ name }: { name: string }, handlers: RunHandlers) => {
+        if (name === 'ok') finish = () => handlers.onExit(0, 1);
+        else handlers.onExit(0, 1);
+        return name;
+      },
+    );
+    const done = runSetupSteps(
+      { registry, start: launch },
+      workspace!,
+      steps,
+      { PATH: '/bin:/usr/bin' },
+      new AbortController().signal,
+      () => {},
+    );
+    await vi.waitFor(() => expect(launch).toHaveBeenCalledOnce());
+    return async () => {
+      finish();
+      await done;
+      expect(launch).toHaveBeenCalledTimes(2);
+    };
+  }
+  it('reserves later startup steps against individual, group and direct PTY starts', async () => {
+    const finish = await beginStartup();
+    try {
+      expect((await request('script.start', start)).error?.code).toBe(
+        'conflict',
+      );
+      const group = await request(
+        'script.start',
+        { ...ids, actionId: 'group:stack' },
+        'group',
+      );
+      expect(group.data.executionIds).toHaveLength(1);
+      expect(pty.scripts.tabs().map((t) => t.name)).toEqual(['web']);
+      await expect(
+        pty.spawn(
+          {
+            workspaceId: 'a',
+            cwd: home,
+            saved: {
+              remote: false,
+              projectId: 'p',
+              action: {
+                kind: 'custom',
+                id: start.actionId,
+                title: 'API',
+                scriptName: 'api',
+                command: 'exit 0',
+              },
+            },
+          },
+          { push: vi.fn(), end: vi.fn(), error: vi.fn() },
+        ),
+      ).rejects.toMatchObject({ code: 'conflict' });
+      expect(
+        (await request('script.start', { ...start, workspaceId: 'b' }, 'other'))
+          .ok,
+      ).toBe(true);
+    } finally {
+      await finish();
+    }
+    expect((await request('script.start', start)).ok).toBe(true);
+  });
+  it('rechecks startup reservations after approval and prevents reverse-order collisions', async () => {
+    let finish!: () => Promise<void>;
+    approve.mockImplementationOnce(async () => {
+      finish = await beginStartup();
+      return true;
+    });
+    try {
+      expect((await request('script.start', start)).error?.code).toBe(
+        'conflict',
+      );
+    } finally {
+      await finish();
+    }
+    expect((await request('script.start', start)).ok).toBe(true);
+    const launch = vi.fn(async (_spec: unknown, h: RunHandlers) => {
+      h.onExit(0, 1);
+      return 'api';
+    });
+    await expect(
+      runSetupSteps(
+        { registry, start: launch },
+        (await manager.get('a'))!,
+        resolveSetupSteps([{ scriptName: 'api', waitFor: 'exit' }], run),
+        { PATH: '/bin:/usr/bin' },
+        new AbortController().signal,
+        vi.fn(),
+      ),
+    ).rejects.toMatchObject({ code: 'conflict' });
+    expect(launch).not.toHaveBeenCalled();
   });
   it('includes manual actions in busy selection and scoped stops', async () => {
     const action = {

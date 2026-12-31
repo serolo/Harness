@@ -14,7 +14,7 @@
 // a handle in the shared ProcessRegistry and every exit/kill DEREGISTERS it — a leaked
 // PTY would survive window close (README §7.4).
 
-import { ScriptExecutions, type SavedAction } from './scripts';
+import type { SavedAction } from './scripts';
 import { v7 as uuidv7 } from 'uuid';
 
 import type { StreamSink } from '@shared/ipc';
@@ -102,10 +102,11 @@ export class PtyService {
   private readonly ptys = new Map<string, IPtyProcess>();
   private readonly actionPtys = new Set<string>();
 
-  constructor(
-    private readonly registry: ProcessRegistry,
-    readonly scripts = new ScriptExecutions(),
-  ) {}
+  constructor(private readonly registry: ProcessRegistry) {}
+
+  get scripts() {
+    return this.registry.scripts;
+  }
 
   /** Resolve the native binding before the approval snapshot is revalidated. */
   async prepareActions(): Promise<void> {
@@ -148,7 +149,7 @@ export class PtyService {
     const id = uuidv7();
 
     if (options.saved)
-      this.scripts.assertIdle(options.workspaceId, options.saved.action.id);
+      this.scripts.assertIdle(options.workspaceId, options.saved.action);
     const proc = nodePty.spawn(shell, args, {
       name: 'xterm-color',
       cwd: options.cwd,

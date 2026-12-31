@@ -15,3 +15,8 @@ recheck their identity through escalation. A shell exit may leave live workers.
 Keep the script busy until the terminal exit and descendant cleanup are both
 confirmed. Archive joins outstanding stops even if the registry already removed
 the leader. Evict the oldest completion, regardless of launch order.
+
+Use the shared ProcessRegistry.scripts for all saved PTYs. Check startup
+reservations immediately before native spawn. On quit, killAll closes script
+admission and joins every tracked stop across workspaces, even after the PTY
+handle disappears. Do not infer descendant cleanup from the handle count.

@@ -410,16 +410,17 @@ async function createAppContext(): Promise<AppContext> {
 
   // ProcessRegistry is shared: the runner owns it (`.registry`) and PtyService registers
   // its children into the SAME one, so archive + quit tree-kill runs AND terminals.
-  const processRegistry = new ProcessRegistry();
-
-  // Phase 3: tree-kill the workspace's process group BEFORE its worktree is force-removed
-  // (archive) — routes the Phase-1 stop hook through the shared registry.
-  const scriptExecutions = new ScriptExecutions((tab) =>
-    emit('terminal:scriptTab', tab),
+  const processRegistry = new ProcessRegistry(
+    new ScriptExecutions(
+      (tab) => emit('terminal:scriptTab', tab),
+      (tab) => emit('terminal:scriptEvicted', tab),
+    ),
   );
+
+  // Also join script trees whose PTY leader already exited.
   const stopWorkspaceProcesses = async (id: string): Promise<void> => {
     await processRegistry.stopWorkspace(id);
-    await scriptExecutions.drainWorkspace(id);
+    await processRegistry.scripts.drainWorkspace(id);
   };
 
   const workspaces = new WorkspaceManager({
@@ -841,7 +842,7 @@ async function createAppContext(): Promise<AppContext> {
   });
 
   // The shared PTY service; also adapts to raw-terminal harness spawners.
-  const pty = new PtyService(processRegistry, scriptExecutions);
+  const pty = new PtyService(processRegistry);
   const rawPtySpawner: RawPtySpawner = {
     bidirectional: true,
     spawn: (options) => pty.spawnRaw(options),

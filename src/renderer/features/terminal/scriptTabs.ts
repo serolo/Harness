@@ -35,6 +35,14 @@ export function showScriptTab(tab: ScriptTab) {
     });
 }
 
+function discardCompleted(workspaceId: string, executionId: string) {
+  const store = useTerminalStore.getState();
+  const tab = store.tabsByWorkspace[workspaceId]?.find(
+    (t) => t.startupRun?.executionId === executionId,
+  );
+  if (tab && !tab.startupRun?.runId) store.closeTab(workspaceId, tab.id);
+}
+
 export function listenScriptTabs() {
   let loading = true;
   const updated = new Set<string>();
@@ -42,11 +50,29 @@ export function listenScriptTabs() {
     if (loading) updated.add(tab.executionId);
     showScriptTab(tab);
   });
+  const offEviction = onEvent(
+    'terminal:scriptEvicted',
+    ({ workspaceId, executionId }) => {
+      if (loading) updated.add(executionId);
+      discardCompleted(workspaceId, executionId);
+    },
+  );
   void invoke('terminal:scriptTabs', undefined)
     .then((tabs) => {
-      if (loading)
-        for (const tab of tabs)
-          if (!updated.has(tab.executionId)) showScriptTab(tab);
+      if (!loading) return;
+      // Reconcile any evictions missed while the listener was unmounted.
+      const retained = new Set(tabs.map((t) => t.executionId));
+      for (const [workspaceId, local] of Object.entries(
+        useTerminalStore.getState().tabsByWorkspace,
+      )) {
+        for (const tab of local) {
+          const id = tab.startupRun?.executionId;
+          if (id && !updated.has(id) && !retained.has(id))
+            discardCompleted(workspaceId, id);
+        }
+      }
+      for (const tab of tabs)
+        if (!updated.has(tab.executionId)) showScriptTab(tab);
     })
     .catch(() => {})
     .finally(() => {
@@ -56,5 +82,6 @@ export function listenScriptTabs() {
   return () => {
     loading = false;
     off();
+    offEviction();
   };
 }

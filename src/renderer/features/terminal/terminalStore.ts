@@ -85,6 +85,7 @@ export function runningAction(
         tab.startupRun?.runId) &&
       (tab.actionId === actionId ||
         (tab.startupRun &&
+          tab.startupRun.executionId === undefined &&
           scriptName !== undefined &&
           tab.scriptName === scriptName)),
   );

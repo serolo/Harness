@@ -25,3 +25,14 @@ Each finding was reproduced in a failing regression test before the fix. The foc
 - **P2 retention** — a completion queue evicts the first completion after 101 exits. The earliest launch finishing last remains visible.
 
 Human security review remains required for archive admission, process identity and signal targeting, and the new Desktop IPC guards. Process snapshots cannot guarantee capture of a daemon detached before observation. The verification used isolated test data only.
+
+## Second review follow-up on 59e2aeb
+
+Five regression cases failed on the reviewed implementation. All four findings were reproduced.
+
+- **Shutdown**. ProcessRegistry.killAll closes saved-script admission and joins the shared tracker across workspaces. The regression checks two live TERM-resistant child PIDs after both PTY handles disappear and checks both are gone before shutdown returns.
+- **Startup admission**. runSetupSteps reserves the entire selection synchronously and rechecks each launch. Control consults reservations in preview and after approval. Desktop checks at native spawn. Tests cover partial group admission, workspace independence, reverse ordering, a reservation acquired during approval, port readiness and failure cleanup.
+- **Retention**. The host emits only the workspace and execution IDs on remote eviction. The renderer drops completed remote output and reconciles missed events. A delayed snapshot cannot restore an evicted tab. Tests preserve manual, running and startup tabs.
+- **Identity**. Custom PTYs match by stable action ID. Name fallback applies only to startup tabs without execution IDs. Tests use two different IDs with the same script name.
+
+The shared IPC change appends one event. Authorization, approval and request replay checks remain in place. Named human security review remains open for process ownership, shutdown, admission races, IPC and the scoped script controls. This follow-up does not substitute for that review.

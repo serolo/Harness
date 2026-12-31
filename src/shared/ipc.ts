@@ -1613,3 +1613,6 @@ export interface Commands {
 export interface Events {
   'terminal:scriptTab': ScriptTab;
 }
+export interface Events {
+  'terminal:scriptEvicted': Pick<ScriptTab, 'workspaceId' | 'executionId'>;
+}

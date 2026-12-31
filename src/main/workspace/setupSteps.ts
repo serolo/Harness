@@ -99,16 +99,22 @@ export async function runSetupSteps(
   if (!cwd)
     throw new AppError('conflict', 'Workspace checkout is unavailable.');
   signal.throwIfAborted();
-  const settingsEnv = steps.length
-    ? await withLoginPath(configuredEnv)
-    : configuredEnv;
-  const env = buildEnv({
-    worktreePath: cwd,
-    name: workspace.name,
-    settingsEnv,
-  });
-
+  // Reserve the entire selection before login PATH resolution and before the
+  // first command. A port-ready server owns its name until its actual exit.
+  const reservation = runner.registry.scripts.reserveStartup(
+    workspace.id,
+    steps.map((s) => s.scriptName),
+  );
   try {
+    const settingsEnv = steps.length
+      ? await withLoginPath(configuredEnv)
+      : configuredEnv;
+    const env = buildEnv({
+      worktreePath: cwd,
+      name: workspace.name,
+      settingsEnv,
+    });
+
     for (const step of steps) {
       signal.throwIfAborted();
       const { scriptName, command, port } = step;
@@ -121,6 +127,7 @@ export async function runSetupSteps(
       }
       signal.throwIfAborted();
       let exitCode: number | null | undefined;
+      reservation.check(scriptName);
       const runId = await runner.start(
         {
           workspaceId: workspace.id,
@@ -139,6 +146,7 @@ export async function runSetupSteps(
               chunk: stripVTControlCharacters(chunk),
             }),
           onExit: (code) => {
+            reservation.release(scriptName);
             exitCode = code;
             emit({ kind: 'exit', scriptName, code });
           },
@@ -189,6 +197,7 @@ export async function runSetupSteps(
     await Promise.allSettled(
       started.map((runId) => runner.registry.stop(runId)),
     );
+    reservation.cancel();
     throw error;
   }
 }

@@ -120,6 +120,7 @@ export function controlScripts(
       const idle = selected.filter(
         (a) =>
           !busy.some((r) => r.actionId === a.id) &&
+          !runs.startupBusy(workspaceId, a.scriptName!) &&
           !startup.some((r) => r.scriptName === a.scriptName),
       );
       return { directory, catalog, env: config.env, selected, idle };

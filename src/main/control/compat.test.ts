@@ -71,7 +71,8 @@ describe.skipIf(process.platform === 'win32')(
       ) => {
         if (
           method === 'workspace.archive' ||
-          (method === 'workspace.create' && params.pr)
+          (method === 'workspace.create' &&
+            (params.pr || !Array.isArray(params.setup) || params.setup.length))
         ) {
           await confirm(
             'Resolved preview',
@@ -817,11 +818,14 @@ describe.skipIf(process.platform === 'win32')(
           _method,
           _params,
           _check,
-          _approve,
+          preview,
           _progress,
           _allowSetup,
           checkpoint,
+          begin,
         ) => {
+          await preview('Default setup: run');
+          begin?.();
           checkpoint!('w1', 'Feature');
           throw new Error('simulated interruption');
         },

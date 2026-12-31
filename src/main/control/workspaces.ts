@@ -10,6 +10,7 @@ import { AppError } from '@shared/errors';
 import type { WorkspaceJiraIssue } from '@shared/jira';
 import type { AppContext } from '../context';
 import { assertNoGitFilters, gitExeca, withRestrictedGit } from '../git';
+import { previewProjectSettings } from '../settings/projectStore';
 import { ProjectsRepo } from '../db/repos/projects';
 import { resolveCliPullRequest, settingsForProject } from '../ipc/register';
 import { resolveSetupSteps, runSetupSteps } from '../workspace/setupSteps';
@@ -75,15 +76,42 @@ async function create(
         ? { scriptName, waitFor: 'port', port: readyPort }
         : { scriptName, waitFor: 'exit' },
   );
-  const settings =
-    setupSteps?.length || (pr !== undefined && !skipSetup)
-      ? await settingsForProject(ctx, projectId)
-      : undefined;
+  const settings = skipSetup
+    ? undefined
+    : await previewProjectSettings(ctx.db, project);
   const steps = resolveSetupSteps(
     setupSteps ?? [],
     settings?.scripts.run ?? [],
   );
   if (setupSteps !== undefined) req.setupSteps = setupSteps;
+  const setupPreview = [
+    // Keep script bodies and environment values out of approval dialogs.
+    skipSetup
+      ? 'Setup: disabled'
+      : `Default setup: ${settings?.scripts.setup !== undefined ? 'run configured project script' : 'none'}`,
+    ...steps.map(
+      (step) =>
+        `Startup script: ${JSON.stringify(step.scriptName)} (wait for ${step.waitFor === 'port' ? 'port ' + step.port : 'exit'})`,
+    ),
+  ];
+  if (pr === undefined && !skipSetup) {
+    // Obtain consent before a Jira lookup as well as before Git or setup.
+    check();
+    await approve(
+      [
+        ...setupPreview,
+        `Project: ${projectId} (${JSON.stringify(project.repoPath)})`,
+        current
+          ? 'Location: current project checkout'
+          : 'Location: new worktree',
+        ...(base ? [`Base: ${JSON.stringify(base)}`] : []),
+        ...(branch ? [`Branch: ${JSON.stringify(branch)}`] : []),
+        ...(jira ? [`Jira: ${JSON.stringify(jira)}`] : []),
+        ...(name ? [`Workspace: ${JSON.stringify(name)}`] : []),
+      ].join('\n'),
+    );
+    check();
+  }
   let issue: WorkspaceJiraIssue | undefined;
   let expectedSha: string | undefined;
   if (jira) {
@@ -116,14 +144,7 @@ async function create(
         `Head SHA: ${head.sha}`,
         `Base: ${JSON.stringify(head.base)}`,
         `Workspace: ${JSON.stringify(name ?? 'PR ' + pr)}`,
-        // Keep script bodies and environment values out of approval dialogs.
-        skipSetup
-          ? 'Setup: disabled'
-          : `Default setup: ${settings?.scripts.setup !== undefined ? 'run' : 'none'}`,
-        ...steps.map(
-          (step) =>
-            `Startup script: ${JSON.stringify(step.scriptName)} (wait for ${step.waitFor === 'port' ? 'port ' + step.port : 'exit'})`,
-        ),
+        ...setupPreview,
       ].join('\n'),
     );
     check();
@@ -136,9 +157,7 @@ async function create(
       !isDeepStrictEqual(
         head,
         await resolveCliPullRequest(ctx, currentProject, pr),
-      ) ||
-      (settings &&
-        !isDeepStrictEqual(settings, await settingsForProject(ctx, projectId)))
+      )
     )
       throw new Error('conflict');
     expectedSha = head.sha;
@@ -153,8 +172,16 @@ async function create(
     req.sourceRef = base;
     if (branch) req.branch = branch;
   }
+  if (settings) {
+    const latest = await new ProjectsRepo(ctx.db).getById(projectId);
+    if (
+      latest?.repoPath !== project.repoPath ||
+      !isDeepStrictEqual(settings, await previewProjectSettings(ctx.db, latest))
+    )
+      throw new Error('conflict');
+  }
   check();
-  if (pr !== undefined) beginMutation();
+  if (pr !== undefined || !skipSetup) beginMutation();
   progress('Preparing checkout');
   let saved: Workspace | undefined;
   try {
@@ -174,7 +201,7 @@ async function create(
         skipSetup,
         expectedSha,
         ...(beforeCheckout ? { beforeCheckout } : {}),
-        ...(expectedSha && settings ? { approvedPrSettings: settings } : {}),
+        ...(settings ? { approvedSettings: settings } : {}),
       },
     );
     saved = ws;

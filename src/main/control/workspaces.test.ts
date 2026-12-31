@@ -28,6 +28,18 @@ vi.mock('electron', () => ({
   Menu: {},
   MessageChannelMain: class {},
 }));
+const projectSettings = vi.hoisted(() =>
+  vi.fn(() => ({
+    scripts: {
+      setup: 'private-command',
+      run: [{ name: 'api', command: 'private-start' }],
+    },
+    env: { MARK: 'private-env' },
+  })),
+);
+vi.mock('../settings/projectStore', () => ({
+  previewProjectSettings: projectSettings,
+}));
 vi.mock('../ipc/register', async (importOriginal) => ({
   ...(await importOriginal<typeof Register>()),
   settingsForProject: async () => ({ scripts: { run: [] } }),
@@ -136,6 +148,51 @@ describe('external workspace operations', () => {
     };
   }
   afterEach(() => vi.restoreAllMocks());
+  it.each([{ base: 'main' }, { jira: 'EX-3' }, { current: true }])(
+    'previews and pins project Setup for %j',
+    async (source) => {
+      const { run, approve, workspaces } = host();
+      await run('create', { projectId, ...source });
+      expect(approve).toHaveBeenCalledOnce();
+      const detail = approve.mock.calls[0]![0];
+      expect(detail).toContain('Default setup: run');
+      expect(detail).toContain('/demo');
+      expect(detail).not.toContain('private-');
+      expect(workspaces.create.mock.calls[0]![6]).toMatchObject({
+        approvedSettings: projectSettings(),
+      });
+    },
+  );
+  it('does not contact Jira if the setup preview is denied', async () => {
+    const { run, approve, jira, workspaces } = host();
+    approve.mockRejectedValueOnce(new Error('denied'));
+    await expect(run('create', { projectId, jira: 'EX-3' })).rejects.toThrow(
+      'denied',
+    );
+    expect(jira.getIssue).not.toHaveBeenCalled();
+    expect(workspaces.create).not.toHaveBeenCalled();
+  });
+  it('discloses named startup and rejects a changed saved command before checkout', async () => {
+    const { run, approve, workspaces } = host();
+    approve.mockImplementationOnce(async (detail) => {
+      expect(detail).toContain('Default setup: run');
+      expect(detail).toContain('Startup script: "api" (wait for port 8080)');
+      expect(detail).not.toContain('private-');
+      const changed = projectSettings();
+      changed.scripts.run[0]!.command = 'changed';
+      projectSettings.mockReturnValueOnce(changed);
+    });
+    await expect(
+      run('create', {
+        projectId,
+        base: 'main',
+        setup: ['api'],
+        readyPort: 8080,
+      }),
+    ).rejects.toThrow('conflict');
+    expect(approve).toHaveBeenCalledOnce();
+    expect(workspaces.create).not.toHaveBeenCalled();
+  });
   it('forwards manual checkout intent and makes skipping setup explicit', async () => {
     const { run, workspaces } = host();
     await run(

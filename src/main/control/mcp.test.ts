@@ -451,15 +451,24 @@ describe.runIf(cli && process.platform !== 'win32')(
       expect(requests.every((r) => r.method === 'doctor')).toBe(true);
     });
 
-    it('does not implicitly select setup scripts when creating a workspace', async () => {
-      await call('create_workspace', { projectId: 'p1', current: true });
+    it('preserves project defaults, explicit skip and saved script names', async () => {
+      const { tools } = await client.listTools();
+      const create = tools.find((t) => t.name === 'create_workspace')!;
+      expect(create.inputSchema.properties?.setup).not.toHaveProperty(
+        'default',
+      );
+      const base = { projectId: 'p1', current: true };
+      const cases = [
+        base,
+        { ...base, setup: [] },
+        { ...base, setup: ['server'] },
+      ];
+      for (const args of cases) await call('create_workspace', args);
       expect(
-        requests.find((r) => r.method === 'workspace.create')?.params,
-      ).toEqual({
-        projectId: 'p1',
-        current: true,
-        setup: [],
-      });
+        requests
+          .filter((r) => r.method === 'workspace.create')
+          .map((r) => r.params),
+      ).toEqual(cases);
     });
 
     it('bounds large history text in UTF-8 bytes while preserving the structured result', async () => {

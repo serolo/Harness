@@ -276,7 +276,7 @@ export class WorkspaceManager {
       skipSetup: boolean;
       expectedSha?: string;
       beforeCheckout?: (repoPath: string, ref: string) => Promise<string>;
-      approvedPrSettings?: EffectiveSettings;
+      approvedSettings?: EffectiveSettings;
     },
   ): Promise<Workspace> {
     const run = () =>
@@ -391,7 +391,7 @@ export class WorkspaceManager {
     }
     // Run the approved setup snapshot even if settings change during checkout.
     const settings =
-      control?.approvedPrSettings ??
+      control?.approvedSettings ??
       (this.deps.settingsForProject
         ? await this.deps.settingsForProject(project)
         : this.deps.settings.get());

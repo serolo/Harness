@@ -14,7 +14,26 @@ const LIMIT: usize = 1024 * 1024;
 const FAILED: &str = "Git operation failed.";
 const TIMEOUT: &str = "Git timed out. Check the repository and try again.";
 
-pub(super) fn run(root: &File, mut command: Command, deadline: Instant) -> Result<String, String> {
+pub(super) fn run(root: &File, command: Command, deadline: Instant) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    stream(root, command, deadline, |chunk| {
+        if bytes.len() + chunk.len() > LIMIT {
+            return Err("Git output exceeded 1 MiB.");
+        }
+        bytes.extend_from_slice(chunk);
+        Ok(())
+    })?;
+    String::from_utf8(bytes)
+        .map(|s| s.trim_end_matches('\n').to_owned())
+        .map_err(|_| FAILED.into())
+}
+
+pub(super) fn stream(
+    root: &File,
+    mut command: Command,
+    deadline: Instant,
+    consume: impl FnMut(&[u8]) -> Result<(), &'static str>,
+) -> Result<(), String> {
     if Instant::now() >= deadline {
         return Err(TIMEOUT.into());
     }
@@ -37,11 +56,9 @@ pub(super) fn run(root: &File, mut command: Command, deadline: Instant) -> Resul
     let mut child = command
         .spawn()
         .map_err(|_| "Git is unavailable. Check the Apple Command Line Tools.")?;
-    match collect(&mut child, deadline) {
-        Ok((status, _)) if !status.success() => Err(FAILED.into()),
-        Ok((_, bytes)) => String::from_utf8(bytes)
-            .map(|s| s.trim_end_matches('\n').to_owned())
-            .map_err(|_| FAILED.into()),
+    match collect(&mut child, deadline, consume) {
+        Ok(status) if status.success() => Ok(()),
+        Ok(_) => Err(FAILED.into()),
         Err(error) => {
             // SAFETY: collect only reaps on Ok. The unreaped group leader
             // pins the PID even if a descendant alone is holding the pipe.
@@ -60,23 +77,23 @@ pub(super) fn run(root: &File, mut command: Command, deadline: Instant) -> Resul
     }
 }
 
-fn collect(child: &mut Child, deadline: Instant) -> Result<(ExitStatus, Vec<u8>), &'static str> {
+fn collect(
+    child: &mut Child,
+    deadline: Instant,
+    mut consume: impl FnMut(&[u8]) -> Result<(), &'static str>,
+) -> Result<ExitStatus, &'static str> {
     let mut stdout = child.stdout.take().ok_or(FAILED)?;
     fcntl_setfl(&stdout, OFlags::NONBLOCK).map_err(|_| FAILED)?;
-    let mut bytes = Vec::new();
     let mut chunk = [0; 16384];
     while Instant::now() < deadline {
         match stdout.read(&mut chunk) {
             Ok(0) => {
                 if let Some(status) = child.try_wait().map_err(|_| FAILED)? {
-                    return Ok((status, bytes));
+                    return Ok(status);
                 }
             }
             Ok(n) => {
-                if bytes.len() + n > LIMIT {
-                    return Err("Git output exceeded 1 MiB.");
-                }
-                bytes.extend_from_slice(&chunk[..n]);
+                consume(&chunk[..n])?;
                 continue;
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => (),

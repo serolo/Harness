@@ -158,6 +158,10 @@ fn git(root: &File, args: &[&str], deadline: Instant) -> Result<String, String> 
         cmd.arg("5");
         return process::run(root, cmd, Instant::now() + Duration::from_millis(80));
     }
+    process::run(root, git_command(args), deadline)
+}
+
+fn git_command(args: &[&str]) -> Command {
     let mut command = Command::new("/usr/bin/git");
     command
         .env_clear()
@@ -178,7 +182,7 @@ fn git(root: &File, args: &[&str], deadline: Instant) -> Result<String, String> 
             "gc.auto=0",
         ])
         .args(args);
-    process::run(root, command, deadline)
+    command
 }
 
 // A symbolic HEAD can outlive the branch it names. Check exact local refs
@@ -231,6 +235,48 @@ fn check_heads(repo: &Repo, branch: &str, deadline: Instant) -> Result<(), Strin
         .any(|head| branch_conflicts(head, branch))
     {
         return Err("That name conflicts with a checked-out branch. Choose another name.".into());
+    }
+    Ok(())
+}
+
+// Ref names cannot contain LF. A single byte past the longer input
+// distinguishes a longer component from an exact match or a slash boundary.
+// Keep only this prefix even when a ref spans multiple reads.
+fn check_local_branches(
+    repo: &Repo,
+    branch: &str,
+    base: &str,
+    deadline: Instant,
+) -> Result<(), String> {
+    let limit = branch.len().max(base.len()) + 1;
+    let mut name = Vec::with_capacity(limit);
+    let mut found_base = false;
+    let command = git_command(&[
+        "--git-dir=.",
+        "for-each-ref",
+        "--format=%(refname:strip=2)",
+        "refs/heads",
+    ]);
+    process::stream(repo.git_directory()?, command, deadline, |chunk| {
+        for part in chunk.split_inclusive(|&b| b == b'\n') {
+            let bytes = part.strip_suffix(b"\n").unwrap_or(part);
+            let take = bytes.len().min(limit - name.len());
+            name.extend_from_slice(&bytes[..take]);
+            if part.ends_with(b"\n") {
+                if branch_conflicts(&String::from_utf8_lossy(&name), branch) {
+                    return Err("Choose a new, unused branch name.");
+                }
+                found_base |= name == base.as_bytes();
+                name.clear();
+            }
+        }
+        Ok(())
+    })?;
+    if !name.is_empty() {
+        return Err(UNSAFE.into());
+    }
+    if !found_base {
+        return Err("Choose an existing local base branch with a commit.".into());
     }
     Ok(())
 }
@@ -303,13 +349,7 @@ fn preflight(repo: &Repo, branch: &str, base: &str, deadline: Instant) -> Result
         return Err(UNSAFE.into());
     }
     check_heads(repo, branch, deadline)?;
-    let refs = query(&["for-each-ref", "--format=%(refname:strip=2)", "refs/heads"])?;
-    if refs.lines().any(|name| branch_conflicts(name, branch)) {
-        return Err("Choose a new, unused branch name.".into());
-    }
-    if !refs.lines().any(|s| s == base) {
-        return Err("Choose an existing local base branch with a commit.".into());
-    }
+    check_local_branches(repo, branch, base, deadline)?;
     let commit = query(&[
         "rev-parse",
         "--verify",
@@ -695,17 +735,39 @@ mod tests {
     }
 
     #[test]
-    fn readiness_ignores_unrelated_refs_larger_than_the_output_budget() {
+    fn preflight_and_readiness_handle_long_packed_refs_over_one_mib() {
         use std::io::Write;
         let (_tmp, mut lib, root, id) = setup();
         let oid = git(&root, &["rev-parse", "HEAD"]).unwrap();
         let mut packed =
             std::io::BufWriter::new(File::create(root.join(".git/packed-refs")).unwrap());
+        let mut short_bytes = 0;
         for i in 0..40000 {
-            writeln!(packed, "{oid} refs/heads/bulk/{i:05}").unwrap();
+            let name = format!("bulk/long-branch-name-for-preflight/{i:05}");
+            short_bytes += name.len() + 1;
+            writeln!(packed, "{oid} refs/heads/{name}").unwrap();
         }
+        assert!(short_bytes > 1024 * 1024);
+        writeln!(packed, "{oid} refs/heads/zLast/existing").unwrap();
         drop(packed);
         lib.create_worktree(&id, "Review", "review", "main")
+            .unwrap();
+        for conflict in [
+            "zLast",
+            "zLast/existing",
+            "zLast/existing/child",
+            "zlast/new",
+        ] {
+            assert_eq!(
+                lib.create_worktree(&id, "Conflict", conflict, "main")
+                    .unwrap_err(),
+                "Choose a new, unused branch name."
+            );
+        }
+        assert!(lib
+            .create_worktree(&id, "Missing", "unused", "zlast/existing")
+            .is_err());
+        lib.create_worktree(&id, "Sibling", "zLast/new", "zLast/existing")
             .unwrap();
         let mut restored = Library::load(lib.file.clone()).unwrap();
         assert_eq!(

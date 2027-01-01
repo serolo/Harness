@@ -47,7 +47,7 @@ enum Action {
     Pair {
         #[arg(long, default_value = "Harness CLI")]
         label: String,
-        #[arg(long = "scope", default_value = "metadata", value_parser = ["metadata", "register", "remove","workspace","setup","archive","chat","history","submit","observe","stop","finish","questions","answer","tasks","run","orchestrate"])]
+        #[arg(long = "scope", default_value = "metadata", value_parser = ["metadata", "register", "remove","workspace","setup","archive","chat","history","submit","observe","stop","finish","questions","answer","tasks","run","orchestrate","scripts"])]
         scopes: Vec<String>,
         #[arg(long = "project")]
         projects: Vec<String>,
@@ -60,6 +60,9 @@ enum Action {
     /// Manage workspaces in a granted project
     #[command(subcommand)]
     Workspace(workspace::Workspace),
+    /// Discover and start saved workspace scripts
+    #[command(subcommand)]
+    Script(Script),
     /// Manage manual chats and send instructions
     #[command(subcommand)]
     Chat(chat::Chat),
@@ -85,6 +88,38 @@ enum Action {
     /// Plan and manage bounded multi-workspace runs
     #[command(subcommand)]
     Run(batch::Run),
+}
+#[derive(Subcommand)]
+enum Script {
+    List(Target),
+    Executions(Target),
+    Start {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long)]
+        action: String,
+    },
+}
+#[derive(clap::Args)]
+struct Target {
+    #[arg(long)]
+    project: String,
+    #[arg(long)]
+    workspace: String,
+}
+impl Script {
+    fn params(self) -> (Method, Value) {
+        let (method, target, mut params) = match self {
+            Self::List(t) => (Method::ScriptList, t, json!({})),
+            Self::Executions(t) => (Method::ScriptExecutions, t, json!({})),
+            Self::Start { target, action } => {
+                (Method::ScriptStart, target, json!({"actionId":action}))
+            }
+        };
+        params["projectId"] = json!(target.project);
+        params["workspaceId"] = json!(target.workspace);
+        (method, params)
+    }
 }
 #[derive(Subcommand)]
 enum Project {
@@ -163,6 +198,7 @@ impl Action {
             Self::Session(Session::Status { turn }) => {
                 (Method::SessionStatus, json!({"turnId":turn}))
             }
+            Self::Script(command) => command.params(),
             Self::Workspace(command) => command.params(),
             Self::Project(project) => match project {
                 Project::List => (Method::ProjectList, json!({})),

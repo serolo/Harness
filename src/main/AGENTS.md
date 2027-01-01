@@ -55,3 +55,7 @@ Keep discovery responsive during approval and cancel pending pairing on disable 
 Registration consent covers new repositories only. Never return an existing project
 for a duplicate path unless its ID is already in the grant. The v1 pair request
 remains capped at 30 days. Only Desktop can extend it or remove the expiry.
+
+### Paired saved actions
+
+Only expose custom saved actions and Desktop groups. Metadata permits catalog and PTY observations. The scripts scope always requires a targeted Allow once decision, and unattended keys cannot launch. Keep the socket readable through final admission. Recheck grant, settings, physical checkout, Git identity and competing launches after approval and durable reservation. Reject shared checkouts, ambiguous selections and managed startup conflicts. Keep execution IDs distinct from terminal handles. PTY exit describes the observed shell only. Never infer descendant cleanup, send input, or restart a conflicting action.

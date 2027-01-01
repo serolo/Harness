@@ -454,7 +454,7 @@
                 },
                 "scopes": {
                   "type": "array",
-                  "maxItems": 17,
+                  "maxItems": 18,
                   "items": {
                     "type": "string"
                   }
@@ -821,6 +821,127 @@
                   },
                   "minItems": 1,
                   "maxItems": 16
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["actions", "groups"],
+              "properties": {
+                "actions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["actionId", "name"],
+                    "properties": {
+                      "actionId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 512,
+                        "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 512,
+                        "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "groups": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["actionId", "name", "members"],
+                    "properties": {
+                      "actionId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 512,
+                        "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 512,
+                        "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+                      },
+                      "members": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512,
+                          "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["executions"],
+              "properties": {
+                "executions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "actionId",
+                      "name",
+                      "executionId",
+                      "status",
+                      "exitCode"
+                    ],
+                    "properties": {
+                      "actionId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 512,
+                        "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 512,
+                        "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
+                      },
+                      "executionId": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                      },
+                      "status": {
+                        "enum": ["running", "unknown", "exited", "failed"]
+                      },
+                      "exitCode": {
+                        "type": ["integer", "null"]
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["executionIds"],
+              "properties": {
+                "executionIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                  },
+                  "minItems": 1,
+                  "maxItems": 100
                 }
               },
               "additionalProperties": false

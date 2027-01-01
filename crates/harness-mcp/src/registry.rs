@@ -182,6 +182,7 @@ fn entry(
             Method::WorkspaceCreate
                 | Method::ChatSend
                 | Method::QuestionAnswer
+                | Method::ScriptStart
                 | Method::TaskRun
                 | Method::RunStart
                 | Method::RunResume
@@ -221,6 +222,27 @@ pub(crate) fn tools() -> Vec<Entry> {
     use Access::{Destructive, Read, Write};
     use Method::*;
     vec![
+        entry(
+            "list_scripts",
+            "List saved action IDs and groups.",
+            ScriptList,
+            "metadata",
+            Read,
+        ),
+        entry(
+            "list_script_executions",
+            "Poll Desktop script status and exit codes.",
+            ScriptExecutions,
+            "metadata",
+            Read,
+        ),
+        entry(
+            "start_script",
+            "Start a saved action or group by actionId. Can run project code.",
+            ScriptStart,
+            "scripts",
+            Destructive,
+        ),
         entry(
             "plan_run",
             "Validate and save a batch plan for review without executing it.",

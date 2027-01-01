@@ -296,6 +296,13 @@ async fn exchange(
             credentials::save(&account, &pairing.token)?;
             Ok(json!({"clientId":pairing.client_id}))
         }
+        Method::ScriptList | Method::ScriptExecutions | Method::ScriptStart => {
+            if harness_protocol::valid_script_response(&request, &data) {
+                Ok(data)
+            } else {
+                Err(invalid())
+            }
+        }
         Method::ProjectList => checked::<Projects>(data),
         Method::WorkspaceList => {
             let rows = checked::<harness_protocol::Workspaces>(data)?;

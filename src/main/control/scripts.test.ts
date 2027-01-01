@@ -1,0 +1,340 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { execa } from 'execa';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  renameSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
+
+import type { AppContext } from '../context';
+import { openDb } from '../db';
+import { ProjectSettingsRepo } from '../db/repos/projectSettings';
+import { ProjectsRepo } from '../db/repos/projects';
+import { WorkspacesRepo } from '../db/repos/workspaces';
+import { setUserDataRoot } from '../paths';
+import { ProcessRegistry, ProcessRunner } from '../process';
+import { PtyService } from '../pty';
+import { WorkspaceManager } from '../workspace';
+import { decideApproval } from './grantPolicy';
+import { scriptMethods } from './scriptProtocol';
+import { controlScripts } from './scripts';
+import { createControlServer } from './server';
+import * as socket from './socket';
+
+function fixtureSocket(credential: () => string) {
+  // Debug clients bypass Keychain. Authenticate only at the disposable socket.
+  const listen = socket.listen;
+
+  let handle!: Parameters<typeof listen>[1];
+  const spy = vi.spyOn(socket, 'listen').mockImplementation((dir, handler) => {
+    handle = handler;
+    return listen(dir, (frame, active, progress) =>
+      handler({ ...(frame as object), token: credential() }, active, progress),
+    );
+  });
+  const dispatch: typeof handle = (...args) => handle(...args);
+  return { handle: dispatch, spy };
+}
+
+it('requires explicit scoped consent and rejects caller launch options', () => {
+  const effects = { projectId: 'p' };
+  const grant = {
+    projectIds: ['p'],
+    scopes: ['scripts'],
+    expiresAt: Date.now() + 60000,
+  };
+  expect(decideApproval(grant, 'script.start', effects)).toBe('ask');
+  expect(decideApproval(grant, 'script.start', { projectId: 'other' })).toBe(
+    'deny',
+  );
+  expect(
+    decideApproval({ ...grant, scopes: ['metadata'] }, 'script.start', effects),
+  ).toBe('deny');
+  for (const field of ['command', 'cwd', 'env', 'input'])
+    expect(
+      scriptMethods['script.start'].safeParse({
+        ...effects,
+        workspaceId: 'w',
+        actionId: 'custom:0:test',
+        [field]: 'override',
+      }).success,
+    ).toBe(false);
+});
+
+const cli = process.env.HARNESS_TEST_CLI;
+it.runIf(cli && process.platform === 'darwin')(
+  'runs only approved saved Desktop PTYs through compiled CLI and MCP',
+  async () => {
+    const home = mkdtempSync('/tmp/h2-');
+    setUserDataRoot(home);
+    const db = openDb(join(home, 'test.db'));
+    const projects = new ProjectsRepo(db);
+    const stored = new ProjectSettingsRepo(db);
+    const rows = new WorkspacesRepo(db);
+    const workspaces = new WorkspaceManager({
+      repos: { projects, workspaces: rows },
+    } as ConstructorParameters<typeof WorkspaceManager>[0]);
+    const registry = new ProcessRegistry();
+    const pty = new PtyService(registry);
+    const runner = new ProcessRunner(registry, async () => {});
+    const approve = vi.fn(async (_message: string) => true);
+    const server = createControlServer({
+      dir: join(home, '.harness', 'control'),
+      approve,
+      projects: async () => ({ projects: [] }),
+      scripts: controlScripts({
+        db,
+        workspaces,
+        pty,
+        process: runner,
+      } as AppContext),
+    });
+    const client = new Client({ name: 'action-test', version: '1' });
+    let token = '';
+    const { handle, spy } = fixtureSocket(() => token);
+    try {
+      const cwd = join(home, 'repo');
+      await execa('git', ['init', '-b', 'main', cwd]);
+      await execa('git', [
+        '-C',
+        cwd,
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.com',
+        'commit',
+        '--allow-empty',
+        '-m',
+        'fixture',
+      ]);
+      const { id: projectId } = await projects.create({
+        name: 'fixture',
+        originUrl: '',
+        repoPath: cwd,
+        defaultBranch: 'main',
+      });
+      const row = {
+        projectId,
+        name: 'demo',
+        branch: 'main',
+        baseBranch: 'main',
+        harness: 'claude_code',
+        status: 'idle',
+        worktreePath: cwd,
+      } as const;
+      const { id: workspaceId } = await rows.create(row);
+      const command =
+        'echo "$MARK $WORKSPACE_NAME $WORKSPACE_PATH" >> marker; sleep 1';
+      const run = [
+        { name: 'one', command, groups: ['dev'] },
+        { name: 'two', command: 'echo two >> second; exit 7', groups: ['dev'] },
+        { name: 'alias', command },
+      ];
+      const save = (MARK: string) =>
+        stored.save(projectId, { scripts: { run }, env: { MARK } });
+      await save('synthetic');
+      await server.enable();
+      const pair = async (scopes: string[]) => {
+        const result = (await handle(
+          {
+            version: 1,
+            requestId: 'pair',
+            method: 'pair',
+            params: {
+              label: 'test',
+              code: '123456',
+              scopes,
+              projectIds: [projectId],
+              expiresIn: 3600,
+            },
+          },
+          () => true,
+          vi.fn(),
+        )) as { data: { token: string; clientId: string } };
+        token = result.data.token;
+        return result.data.clientId;
+      };
+      await pair(['metadata']);
+      const env = { HOME: home, HARNESS_TEST_FIXTURE: '2' };
+      const cliCall = (id: string, op: string, ...args: string[]) =>
+        execa(
+          cli!,
+          [
+            '--no-start',
+            '--json',
+            '--request-id',
+            id,
+            'script',
+            op,
+            '--project',
+            projectId,
+            '--workspace',
+            workspaceId,
+            ...args,
+          ],
+          { env, extendEnv: false, reject: false },
+        );
+      const start = (id: string) =>
+        cliCall(id, 'start', '--action', 'custom:0:one');
+      const list = await cliCall('catalog', 'list');
+      expect(JSON.parse(list.stdout).data.groups).toEqual([
+        {
+          actionId: 'group:dev',
+          name: 'dev',
+          members: ['custom:0:one', 'custom:0:two'],
+        },
+      ]);
+      expect(list.stdout).not.toMatch(/synthetic|echo/);
+      expect((await start('denied')).exitCode).not.toBe(0);
+      const clientId = await pair(['metadata', 'scripts']);
+      server.updateGrant({
+        clientId,
+        expectedRevision: 0,
+        policy: { version: 1, mode: 'unattended', actions: [] },
+      });
+      expect((await start('unattended')).exitCode).not.toBe(0);
+      server.updateGrant({
+        clientId,
+        expectedRevision: 1,
+        policy: { version: 1, mode: 'ask', actions: [] },
+      });
+      await client.connect(
+        new StdioClientTransport({ command: cli!, args: ['mcp'], env }),
+      );
+      const call = (name: string, args = {}) =>
+        client.callTool({
+          name,
+          arguments: { projectId, workspaceId, ...args },
+        });
+      const launch = (requestId: string, actionId = 'group:dev') =>
+        call('start_script', { requestId, actionId });
+      expect((await call('list_scripts')).structuredContent).toMatchObject(
+        JSON.parse(list.stdout).data,
+      );
+      approve.mockClear().mockResolvedValueOnce(false);
+      expect((await start('single')).exitCode).not.toBe(0);
+      expect(approve.mock.calls[0][0]).toContain('custom:0:one');
+      expect(approve.mock.calls[0][0]).not.toMatch(/synthetic|echo/);
+      approve.mockImplementationOnce(async () => {
+        await save('changed');
+        return true;
+      });
+      expect((await start('stale')).exitCode).not.toBe(0);
+      await save('synthetic');
+      approve.mockImplementationOnce(async () => {
+        renameSync(cwd, cwd + '-old');
+        mkdirSync(cwd);
+        return true;
+      });
+      expect((await start('replaced')).exitCode).not.toBe(0);
+      rmSync(cwd, { recursive: true });
+      renameSync(cwd + '-old', cwd);
+      approve.mockImplementationOnce(async () => {
+        await execa('git', ['-C', cwd, 'switch', '-c', 'changed']);
+        return true;
+      });
+      expect((await start('branch')).exitCode).not.toBe(0);
+      await execa('git', ['-C', cwd, 'switch', 'main']);
+      expect(registry.saved.size).toBe(0);
+      const single = await start('single');
+      expect(single.exitCode, single.stdout).toBe(0);
+      expect((await start('single')).stdout).toBe(single.stdout);
+      expect((await launch('single')).isError).toBe(true);
+      expect((await launch('alias', 'custom:0:alias')).isError).toBe(true);
+      expect(
+        (await call('list_script_executions')).structuredContent,
+      ).toMatchObject({ executions: [{ status: 'running', name: 'one' }] });
+      await vi.waitFor(() => expect(registry.list()).toHaveLength(0), {
+        timeout: 4000,
+      });
+      expect(readFileSync(join(cwd, 'marker'), 'utf8')).toBe(
+        'synthetic demo ' + cwd + '\n',
+      );
+      const group = await launch('group');
+      expect(group.isError, JSON.stringify(group.content)).not.toBe(true);
+      expect(group.structuredContent).toMatchObject({
+        executionIds: [expect.any(String), expect.any(String)],
+      });
+      await vi.waitFor(() => expect(registry.list()).toHaveLength(0), {
+        timeout: 4000,
+      });
+      expect(
+        JSON.parse((await cliCall('state', 'executions')).stdout).data
+          .executions,
+      ).toMatchObject([
+        { status: 'exited' },
+        { status: 'exited' },
+        { status: 'failed', exitCode: 7 },
+      ]);
+      expect(readFileSync(join(cwd, 'second'), 'utf8')).toBe('two\n');
+      let release!: (ok: boolean) => void;
+      approve.mockClear().mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+      );
+      const pending = launch('disconnect', 'custom:0:one').catch(
+        () => undefined,
+      );
+      await vi.waitFor(() => expect(approve).toHaveBeenCalledOnce());
+      await client.close();
+      release(true);
+      await pending;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(registry.saved.size).toBe(3);
+      approve.mockImplementationOnce(async () => {
+        server.updateGrant({
+          clientId,
+          expectedRevision: 2,
+          policy: { version: 1, mode: 'custom', actions: [] },
+        });
+        return true;
+      });
+      expect((await start('revision')).exitCode).not.toBe(0);
+      approve.mockImplementationOnce(async () => {
+        await workspaces
+          .update('missing', { name: 'other' })
+          .catch(() => undefined);
+        return true;
+      });
+      expect((await start('lifecycle')).exitCode).not.toBe(0);
+      approve.mockClear().mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+      );
+      const timedOut = await cliCall(
+        'timeout',
+        'start',
+        '--action',
+        'custom:0:one',
+        '--timeout',
+        '1',
+      );
+      expect(approve).toHaveBeenCalledOnce();
+      expect(timedOut.exitCode).not.toBe(0);
+      release(true);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(registry.saved.size).toBe(3);
+      await rows.create({ ...row, name: 'shared' });
+      expect((await start('shared')).exitCode).not.toBe(0);
+      expect(existsSync(join(cwd, 'marker'))).toBe(true);
+    } finally {
+      await client.close();
+      server.close();
+      spy.mockRestore();
+      await db.destroy();
+      setUserDataRoot(undefined);
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+  20000,
+);

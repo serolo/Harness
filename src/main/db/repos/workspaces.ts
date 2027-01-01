@@ -150,6 +150,15 @@ export class WorkspacesRepo {
     return row ? rowToWorkspace(row) : null;
   }
 
+  async activeCheckouts() {
+    return this.db
+      .selectFrom('workspaces')
+      .select(['id', 'worktree_path'])
+      .where('status', '!=', 'archived')
+      .where('worktree_path', 'is not', null)
+      .execute();
+  }
+
   /** List all workspaces for a project, newest first. */
   async listByProject(projectId: string): Promise<Workspace[]> {
     const rows = await this.db

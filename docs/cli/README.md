@@ -286,3 +286,18 @@ Run `harness run resume --run "$RUN_ID"` when an answer finishes. Ready branches
 ### Checkout compatibility
 
 Review the warnings in the plan before starting. Desktop checks local Git sources during planning and inspects the resolved commit again before checkout. A PR head is inspected after approval. An item with `codex_project_config` cannot run in isolation. Choose a compatible source or review the repository manually. Keep the project's configuration intact. If you see `checkout_unverified`, check the base ref and fetch missing objects before retrying. Inspection denies all transports, including on older Apple Git without `--no-lazy-fetch`. Use a complete local clone. The item’s `remediation` field gives the next step.
+
+## Saved workspace actions
+
+Pair with metadata for discovery. Add scripts for interactive start approval. Use the exact action ID returned by the catalog, including the prefix.
+
+```sh
+harness pair --label "Saved actions" --project "$PROJECT_ID" --scope metadata --scope scripts
+harness script list --project "$PROJECT_ID" --workspace "$WORKSPACE_ID" --json
+harness script start --project "$PROJECT_ID" --workspace "$WORKSPACE_ID" --action "$ACTION_ID" --request-id dev-1 --json
+harness script executions --project "$PROJECT_ID" --workspace "$WORKSPACE_ID" --json
+```
+
+MCP exposes `list_scripts`, `start_script` and `list_script_executions`. Supply `projectId` and `workspaceId`. For start, pass `actionId` and a stable `requestId` for retries. Desktop asks once per new launch and refuses unattended requests. Review the checkout and selected names. Groups launch idle members in saved order. Shared checkouts, aliases of live commands and ambiguous or busy targets can return a conflict.
+
+Actions run in background PTYs with the Desktop terminal environment. Output and input are unavailable through these tools. A successful start returns execution IDs. Poll for observed shell status and exit codes. Observations include named Desktop terminal actions and are held in memory with bounded history. Missing or unknown state gives no assurance that descendants exited. Disconnect before admission cancels launch. After admission the job belongs to Desktop. A partial group failure can leave running members. Inspect before retrying and reuse the same request ID to avoid replay.

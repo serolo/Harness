@@ -29,6 +29,12 @@ cargo check --locked --manifest-path apps/local/src-tauri/Cargo.toml
 cargo test --locked --manifest-path apps/local/src-tauri/Cargo.toml
 ```
 
+## Continuous integration
+
+[Harness Local CI](.github/workflows/harness-local.yml) runs the **Harness Local (macOS)** check on pull requests targeting `tauri` and pushes to `tauri`. To reproduce it on macOS, use the Node 22 version in `.nvmrc`, run `npm ci` and `npm run check`, then run both locked Cargo commands above. The debug build generates the assets and icons needed by the native checks. CI stops on failure and never opens or publishes the app.
+
+The [historical preview suite](plans/harness-local-standalone.md) stays at checkpoint `02511fd4cc374679fae05ebb2eaec19ee8b3817d` with its own dependencies.
+
 ## Use Harness Local
 
 Use **Open repository** (⌘O) to choose the root of a normal Git checkout. Browse folders, filter the current folder, inspect the branch and preview UTF-8 files up to 1 MiB. Use ⌘R to refresh. The app remembers up to 32 repositories and the last selection in `~/Library/Application Support/com.serolo.harness.local/projects.json`. **Forget** removes a saved entry and leaves the checkout untouched.

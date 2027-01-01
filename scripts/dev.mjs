@@ -1,6 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { runDevShell } from './tauri-dev-shell.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export function assertDailyLaunch(args, env) {
   if (
@@ -15,13 +15,24 @@ export function assertDailyLaunch(args, env) {
   }
 }
 
+export function launchLocal(args, env, run = execFileSync) {
+  assertDailyLaunch(args, env);
+  const cwd = fileURLToPath(new URL('../', import.meta.url));
+  const options = { cwd, stdio: 'inherit', env };
+  run('npm', ['run', 'build'], options);
+  run(
+    '/usr/bin/open',
+    ['apps/local/src-tauri/target/debug/bundle/macos/Harness Local.app'],
+    options,
+  );
+}
+
 if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href
 ) {
   try {
-    assertDailyLaunch(process.argv.slice(2), process.env);
-    await runDevShell();
+    launchLocal(process.argv.slice(2), process.env);
   } catch (error) {
     console.error(
       error instanceof Error

@@ -1,1 +1,7 @@
-{ "extends": "./spikes/tauri-dev-shell/tsconfig.json" }
+{
+  "extends": "./apps/local/tsconfig.json",
+  "compilerOptions": {
+    "paths": { "@shared/*": ["./src/shared/*"] }
+  },
+  "include": ["apps/local/src", "src/shared/**/*.ts"]
+}

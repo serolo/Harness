@@ -1,11 +1,11 @@
-# Harness Tauri daily checkout
+# Harness Local development
 
-This local development snapshot runs Tauri only. Use Node 22 and npm. Both development commands use scripts/dev.mjs with no flags. Keep that entry point limited to launcher-owned synthetic sessions. Do not add credentials, remote operations or personal project access to the disposable launch.
+Work in `apps/local` for the standalone macOS Tauri app. Use Node 22 and npm for tooling. Keep `npm run dev`, `npm run tauri:dev` and `npm run local` on the same no-flag launcher in `scripts/dev.mjs`. Build the embedded debug app with locked Cargo dependencies. Keep runtime startup independent of Node, sidecar staging and development servers.
 
-Keep the renderer behind the installed Tauri transport. Do not expose Node globals, raw IPC or new native permissions. Keep src/shared append-only. The supervised Node sidecar owns SQLite, execution and the existing session limits. Preserve startup recovery, explicit Resume, independent seed claims, cleanup and terminal confirmation. Keep the real-shell warning visible. Maintain schema migrations and rollback notes for any database changes.
+Keep the renderer behind the typed Local Tauri transport. Do not expose Node globals, raw IPC or new native permissions. Preserve the native picker, checkout identity checks, workspace persistence, edit conflicts and unsaved-change prompts. Keep the real-shell warning, explicit agent launch, fixed provider commands, session limits and quit confirmation. Never use real accounts, profiles or personal projects for automated smoke tests. Use disposable roots and synthetic CLI fixtures. Keep `src/shared` append-only.
 
-Run npm run check and a locked Cargo check before handing off changes. Add tests for new behavior and review changes to native capabilities, process execution, storage or transport independently. The daily suite does not replace the original migration checks. Historical proof inputs and reports live in the original isolated checkout. Never repin them to match this derivative. No production release, root src-tauri or main merge.
+Run `npm run check`, then locked Cargo check and test with `--manifest-path apps/local/src-tauri/Cargo.toml`. Add regression tests for changes. Independently review any changes to native capabilities, process execution, storage or transport before merging. No production release, installation, root src-tauri or main merge.
 
-## Rust migration reference checks
+## Historical preview and migration evidence
 
-Keep Phase 0 capture tooling in `scripts/runtime-parity/` outside the Tauri runtime. The daily suite replays synthetic observations. Run the [separate SQLite capture](scripts/runtime-parity/README.md) after changes to ordinary chat or persistence. Review coverage and fixture differences against the pinned baseline before updating either file.
+The [checkpoint guide](plans/harness-local-standalone.md) identifies the separate synthetic preview, Node sidecar, runtime parity tooling and archived tests. Reproduce those workflows at the exact checkpoint in isolation. Do not connect them to Local, repin baselines or grant the preview real credentials, remote access or personal projects. Preserve its supervised SQLite ownership, schema and rollback notes, startup recovery, explicit Resume, independent seed claims, cleanup and terminal confirmation. Local checks do not replace historical proof gates.

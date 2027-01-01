@@ -63,3 +63,5 @@ Only expose custom saved actions and Desktop groups. Metadata permits catalog an
 For script starts, verify both Git registration and the linked worktree’s reverse `gitdir` pointer. Keep checkout identity lookups asynchronous and bounded. Read the target HEAD, branch and Git paths again after settings and filesystem checks. Desktop can reject observed changes through admission, but an external Git writer can still change the checkout between that last read and native spawn.
 
 Keep Desktop settings write generations current for database and file layers. Check them synchronously after the final Git read and before the first spawn. Only skip a running group member when both its saved name and normalized command match. A failed final check releases the reservation, while a possible partial launch keeps it.
+
+For saved-action Git checks, apply the deadline across both execa and the EBADF PTY retry. Cap each capture stream and reject overflow. Read raw output on both paths and remove exactly one final line ending only for line-oriented queries.

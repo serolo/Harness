@@ -22,6 +22,7 @@ import * as git from '../git';
 import { setSetting } from '../settings/write';
 import { terminalActionsForScripts } from '../ipc/terminalActions';
 import { setUserDataRoot } from '../paths';
+import * as ptyCommand from '../process/pty-command';
 import { ProcessRegistry, ProcessRunner } from '../process';
 import { PtyService } from '../pty';
 import * as settingsStore from '../settings/projectStore';
@@ -31,6 +32,34 @@ import { scriptMethods } from './scriptProtocol';
 import { controlScripts } from './scripts';
 import { createControlServer } from './server';
 import * as socket from './socket';
+
+// Force the same rejected spawn that selects the real Git PTY transport.
+const fallback = vi.hoisted(() => ({
+  enabled: false,
+  finalOnly: false,
+  heads: 0,
+}));
+vi.mock('execa', async (original) => {
+  const actual = await original<{ execa: typeof execa }>();
+  return {
+    ...actual,
+    execa: new Proxy(actual.execa, {
+      apply(target, self, args) {
+        if (
+          fallback.enabled &&
+          args[0] === 'git' &&
+          (!fallback.finalOnly ||
+            (args[1].includes('--abbrev-ref') && ++fallback.heads === 6))
+        ) {
+          return Promise.reject(
+            Object.assign(new Error('fixture EBADF'), { code: 'EBADF' }),
+          );
+        }
+        return Reflect.apply(target, self, args);
+      },
+    }),
+  };
+});
 
 function fixtureSocket(credential: () => string) {
   // Debug clients bypass Keychain. Authenticate only at the disposable socket.
@@ -87,6 +116,10 @@ it
     'copied pointer',
     'swapped owner',
     'late switch',
+    'fallback checkout',
+    'fallback timeout',
+    'fallback oversized',
+    'fallback malformed',
     'late database edit',
     'late local edit',
     'obsolete member',
@@ -350,6 +383,79 @@ it
         const result = JSON.parse((await cliCall('large', 'list')).stdout);
         expect(result.data.groups[0].members).toHaveLength(many.length);
         expect((await launch('large', 'group:many')).isError).toBe(true);
+        return;
+      }
+      if (scenario.startsWith('fallback ')) {
+        const ts = await import('typescript');
+        const launcherPath = join(home, 'launcher.cjs');
+        await fs.writeFile(
+          launcherPath,
+          ts.transpileModule(
+            readFileSync('src/main/pty-command-launcher.ts', 'utf8'),
+            {
+              compilerOptions: {
+                module: ts.ModuleKind.CommonJS,
+                target: ts.ScriptTarget.ES2022,
+              },
+            },
+          ).outputText,
+        );
+        const normal = scenario === 'fallback checkout';
+        const mockGit = join(home, 'git');
+        const realGit = (await execa('/usr/bin/which', ['git'])).stdout;
+        const body =
+          scenario === 'fallback timeout'
+            ? 'exec /bin/sleep 6'
+            : scenario === 'fallback oversized'
+              ? '/usr/bin/head -c 1048577 /dev/zero >&2\nprintf "%s" "$("$REAL_GIT" "$@")"'
+              : '"$REAL_GIT" "$@"\nprintf "\\n"';
+        await fs.writeFile(mockGit, '#!/bin/sh\n' + body + '\n', {
+          mode: 0o700,
+        });
+        const prepare = ptyCommand.preparePtyCommand;
+        const captures: string[] = [];
+        const spy = vi
+          .spyOn(ptyCommand, 'preparePtyCommand')
+          .mockImplementation((options) => {
+            captures.push(options.privateDirectory);
+            return prepare({
+              ...options,
+              launcherPath,
+              env: normal
+                ? options.env
+                : {
+                    ...options.env,
+                    REAL_GIT: realGit,
+                    PATH: home + ':' + process.env.PATH,
+                  },
+            });
+          });
+        fallback.enabled = true;
+        fallback.finalOnly = !normal;
+        fallback.heads = 0;
+        try {
+          const started = Date.now();
+          const reply = await start('fallback');
+          fallback.enabled = false;
+          expect(captures.length).toBe(normal ? 12 : 1);
+          if (!normal) {
+            expect(Date.now() - started).toBeLessThan(5500);
+            expect(JSON.parse(reply.stdout).error?.code).toBe('conflict');
+            expect(registry.saved.size).toBe(0);
+            expect((await start('fallback')).exitCode).toBe(0);
+          } else expect(reply.exitCode).toBe(0);
+          await vi.waitFor(
+            () => expect(captures.some((path) => existsSync(path))).toBe(false),
+            { timeout: 2500 },
+          );
+          await vi.waitFor(() => expect(registry.list()).toHaveLength(0), {
+            timeout: 4000,
+          });
+          expect(registry.saved.size).toBe(1);
+        } finally {
+          fallback.enabled = false;
+          spy.mockRestore();
+        }
         return;
       }
       if (scenario === 'late switch') {

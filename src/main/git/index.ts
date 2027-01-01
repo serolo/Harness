@@ -176,9 +176,15 @@ export async function gitPtyExec(
     ...stringEnv(process.env),
     ...stringEnv(options.env as Record<string, unknown> | undefined),
   };
+  const maxCaptureBytes =
+    options.cancelSignal && typeof options.maxBuffer === 'number'
+      ? options.maxBuffer
+      : undefined;
   let launch: PtyCommandLaunch;
   try {
+    options.cancelSignal?.throwIfAborted();
     launch = await preparePtyCommand({
+      maxCaptureBytes,
       privateDirectory: captureDir,
       command: 'git',
       args,
@@ -186,11 +192,11 @@ export async function gitPtyExec(
       stdoutPath,
       stderrPath,
     });
+    options.cancelSignal?.throwIfAborted();
   } catch (error) {
     await rm(captureDir, { recursive: true, force: true });
     throw error;
   }
-
   return new Promise<GitPtyResult>((resolvePromise, reject) => {
     let settled = false;
     const proc = nodePty.spawn(launch.shell, launch.args, {
@@ -206,7 +212,11 @@ export async function gitPtyExec(
       try {
         proc.kill();
       } catch {
-        // Best effort; the exit handler below resolves/rejects if the process exists.
+        // Best effort. Admission must not wait for a late PTY exit.
+      }
+      if (maxCaptureBytes !== undefined) {
+        settled = true;
+        reject(options.cancelSignal?.reason);
       }
     };
 
@@ -215,6 +225,7 @@ export async function gitPtyExec(
     if (options.cancelSignal?.aborted) abort();
 
     proc.onExit(({ exitCode }) => {
+      if (settled) return;
       settled = true;
       options.cancelSignal?.removeEventListener('abort', abort);
       void (async () => {
@@ -222,7 +233,6 @@ export async function gitPtyExec(
           readTextIfExists(stdoutPath),
           readTextIfExists(stderrPath),
         ]);
-        await rm(captureDir, { recursive: true, force: true });
         if (exitCode === 0) {
           resolvePromise({
             stdout,
@@ -247,12 +257,9 @@ export async function gitPtyExec(
           err.shortMessage = err.message;
           reject(err);
         }
-      })().catch((err: unknown) => {
-        void rm(captureDir, { recursive: true, force: true });
-        reject(err);
-      });
+      })().catch(reject);
     });
-  });
+  }).finally(() => rm(captureDir, { recursive: true, force: true }));
 }
 
 async function readTextIfExists(path: string): Promise<string> {

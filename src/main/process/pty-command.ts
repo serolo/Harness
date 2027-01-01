@@ -18,6 +18,7 @@ interface PtyCommandOptions {
   stdoutPath: string;
   stderrPath: string;
   rawStdin?: boolean;
+  maxCaptureBytes?: number;
   launcherPath?: string;
   runtimePath?: string;
 }
@@ -39,6 +40,7 @@ export async function preparePtyCommand(
       stdoutPath: options.stdoutPath,
       stderrPath: options.stderrPath,
       rawStdin: options.rawStdin,
+      maxCaptureBytes: options.maxCaptureBytes,
     })}\n`,
     { encoding: 'utf8', mode: 0o600, flag: 'wx' },
   );

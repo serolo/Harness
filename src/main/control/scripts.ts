@@ -89,10 +89,33 @@ function uniqueActionId(id: string, name: string | undefined) {
 }
 
 async function localGit(cwd: string, ...args: string[]) {
-  const result = await withLocalGit(() =>
-    gitExeca(['-C', cwd, ...args], { timeout: 3000, maxBuffer: 1024 * 1024 }),
-  ).catch(conflict);
-  return result.stdout;
+  const controller = new AbortController();
+  const maxBuffer = 1024 * 1024;
+  try {
+    // The deadline also covers EBADF fallback startup and capture reads.
+    const result = await bounded(
+      withLocalGit(() =>
+        gitExeca(['-C', cwd, ...args], {
+          cancelSignal: controller.signal,
+          maxBuffer,
+          stripFinalNewline: false,
+        }),
+      ),
+    );
+    if (
+      Buffer.byteLength(result.stdout) > maxBuffer ||
+      Buffer.byteLength(result.stderr) > maxBuffer
+    )
+      conflict();
+    // Both transports now return raw text. Strip exactly one record ending
+    // from rev-parse, never whitespace or the NUL-delimited worktree list.
+    return args[0] === 'rev-parse'
+      ? result.stdout.replace(/\r?\n$/, '')
+      : result.stdout;
+  } catch {
+    controller.abort();
+    return conflict();
+  }
 }
 
 async function checkoutHead(cwd: string) {

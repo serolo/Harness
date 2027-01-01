@@ -1,5 +1,5 @@
-import { promises as fs, lstatSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { promises as fs } from 'node:fs';
+import { isAbsolute, join, dirname, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { AppError } from '@shared/errors';
 import type { AppContext } from '../context';
@@ -16,15 +16,32 @@ import { scriptAction, scriptGroup } from './scriptProtocol';
 function conflict(): never {
   throw new AppError('conflict', 'Saved action unavailable.');
 }
-function directory(path: string) {
-  if (
-    !isAbsolute(path) ||
-    !lstatSync(path, { throwIfNoEntry: false })?.isDirectory()
-  )
-    conflict();
-  const { dev, ino, birthtimeNs } = statSync(path, { bigint: true });
-  return { path: realpathSync(path), dev, ino, birthtimeNs };
+// No filesystem timeout can cancel an in-flight stat. Only race read-only
+// lookups, never a continuation that could later release a saved command.
+async function bounded<T>(read: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new AppError('conflict', 'Checkout lookup timed out.')),
+      3000,
+    );
+  });
+  try {
+    return await Promise.race([read, timeout]);
+  } catch {
+    return conflict();
+  } finally {
+    clearTimeout(timer);
+  }
 }
+async function directory(path: string) {
+  if (!isAbsolute(path)) conflict();
+  const info = await bounded(fs.lstat(path, { bigint: true }));
+  if (!info.isDirectory()) conflict();
+  const { dev, ino, birthtimeNs } = info;
+  return { path: await bounded(fs.realpath(path)), dev, ino, birthtimeNs };
+}
+type Directory = Awaited<ReturnType<typeof directory>>;
 
 // A slow unrelated mount must not block socket EOF or grant edits. Issue
 // one stat at a time and fail closed on timeout or an unreadable path.
@@ -32,7 +49,7 @@ async function checkOtherCheckouts(
   ctx: AppContext,
   workspaceId: string,
   cwd: string,
-  checkout: ReturnType<typeof directory>,
+  checkout: Directory,
   check: () => void,
 ) {
   const rows = await new WorkspacesRepo(ctx.db).activeCheckouts();
@@ -69,56 +86,88 @@ function uniqueActionId(id: string, name: string | undefined) {
   return !!name && id === 'custom:0:' + name;
 }
 
-// Directory identity alone misses a branch switch or a redirected .git file.
-async function checkoutHead(cwd: string, repo: string) {
-  const { stdout } = await withLocalGit(() =>
-    gitExeca(
-      [
-        '-C',
-        cwd,
-        'rev-parse',
-        '--path-format=absolute',
-        '--show-toplevel',
-        '--git-common-dir',
-        '--absolute-git-dir',
-        'HEAD',
-        '--abbrev-ref',
-        'HEAD',
-      ],
-      { timeout: 3000, maxBuffer: 16384 },
-    ),
+async function localGit(cwd: string, ...args: string[]) {
+  const result = await withLocalGit(() =>
+    gitExeca(['-C', cwd, ...args], { timeout: 3000, maxBuffer: 1024 * 1024 }),
   ).catch(conflict);
-  const [root, common, gitDir, head, branch, ...extra] = stdout.split('\n');
-  const project = await withLocalGit(() =>
-    gitExeca(
-      [
-        '-C',
-        repo,
-        'rev-parse',
-        '--path-format=absolute',
-        '--show-toplevel',
-        '--git-common-dir',
-      ],
-      { timeout: 3000, maxBuffer: 16384 },
-    ),
-  ).catch(conflict);
-  const [projectRoot, projectCommon, ...unexpected] =
-    project.stdout.split('\n');
+  return result.stdout;
+}
+
+async function checkoutHead(cwd: string) {
+  const text = await localGit(
+    cwd,
+    'rev-parse',
+    '--path-format=absolute',
+    '--show-toplevel',
+    '--git-common-dir',
+    '--absolute-git-dir',
+    'HEAD',
+    '--abbrev-ref',
+    'HEAD',
+  );
+  const [root, common, gitDir, head, branch, ...extra] = text.split('\n');
+  if (extra.length || !root || !common || !gitDir || !head || !branch)
+    conflict();
+  return { root, common, gitDir, head, branch };
+}
+
+// A copied .git file resolves to its donor's admin directory. Require both
+// registration and the reverse gitdir pointer, even for a registered path.
+async function verifyOwner(root: string, admin: string, common: string) {
+  const dotGit = join(root, '.git');
+  const marker = await bounded(fs.lstat(dotGit));
+  if (admin === common) {
+    if (!marker.isDirectory() || admin !== dotGit) conflict();
+    return;
+  }
+  if (!marker.isFile() || dirname(admin) !== join(common, 'worktrees'))
+    conflict();
+  const link = join(admin, 'gitdir');
+  const info = await bounded(fs.lstat(link));
+  if (!info.isFile() || info.size > 16384) conflict();
+  const owner = (await bounded(fs.readFile(link, 'utf8'))).replace(
+    /\r?\n$/,
+    '',
+  );
+  if (!owner || (await bounded(fs.realpath(resolve(admin, owner)))) !== dotGit)
+    conflict();
+}
+
+async function verifyCheckout(cwd: string, repo: string, checkout: Directory) {
+  const target = await checkoutHead(cwd);
+  const project = await localGit(
+    repo,
+    'rev-parse',
+    '--path-format=absolute',
+    '--show-toplevel',
+    '--git-common-dir',
+    '--absolute-git-dir',
+  );
+  const [root, common, admin, ...extra] = project.split('\n');
   if (
     extra.length ||
-    !branch ||
-    !head ||
-    root !== realpathSync(cwd) ||
+    !admin ||
     !common ||
-    !projectCommon ||
-    unexpected.length ||
-    projectRoot !== realpathSync(repo)
+    root !== (await bounded(fs.realpath(repo))) ||
+    target.root !== checkout.path
   )
     conflict();
-  const commonDir = await fs.realpath(common).catch(conflict);
-  if (commonDir !== (await fs.realpath(projectCommon).catch(conflict)))
-    conflict();
-  return { gitDir, head, branch, commonDir };
+  const commonDir = await bounded(fs.realpath(common));
+  if (commonDir !== (await bounded(fs.realpath(target.common)))) conflict();
+  const registered = (
+    await localGit(repo, 'worktree', 'list', '--porcelain', '-z')
+  ).split('\0\0');
+  for (const path of new Set([root, target.root])) {
+    const matches = registered.filter((record) =>
+      record.startsWith('worktree ' + path + '\0'),
+    );
+    if (matches.length !== 1 || matches[0].includes('\0prunable')) conflict();
+  }
+  const targetAdmin = await bounded(fs.realpath(target.gitDir));
+  await verifyOwner(target.root, targetAdmin, commonDir);
+  const projectAdmin = await bounded(fs.realpath(admin));
+  if (root !== target.root) await verifyOwner(root, projectAdmin, commonDir);
+  return { target, commonDir, targetAdmin, projectAdmin };
 }
 
 type Handler = NonNullable<
@@ -171,7 +220,7 @@ export function controlScripts(ctx: AppContext): Handler {
       const project = await new ProjectsRepo(ctx.db).getById(projectId);
       if (!project) conflict();
       const checkout =
-        method === 'script.start' ? directory(target.cwd) : undefined;
+        method === 'script.start' ? await directory(target.cwd) : undefined;
       if (checkout) {
         await checkOtherCheckouts(ctx, workspaceId, target.cwd, checkout, () =>
           check(projectId),
@@ -179,8 +228,9 @@ export function controlScripts(ctx: AppContext): Handler {
         check(projectId);
       }
       const git = checkout
-        ? await checkoutHead(target.cwd, project.repoPath)
+        ? await verifyCheckout(target.cwd, project.repoPath, checkout)
         : undefined;
+      check(projectId);
       const { scripts, env } = await previewProjectSettings(ctx.db, project);
       const configured = terminalActionsForScripts(scripts).filter(
         (a) => a.kind === 'custom',
@@ -222,9 +272,13 @@ export function controlScripts(ctx: AppContext): Handler {
         actions.filter((a) => a.actionId === actionId).map((a) => a.actionId);
       if (!ids.length) throw new AppError('not_found', 'Unknown saved action.');
       const selected = configured.filter((a) => ids.includes(a.id));
+      if (!isDeepStrictEqual(checkout, await directory(target.cwd))) conflict();
+      check(projectId);
+      // Last asynchronous observation. Keep all remaining checks synchronous.
+      const latest = await checkoutHead(target.cwd);
       check(projectId);
       if (
-        !isDeepStrictEqual(checkout, directory(target.cwd)) ||
+        !isDeepStrictEqual(git.target, latest) ||
         generation !== ctx.workspaces.scriptGeneration() ||
         actionsStarted !== ctx.process.registry.actionGeneration ||
         ctx.process.registry
@@ -276,8 +330,8 @@ export function controlScripts(ctx: AppContext): Handler {
       projectId,
       workspaceId,
       ...target,
-      checkout: before.git.branch,
-      commit: before.git.head,
+      checkout: before.git.target.branch,
+      commit: before.git.target.head,
       actionId,
       scripts: idle.map((a) => a.scriptName),
     });

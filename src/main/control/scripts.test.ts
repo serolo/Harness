@@ -22,6 +22,7 @@ import { terminalActionsForScripts } from '../ipc/terminalActions';
 import { setUserDataRoot } from '../paths';
 import { ProcessRegistry, ProcessRunner } from '../process';
 import { PtyService } from '../pty';
+import * as settingsStore from '../settings/projectStore';
 import { WorkspaceManager } from '../workspace';
 import { decideApproval } from './grantPolicy';
 import { scriptMethods } from './scriptProtocol';
@@ -81,6 +82,10 @@ it
     'linked project',
     'private IDs',
     'slow checkout',
+    'copied pointer',
+    'swapped owner',
+    'late switch',
+    'stalled target',
   ])(
   'compiled saved action control — %s',
   async (scenario) => {
@@ -144,6 +149,32 @@ it
         repoPath,
         defaultBranch: 'main',
       });
+      let worktreePath = cwd;
+      if (scenario === 'copied pointer' || scenario === 'swapped owner') {
+        const owner = join(home, 'owner');
+        await execa('git', [
+          '-C',
+          cwd,
+          'worktree',
+          'add',
+          '-b',
+          'owner',
+          owner,
+        ]);
+        worktreePath = join(home, 'target');
+        if (scenario === 'swapped owner')
+          await execa('git', [
+            '-C',
+            cwd,
+            'worktree',
+            'add',
+            '-b',
+            'target',
+            worktreePath,
+          ]);
+        else mkdirSync(worktreePath);
+        await fs.copyFile(join(owner, '.git'), join(worktreePath, '.git'));
+      }
       const row = {
         projectId,
         name: 'demo',
@@ -151,7 +182,7 @@ it
         baseBranch: 'main',
         harness: 'claude_code',
         status: 'idle',
-        worktreePath: cwd,
+        worktreePath,
       } as const;
       const { id: workspaceId } = await rows.create(row);
       const command =
@@ -239,6 +270,52 @@ it
         });
       const launch = (requestId: string, actionId = 'group:dev') =>
         call('start_script', { requestId, actionId });
+      if (scenario === 'copied pointer' || scenario === 'swapped owner') {
+        approve.mockClear();
+        expect((await start('foreign')).exitCode).not.toBe(0);
+        expect(approve).not.toHaveBeenCalled();
+        expect(registry.saved.size).toBe(0);
+        return;
+      }
+      if (scenario === 'late switch') {
+        const load = settingsStore.previewProjectSettings;
+        let count = 0;
+        const spy = vi
+          .spyOn(settingsStore, 'previewProjectSettings')
+          .mockImplementation(async (...args) => {
+            const value = await load(...args);
+            if (++count === 3)
+              await execa('git', ['-C', cwd, 'switch', '-c', 'external']);
+            return value;
+          });
+        try {
+          expect((await start('late')).exitCode).not.toBe(0);
+          expect(count).toBe(3);
+          expect(registry.saved.size).toBe(0);
+        } finally {
+          spy.mockRestore();
+        }
+        return;
+      }
+      if (scenario === 'stalled target') {
+        const lstat = fs.lstat;
+        const pending = vi
+          .spyOn(fs, 'lstat')
+          .mockImplementation(async (path, options) => {
+            if (path === cwd) return new Promise<never>(() => {});
+            return lstat(path, options);
+          });
+        try {
+          approve.mockClear();
+          expect(JSON.parse((await start('stalled')).stdout).error?.code).toBe(
+            'conflict',
+          );
+          expect(approve).not.toHaveBeenCalled();
+        } finally {
+          pending.mockRestore();
+        }
+        return;
+      }
       if (scenario === 'linked project') {
         expect((await start('linked')).exitCode).toBe(0);
         await vi.waitFor(() => expect(registry.list()).toHaveLength(0), {

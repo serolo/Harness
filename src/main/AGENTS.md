@@ -59,3 +59,5 @@ remains capped at 30 days. Only Desktop can extend it or remove the expiry.
 ### Paired saved actions
 
 Only expose custom saved actions and Desktop groups. Metadata permits catalog and PTY observations. The scripts scope always requires a targeted Allow once decision, and unattended keys cannot launch. Keep the socket readable through final admission. Recheck grant, settings, physical checkout, Git identity and competing launches after approval and durable reservation. Reject shared checkouts, ambiguous selections and managed startup conflicts. Keep execution IDs distinct from terminal handles. PTY exit describes the observed shell only. Never infer descendant cleanup, send input, or restart a conflicting action.
+
+For script starts, verify both Git registration and the linked worktree’s reverse `gitdir` pointer. Keep checkout identity lookups asynchronous and bounded. Read the target HEAD, branch and Git paths again after settings and filesystem checks. Desktop can reject observed changes through admission, but an external Git writer can still change the checkout between that last read and native spawn.

@@ -1,0 +1,285 @@
+//! File access relative to a folder granted by the native picker.
+mod create;
+mod edit;
+pub use edit::Edit;
+
+use rustix::fs::{openat, statat, AtFlags, Dir, FileType, Mode, OFlags};
+use serde::Serialize;
+use std::{
+    fs::{File, OpenOptions},
+    io::Read,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+};
+
+const MAX_TEXT: u64 = 1024 * 1024;
+const MAX_ENTRIES: usize = 4096;
+pub(crate) const MAX_DEPTH: usize = 64;
+const UNAVAILABLE: &str = "This item is unavailable. Refresh the folder and try again.";
+const MOVED: &str = "The repository moved or changed. Please select it again.";
+const INVALID: &str = "Choose the root of a Git repository with a .git directory.";
+
+#[derive(Debug, Serialize)]
+pub struct Entry {
+    pub name: String,
+    pub directory: bool,
+}
+
+pub struct Repo {
+    path: PathBuf,
+    root: File,
+    git: File,
+    id: (u64, u64),
+}
+
+fn identity(file: &File) -> Result<(u64, u64), String> {
+    let m = file.metadata().map_err(|_| MOVED)?;
+    Ok((m.dev(), m.ino()))
+}
+
+fn root_dir(path: &Path) -> Result<File, String> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY)
+        .open(path)
+        .map_err(|_| MOVED.into())
+}
+
+// Only single components reach openat. Pin each intermediate directory before
+// looking up the next component, even when the workspace is changing.
+fn subdir(parent: &File, name: &str) -> Result<File, String> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let child = File::from(openat(parent, name, flags, Mode::empty()).map_err(|_| UNAVAILABLE)?);
+    if identity(&child)?.0 != identity(parent)?.0 {
+        return Err(UNAVAILABLE.into());
+    }
+    Ok(child)
+}
+
+fn text(parent: &File, name: &str, limit: u64) -> Result<String, String> {
+    open_text(parent, name, limit).map(|(contents, _)| contents)
+}
+
+fn open_text(parent: &File, name: &str, limit: u64) -> Result<(String, File), String> {
+    let before = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| UNAVAILABLE)?;
+    if FileType::from_raw_mode(before.st_mode) != FileType::RegularFile
+        || before.st_nlink != 1
+        || before.st_dev as u64 != identity(parent)?.0
+    {
+        return Err(UNAVAILABLE.into());
+    }
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    let file = File::from(openat(parent, name, flags, Mode::empty()).map_err(|_| UNAVAILABLE)?);
+    let meta = file.metadata().map_err(|_| UNAVAILABLE)?;
+    if !meta.is_file()
+        || meta.nlink() != 1
+        || (meta.dev(), meta.ino()) != (before.st_dev as u64, before.st_ino)
+    {
+        return Err(UNAVAILABLE.into());
+    }
+    let mut data = Vec::new();
+    if meta.len() > limit
+        || (&file)
+            .take(limit + 1)
+            .read_to_end(&mut data)
+            .map_err(|_| UNAVAILABLE)? as u64
+            > limit
+    {
+        return Err("Preview is limited to files up to 1 MiB.".into());
+    }
+    let after = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| UNAVAILABLE)?;
+    if after.st_nlink != 1
+        || after.st_dev != before.st_dev
+        || after.st_ino != before.st_ino
+        || after.st_ctime != before.st_ctime
+        || after.st_ctime_nsec != before.st_ctime_nsec
+    {
+        return Err(UNAVAILABLE.into());
+    }
+    if data.contains(&0) {
+        return Err("Binary files cannot be previewed.".into());
+    }
+    Ok((
+        String::from_utf8(data).map_err(|_| "Preview requires UTF-8 text.")?,
+        file,
+    ))
+}
+
+pub(crate) fn visible(name: &str) -> bool {
+    if name.is_empty() || name.contains(['/', '\\']) || name.chars().any(char::is_control) {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with('.')
+        && !matches!(
+            lower.as_str(),
+            ".gitignore" | ".gitattributes" | ".editorconfig" | ".github"
+        )
+    {
+        return false;
+    }
+    !matches!(
+        lower.as_str(),
+        "credentials" | "credentials.json" | "secrets" | "secrets.json" | "auth.json"
+    ) && !lower.starts_with("id_")
+        && ![".key", ".pem", ".p12", ".pfx", ".keystore"]
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+}
+
+// Require the exact on-disk spelling. Case-insensitive and Unicode-normalizing
+// volumes otherwise allow aliases of excluded names in direct requests.
+fn entries(parent: &File) -> Result<Vec<Entry>, String> {
+    scan(parent).map(|(entries, _)| entries)
+}
+
+// Hidden and unsupported items still count toward the directory limit.
+fn scan(parent: &File) -> Result<(Vec<Entry>, usize), String> {
+    let mut entries = Vec::new();
+    let mut count = 0;
+    for item in Dir::read_from(parent).map_err(|_| UNAVAILABLE)? {
+        let item = item.map_err(|_| UNAVAILABLE)?;
+        let bytes = item.file_name().to_bytes();
+        if matches!(bytes, b"." | b"..") {
+            continue;
+        }
+        count += 1;
+        if count > MAX_ENTRIES {
+            return Err("This folder contains more than 4,096 items.".into());
+        }
+        let Ok(name) = std::str::from_utf8(bytes) else {
+            continue;
+        };
+        if !visible(name) {
+            continue;
+        }
+        let directory = match item.file_type() {
+            FileType::Directory => true,
+            FileType::RegularFile => false,
+            _ => continue,
+        };
+        entries.push(Entry {
+            name: name.to_owned(),
+            directory,
+        });
+    }
+    Ok((entries, count))
+}
+
+impl Repo {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        if !path.is_absolute() || path.canonicalize().map_err(|_| MOVED)? != path {
+            return Err(MOVED.into());
+        }
+        let root = root_dir(path)?;
+        let id = identity(&root)?;
+        let marker = statat(&root, ".git", AtFlags::SYMLINK_NOFOLLOW).map_err(|_| INVALID)?;
+        if FileType::from_raw_mode(marker.st_mode) == FileType::RegularFile {
+            return Err("Linked worktrees and submodule roots are not supported yet. Choose the main checkout.".into());
+        }
+        let git = subdir(&root, ".git").map_err(|_| INVALID)?;
+        for dir in ["objects", "refs"] {
+            subdir(&git, dir).map_err(|_| INVALID)?;
+        }
+        let repo = Self {
+            path: path.to_owned(),
+            root,
+            git,
+            id,
+        };
+        repo.branch().ok_or(INVALID)?;
+        Ok(repo)
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(super) fn agent_root(&self) -> Result<&File, String> {
+        self.verify()?;
+        Ok(&self.root)
+    }
+
+    pub fn identity(&self) -> (u64, u64) {
+        self.id
+    }
+
+    fn verify(&self) -> Result<(), String> {
+        if identity(&root_dir(&self.path)?)? != self.id
+            || identity(&subdir(&self.root, ".git")?)? != identity(&self.git)?
+        {
+            return Err(MOVED.into());
+        }
+        Ok(())
+    }
+
+    pub fn branch(&self) -> Option<String> {
+        self.verify().ok()?;
+        let head = text(&self.git, "HEAD", 4096).ok()?;
+        let head = head.trim_end();
+        if let Some(name) = head.strip_prefix("ref: refs/heads/") {
+            return (!name.is_empty()
+                && !name.chars().any(|c| c.is_control() || c.is_whitespace()))
+            .then(|| name.to_owned());
+        }
+        (matches!(head.len(), 40 | 64) && head.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| head[..12].to_owned())
+    }
+
+    fn directory(&self, path: &str) -> Result<File, String> {
+        if path.len() > libc::PATH_MAX as usize || path.split('/').count() > MAX_DEPTH {
+            return Err(UNAVAILABLE.into());
+        }
+        self.verify()?;
+        let mut dir = self.root.try_clone().map_err(|_| UNAVAILABLE)?;
+        if !path.is_empty() {
+            for name in path.split('/') {
+                if !visible(name) || !entries(&dir)?.iter().any(|e| e.directory && e.name == name) {
+                    return Err(UNAVAILABLE.into());
+                }
+                dir = subdir(&dir, name)?;
+            }
+        }
+        Ok(dir)
+    }
+
+    // Discard the response if the directory was moved outside the selected
+    // checkout during the operation. Reopen without following any component.
+    fn verify_directory(&self, path: &str, dir: &File) -> Result<(), String> {
+        self.verify()?;
+        if identity(dir)? != identity(&root_dir(&self.path.join(path))?)? {
+            return Err(UNAVAILABLE.into());
+        }
+        Ok(())
+    }
+
+    pub fn list(&self, path: &str) -> Result<Vec<Entry>, String> {
+        let dir = self.directory(path)?;
+        let mut items = entries(&dir)?;
+        items.sort_by_cached_key(|e| (!e.directory, e.name.to_lowercase()));
+        self.verify_directory(path, &dir)?;
+        Ok(items)
+    }
+
+    fn file_parent<'a>(&self, path: &'a str) -> Result<(File, &'a str, &'a str), String> {
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        if path.starts_with('/') || parent.ends_with('/') || !visible(name) {
+            return Err(UNAVAILABLE.into());
+        }
+        let dir = self.directory(parent)?;
+        if !entries(&dir)?
+            .iter()
+            .any(|e| !e.directory && e.name == name)
+        {
+            return Err(UNAVAILABLE.into());
+        }
+        Ok((dir, parent, name))
+    }
+
+    pub fn read(&self, path: &str) -> Result<String, String> {
+        let (dir, parent, name) = self.file_parent(path)?;
+        let value = text(&dir, name, MAX_TEXT)?;
+        self.verify_directory(parent, &dir)?;
+        Ok(value)
+    }
+}

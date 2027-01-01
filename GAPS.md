@@ -1,5 +1,11 @@
 # Tauri development gaps
 
+## Harness Local
+
+Harness Local remembers named browsing workspaces, the selected folder and file, and appearance settings. Workspaces share one checkout per repository. You can create files and folders and edit UTF-8 files up to 1 MiB. Interactive Claude Code and Codex terminals can run together in the active checkout. Stop both before switching workspaces. Automatic terminal restoration, a general shell, separate worktrees, renaming and deleting files, and reviewing changes remain open. Record issues here without including private project details.
+
+## Disposable development preview
+
 Keep notes here so they survive app restarts. Use synthetic examples and omit credentials, personal paths and private content.
 
 | Workflow | Expected | Observed | Reproduction | Status |

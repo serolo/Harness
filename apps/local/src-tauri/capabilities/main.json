@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "Only the bundled local project explorer may use the typed broker.",
+  "windows": ["main"],
+  "permissions": ["allow-dev-shell-invoke"]
+}

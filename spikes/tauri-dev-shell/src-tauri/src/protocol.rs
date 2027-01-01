@@ -116,6 +116,16 @@ impl Decoder {
         }
     }
 
+    // Only the isolated Rust worker receives request frames in this checkout.
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn requests(key: [u8; AUTH_TAG_BYTES], generation: u64) -> Self {
+        Self {
+            maximum_frame_bytes: MAX_REQUEST_FRAME_BYTES,
+            maximum_buffer_bytes: 2 * MAX_REQUEST_FRAME_BYTES,
+            ..Self::new(key, generation)
+        }
+    }
+
     pub fn push(&mut self, chunk: &[u8]) -> Result<Vec<Frame>, ProtocolError> {
         if self.buffer.len() + chunk.len() > self.maximum_buffer_bytes {
             return Err(ProtocolError("buffer-size"));

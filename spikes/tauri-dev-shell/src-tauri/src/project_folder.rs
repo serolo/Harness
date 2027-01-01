@@ -48,7 +48,7 @@ fn project_row(row: &Value) -> bool {
         }
 }
 
-fn valid_response(route: &str, request: &Value, result: &Value) -> bool {
+pub(super) fn valid_response(route: &str, request: &Value, result: &Value) -> bool {
     let valid = |row: &Value| {
         if row["location"] == "project" {
             project_row(row)

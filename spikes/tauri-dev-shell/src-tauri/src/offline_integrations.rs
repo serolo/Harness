@@ -105,7 +105,7 @@ pub enum Action {
 }
 
 impl Action {
-    fn parse(value: &Value) -> Option<Self> {
+    pub(crate) fn parse(value: &Value) -> Option<Self> {
         let action = match value["action"].as_str()? {
             "read" if diff::exact(value, &["action"]) => return Some(Self::Read),
             "refresh" => Self::Refresh,
@@ -144,7 +144,7 @@ impl Snapshot {
             && (!pending || (self.status != MISSING && self.revision < MAX_REVISION))
     }
 
-    fn parse(value: &Value) -> Option<Self> {
+    pub(crate) fn parse(value: &Value) -> Option<Self> {
         let state = Self {
             revision: value["revision"].as_u64()?,
             status: u8::try_from(value["status"].as_u64()?).ok()?,
@@ -159,7 +159,7 @@ impl Snapshot {
             .then_some(state)
     }
 
-    fn transition(self, pending: bool, request: &Value) -> Option<(Self, bool)> {
+    pub(crate) fn transition(self, pending: bool, request: &Value) -> Option<(Self, bool)> {
         use Action::*;
         let action = Action::parse(request)?;
         if !self.valid(pending) {

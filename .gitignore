@@ -102,3 +102,9 @@ spikes/tauri-promotion/src-tauri/icons/*
 
 # OS / editor
 .DS_Store
+
+# Standalone local Tauri build
+apps/local/dist/
+apps/local/src-tauri/gen/
+apps/local/src-tauri/target/
+apps/local/src-tauri/icons/

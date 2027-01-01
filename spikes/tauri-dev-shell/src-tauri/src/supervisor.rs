@@ -6800,6 +6800,11 @@ fn terminate_and_reap(process: &ProcessHandle, control: &Control) {
 }
 
 #[cfg(test)]
+pub(crate) fn valid_folder_response(route: &str, request: &Value, result: &Value) -> bool {
+    project_folder::valid_response(route, request, result)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::{

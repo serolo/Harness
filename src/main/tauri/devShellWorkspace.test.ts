@@ -620,38 +620,41 @@ describe('Tauri synthetic workspace lifecycle boundary', () => {
     await session.close();
   });
 
-  it('compensates cancellation after Git add but before database commit', async () => {
-    const value = await fixture();
-    const session = await DevShellWorkspaceSession.open(value.dependencies);
-    const controller = new AbortController();
+  it.each(['feature', 'feature/alpha'])(
+    'compensates cancellation after Git add but before database commit for %s',
+    async (branch) => {
+      const value = await fixture();
+      const session = await DevShellWorkspaceSession.open(value.dependencies);
+      const controller = new AbortController();
 
-    await expect(
-      session.runStream(
-        'workspace:create',
-        createRequest(),
-        'owner',
-        controller.signal,
-        streamSink([], (chunk) => {
-          if (chunk.kind === 'phase' && chunk.phase === 'port') {
-            controller.abort();
-          }
-        }),
-      ),
-    ).rejects.toMatchObject({ code: 'conflict' });
+      await expect(
+        session.runStream(
+          'workspace:create',
+          { ...createRequest(), branch },
+          'owner',
+          controller.signal,
+          streamSink([], (chunk) => {
+            if (chunk.kind === 'phase' && chunk.phase === 'port') {
+              controller.abort();
+            }
+          }),
+        ),
+      ).rejects.toMatchObject({ code: 'conflict' });
 
-    expect(value.workspaces).toHaveLength(1);
-    expect(value.events).toEqual([]);
-    expect(
-      await git(value.repositoryRoot, ['branch', '--list', 'feature']),
-    ).toBe('');
-    expect(
-      await git(value.repositoryRoot, ['worktree', 'list', '--porcelain']),
-    ).not.toContain(join(value.managedWorktreeRoot, 'feature'));
-    expect(await readdir(value.lifecycleJournalRoot)).not.toContain(
-      'operation.json',
-    );
-    await session.close();
-  });
+      expect(value.workspaces).toHaveLength(1);
+      expect(value.events).toEqual([]);
+      expect(
+        await git(value.repositoryRoot, ['branch', '--list', branch]),
+      ).toBe('');
+      expect(
+        await git(value.repositoryRoot, ['worktree', 'list', '--porcelain']),
+      ).not.toContain(join(value.managedWorktreeRoot, 'feature'));
+      expect(await readdir(value.lifecycleJournalRoot)).not.toContain(
+        'operation.json',
+      );
+      await session.close();
+    },
+  );
 
   it('preserves an existing branch when its create is cancelled after Git add', async () => {
     const value = await fixture();
@@ -1759,4 +1762,35 @@ describe('Tauri synthetic workspace lifecycle boundary', () => {
       ),
     ).rejects.toMatchObject({ code: 'conflict' });
   });
+});
+
+it('matches the Rust rename fixture without changing the primary branch or checkout path', async () => {
+  const value = await fixture();
+  const seed = 'feature/tauri-dev-shell';
+  await git(value.initialPath, ['branch', '-m', 'development', seed]);
+  value.workspaces[0]!.branch = seed;
+  const session = await DevShellWorkspaceSession.open(value.dependencies);
+  try {
+    const cases = JSON.parse(
+      await readFile('scripts/runtime-parity/rename.json', 'utf8'),
+    ) as { name: string; branch: string }[];
+    expect(cases).toHaveLength(5);
+    for (const { name, branch } of cases) {
+      const result = await session.invoke(
+        'workspace:update',
+        { id: 'dev-workspace', name, renameBranch: true },
+        'owner',
+      );
+      expect(result).toMatchObject({ name, branch, sourceRef: 'main' });
+      expect(value.workspaces[0]?.worktreePath).toBe(value.initialPath);
+      expect(await git(value.initialPath, ['branch', '--show-current'])).toBe(
+        branch,
+      );
+      expect(
+        await git(value.repositoryRoot, ['branch', '--show-current']),
+      ).toBe('main');
+    }
+  } finally {
+    await session.close();
+  }
 });

@@ -12,6 +12,7 @@ export default defineConfig({
       'src/shared/**/*.test.ts',
       'spikes/tauri-dev-shell/src/**/*.test.ts',
       'scripts/dev.test.ts',
+      'apps/local/src/**/*.test.tsx',
     ],
     environment: 'jsdom',
     pool: 'forks',

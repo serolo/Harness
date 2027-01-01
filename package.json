@@ -12,6 +12,9 @@
   "type": "module",
   "scripts": {
     "dev": "node scripts/dev.mjs",
+    "local:frontend": "tsc -p apps/local && vite build apps/local --target safari15",
+    "local:build": "npm run local:frontend && tauri icon build/icon.png -o apps/local/src-tauri/icons && cd apps/local && tauri build --debug --bundles app --ci -- --locked",
+    "local": "npm run local:build && open 'apps/local/src-tauri/target/debug/bundle/macos/Harness Local.app'",
     "tauri:dev": "node scripts/dev.mjs",
     "tauri:dev:stage": "node scripts/tauri-dev-shell-stage.mjs",
     "tauri:dev:typecheck": "tsc -p spikes/tauri-dev-shell/tsconfig.json --noEmit && tsc -p spikes/tauri-dev-shell/sidecar/tsconfig.json --noEmit",

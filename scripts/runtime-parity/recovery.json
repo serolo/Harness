@@ -1,0 +1,18 @@
+{
+  "turns": [
+    ["a", "interrupted", 190],
+    ["b", "interrupted", 200],
+    ["c", "interrupted", 500],
+    ["d", "interrupted", 10],
+    ["e", "interrupted", 10],
+    ["f", "streaming", null],
+    ["g", "streaming", null],
+    ["h", "completed", null]
+  ],
+  "workspaces": [
+    ["idle", "idle"],
+    ["old", "working"],
+    ["other", "working"],
+    ["w", "needs_attention"]
+  ]
+}

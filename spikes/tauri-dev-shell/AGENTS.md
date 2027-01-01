@@ -2,6 +2,307 @@
 
 Run npm run dev from the root. This local derivative exposes only the synthetic session. The PTY is a real shell. Historical fixture and imported-profile guidance below documents the original safety boundaries and does not authorize any additional launch modes. Production remains NO-GO.
 
+## Phase 1 Rust prototype
+
+The daily broker statically selects DailyBackend for ping, ordinary stream opening and cancellation. Keep specialized authorization and cleanup paths intact. The candidate session and macOS helper are test-only. Never add a renderer flag, environment switch or extra capability to activate them. Run the locked Cargo filters `runtime::session` and `runtime::isolation` plus `npm test -- spikes/tauri-dev-shell/src/transport.runtime.test.ts` after boundary changes. The latter Rust filter launches the two ignored subprocess entries itself.
+
+Keep sandbox-dependent and crash-sensitive execution in a supervised Rust process when it migrates. Preserve authenticated directional bounds, per-generation OS denial probes, single ownership and no write replay. See the [Phase 1 decision and limitations](../../reports/rust-sidecar-phase-1-implementation-report.md).
+
+## Phase 2 Rust storage
+
+The private macOS helper now boots a synthetic Git profile and a serialized SQLite worker before answering ping. Keep the database, owner lock and immutable checkout bound to the same profile until the last worker exits. Admit only a newly created empty database or a cleanly closed database from the preceding worker generation. Reject side files, substitutions and future schemas before writes. Never use the profile cleanup routine on user workspaces.
+
+Mirror the TypeScript registry in `src-tauri/src/runtime/storage/migrations.rs`, including duplicate version entries, probes and per-step transactions. Keep manual interruption recovery and status updates inside one transaction before Ready. Explicit Resume remains the only continuation path. Run the [storage compatibility checks](../../scripts/runtime-parity/README.md#rust-storage-and-startup-recovery) on Node 22. The daily launcher still uses Node. See the [Phase 2 report](../../reports/rust-sidecar-phase-2-implementation-report.md).
+
+## Phase 3 Rust reads and settings
+
+Keep `runtime/reads` and `Operation::Service` test-only. Only the trusted session
+may supply internal envelopes. Use the store lane and typed reply collection.
+A settings change and its event share the same owner. After an ambiguous write,
+collect a fresh effective or project snapshot before writing that layer again.
+Preserve the original file pins, offline commit witnesses and one-use leases.
+A matching Cancel can preempt a queued completion even at normal capacity.
+Discard proposals on document replacement. Keep private fixture grants separate.
+
+Run the [read comparison](../../scripts/runtime-parity/README.md#rust-reads-and-settings)
+after service changes. Check the embedded settings defaults and analytics catalog
+against the TypeScript reference. Never regenerate expected values to mask a difference.
+
+## Phase 4 Rust workspace prototype
+
+The test-only Rust session owns the disposable Development checkout and up to 16 additional managed workspaces. Run Git through
+`runtime/workspace/process.rs` with an open directory and trusted arguments.
+Capture refs, clean status and Combined before handoff. Keep the original
+snapshot across worker recovery. A refresh never grants permission to run Git.
+Reject unexplained changes to registration, file identity, HEAD, refs or worktree pointers.
+
+Require receipt of an owner-bound preview before Keep or Delete and receipt of a Combined
+list before selecting a file. A newer Refresh retires the previous list even
+if the queue is full. Keep both confirmations out of recovery. A retained archive
+preserves the linked checkout and registration. Delete removes only a verified clean linked
+checkout. Preserve the branch and reserve its original slug for restore.
+
+For Create, Delete and Restore, sync managed.intent before Git. Use only the
+session's in-memory plan, pinned roots and verified snapshots. Never derive
+authority from journal contents or display paths. Check raw ownership before
+SQLite commit. Publish only after settlement. On worker restart, compensate
+uncommitted additions and finish an interrupted removal when the checkout
+is gone. Preserve uncertain evidence and refuse startup on mismatch. A live
+SQL rollback after removal recreates the checkout from its retained branch.
+Retire launch Combined evidence on any Git metadata change.
+
+Project-folder registration is metadata only. Use the pinned primary repository
+for storage and the workspace sentinel for display. Permit one active project
+row and multiple archived rows. Never add the primary to the managed registry,
+grant it terminal access or remove it during archive. A preview binds the full
+row and current settings even when deletion is always false.
+
+Reconcile the session's project registrations against a closed SQLite snapshot
+before managed or rename recovery. Accept only the recorded pre-commit or
+post-commit state. Recheck raw project paths and claims inside transactions
+that can change workspace rows. A forged archive must block Git cleanup.
+Between operations the primary may have edits, ordinary single-parent commits
+and switches between attached local branches descended from the seed. Verify
+loose objects and replay matching HEAD and branch reflogs before accepting
+new tips. Protect the seed workspace and managed branches throughout. Check the full
+snapshot before and after status, including ignored files. Never refresh a
+pending Git intent or the launch Combined evidence from primary changes.
+Bind previews and buffered workspace replies to the observed checkout revision.
+Create and restore follow the verified branch. Archive preserves the index,
+working files and last registered branch. Never switch on behalf of a request.
+
+Creating a local branch without checking it out leaves no HEAD reflog entry.
+Creation may accompany independent renames and merged deletions. Verify
+a named source against its sealed tip, an attached tip or a proven move
+under that exact name. A source named HEAD must have been attached.
+At first checkout, use only moves already witnessed or reachable without
+skipping a commit or moving the attached branch. An earlier temporary
+name can still prove a creation after its owner has moved on. For a branch
+never checked out, check named sources after all moves finish.
+When several branches are created before a read, follow each creation
+record by exact original name and initial commit to a verified source.
+If a branch was deleted and recreated, its previously verified tip can
+supply a distinct child before deletion. The replacement may then start
+from that child or a descendant in the creation chain. Require the exact
+old name and tip, validate the replacement separately and reject direct
+self-sources and cycles without independent evidence.
+A later commit on a new parent requires its own HEAD
+evidence. Validate each intermediate log and final ref even when no
+checkout visits that branch. New branches invalidate archive previews
+even when the current branch and files stay unchanged.
+A rename can use the exact name of a later creation temporarily. Require
+every borrower to leave before the new owner takes the name. Verify the
+creation source, log and final ref independently of those visits, even
+when both owners have the same tip or the new branch stays inactive.
+Run the [recreated parent checks](../../scripts/runtime-parity/README.md#creation-chains-through-a-recreated-parent),
+the [temporary name checks](../../scripts/runtime-parity/README.md#borrowing-newly-created-branch-names),
+the [standalone branch checks](../../scripts/runtime-parity/README.md#standalone-branch-creation)
+and [creation chain checks](../../scripts/runtime-parity/README.md#branch-creation-chains).
+
+Observe a deleted local branch only if the previously verified tip remains
+reachable from the final attached HEAD. Require paired ref and reflog loss,
+unchanged config bytes after Git replaces the file and the exact empty
+packed-refs header. Protect main, the current branch and registered worktree
+branches, including archived ones. A project folder follows the surviving
+checkout on restore. Never issue a branch deletion for a project request.
+Renames may accompany independent deletions in one observation. Exclude
+only proven rename sources from the deletion checks. Validate every visit
+to a subsequently deleted branch against its previously sealed tip.
+Without its reflog, reject new commits on that branch. A surviving renamed
+branch can keep its own divergent history.
+A surviving branch may borrow a verified deleted name as an intermediate
+step. Allow visits to the sealed owner only before the first move into
+that name. After that move, verify every visit and commit against the
+borrowing histories. Keep the original deletion checks in force.
+If Git deletes and recreates an exact name, require both a replaced ref
+and a fresh reflog. Verify the old tip's reachability and the new creation
+independently. A final checkout under that name belongs to the new owner.
+Any temporary visits must fit between deletion and recreation.
+Run the [recreation checks](../../scripts/runtime-parity/README.md#branch-deletion-and-recreation),
+the [deletion checks](../../scripts/runtime-parity/README.md#merged-local-branch-deletion)
+and [deleted name checks](../../scripts/runtime-parity/README.md#borrowing-deleted-branch-names).
+
+Reserve space before writing Git intents. Pin the source commit in each
+managed intent and pass its ID to Git on creation. Check the linked index,
+files and executable modes against that tree. Restore from the workspace
+branch even when the base has advanced. Keep profiles
+with externally changed primary content out of automatic cleanup. Run the
+[checkout and commit checks](../../scripts/runtime-parity/README.md#new-commits-and-divergent-branches).
+
+For external renames, match previously observed logs by inode before
+replaying HEAD. A branch created and renamed between observations has
+no sealed log. Require a single creation record and derive its original
+name from the first rename. Check the source by its first use, or at
+the end of replay if unused. An independently renamed new branch can
+supply an exact temporary or final name and commit before its first checkout.
+Verify the parent creation first. Keep speculative probes bounded by the
+next checkout. A required source can precede a silent round trip only if
+all later HEAD records still match. Reject circular dependencies.
+Run the [new branch source checks](../../scripts/runtime-parity/README.md#new-branches-as-rename-sources).
+
+A new branch can start at a previously occupied name only after a
+verified deletion. If it then moves, require both original files to have
+disappeared and the final ref and log to have new identities. Verify the
+old tip remains merged and the new log starts with its own creation.
+An attached original must switch away before its replacement can commit,
+move or supply a new tip. With multiple replacements, a deleted name
+may be borrowed before its new owner exists. Require that owner to wait
+until the borrower leaves. A temporary source must have held the exact
+tip in the same replay order before a dependent branch uses it.
+A fresh branch can share a chain or swap with a recreated branch.
+If a mover temporarily uses the fresh branch's starting name, verify
+the visit and the fresh creation separately. Only a previously observed
+branch can supply a tip from before deletion.
+When a direct source and a reused starting name are in the same
+exchange, require a point when the source held the exact commit and
+the starting name was free. An attached commit can end that interval.
+An intermediate branch can retain a commit after its source moves.
+Check when the intermediate name became available and whether the
+immediate parent still held the requested commit when the child could
+be created. A later commit on that parent does not invalidate a child
+already created from its earlier tip.
+When several chains or swaps use the same intermediate, replay its
+temporary users, creation source and dependent moves together. A
+matching commit links the histories. Each child still needs a feasible
+creation in the same order of moves.
+Two shared intermediates may name each other as sources when an
+earlier visit supplies the first creation. Retain that evidence in
+the same replay order through checkout and final validation. Verify
+both permanent refs and logs and reject cycles without a proven source.
+Trace every permanent creation at a borrowed name, even when its
+children keep their original names. For cycles of three or more shared
+intermediates, require a feasible starting commit and verify the order
+of all visits and creations together.
+When several cycles share temporary names, require a single feasible
+order that supplies every cycle. Reject the whole observation if any
+cycle lacks evidence or replay exceeds its budget.
+A final rename can wait when nobody else needs its old name and
+the destination supplies no creation. Replay it when the destination
+is requested and verify every remaining move before accepting history.
+When no commits separate observations, verify every cycle even if
+HEAD never moved. A stale archive preview must still expire. Check
+restart after a switch to a branch at the same commit.
+Exercise four or more linked cycles with moving and stationary
+children. Keep the replay budget independent of the number of cycles.
+When one branch advances in each linked cycle, verify children at
+both the earlier and later commits within their own groups.
+A child created between two commits can retain the earlier tip
+through checkout and rename. Validate its original name, exact
+creation source and checkout record before accepting a reused name.
+For children from successive commits, verify the exact parent and
+commit before following a child through any intermediate names.
+Vary commit counts independently across linked cycles. A checkout of
+an unchanged parent can precede advances in other cycles. Validate
+every checkout and commit in order, including that first visit.
+When commits alternate between cycles, track child checkouts by exact
+parent and commit through private temporary names. Verify the moves
+in order before accepting the final name.
+When several parents advance in each cycle, verify children inherited
+from both initial and later tips. A sibling's advance cannot establish
+a child's source.
+When each parent advances repeatedly, verify earlier children after
+later commits. Include a first checkout under a private temporary
+name and prove the move before accepting that checkout.
+Run the [repeated commit checks](../../scripts/runtime-parity/README.md#multiple-interleaved-commits-per-parent).
+Run the [multiple parent checks](../../scripts/runtime-parity/README.md#interleaved-commits-across-multiple-parents-per-cycle).
+Run the [interleaved commit checks](../../scripts/runtime-parity/README.md#interleaved-commits-across-linked-creation-cycles).
+Run the [mixed commit checks](../../scripts/runtime-parity/README.md#mixed-commit-counts-across-linked-creation-cycles).
+Run the [multi-commit checks](../../scripts/runtime-parity/README.md#three-or-more-commits-per-linked-creation-cycle).
+Run the [two-commit checks](../../scripts/runtime-parity/README.md#two-commits-per-linked-creation-cycle).
+Run the [one-commit checks](../../scripts/runtime-parity/README.md#one-commit-per-linked-creation-cycle).
+Run the [multiple cycle checks](../../scripts/runtime-parity/README.md#multiple-circular-creation-dependencies).
+Run the [circular creation checks](../../scripts/runtime-parity/README.md#circular-creation-across-three-or-more-shared-intermediates).
+Run the [multiple intermediate checks](../../scripts/runtime-parity/README.md#multiple-shared-intermediate-branches).
+Run the [shared intermediate checks](../../scripts/runtime-parity/README.md#shared-intermediates-across-chains-and-swaps).
+Run the [indirect creation checks](../../scripts/runtime-parity/README.md#indirect-creation-in-mixed-chains-and-swaps).
+Run the [multiple mixed checks](../../scripts/runtime-parity/README.md#multiple-mixed-chains-and-swaps).
+Run the [mixed branch checks](../../scripts/runtime-parity/README.md#mixed-fresh-and-recreated-branches).
+Run the [multiple recreation checks](../../scripts/runtime-parity/README.md#renaming-multiple-recreated-branches)
+and the [recreated branch rename checks](../../scripts/runtime-parity/README.md#renaming-a-recreated-branch).
+
+A final name occupied by a different branch requires that owner to move away. A second
+verified move must account for any reuse of the original name. Require
+both refs and logs to agree. During replay, a new branch cannot supply
+a vacancy before its creation source becomes available.
+For multiple new participants, follow creation records by exact original
+name and starting commit. Require an independently verified source before
+propagating that evidence across chains or swaps. Keep proofs that depend
+on a particular ordering of inactive moves local to that replay candidate.
+A new swap participant may supply an independent child before checkout.
+Prove the parent against the same replay candidate as the child. Keep the
+child pending while checking its parent. Only expose all the new owner's
+named tips to inactive children after the entire exchange is verified.
+When a temporary or final name in one swap supplies a creation in another,
+link the histories only on an exact name and commit match. Require the
+supplying move in the same replay candidate before using the dependent
+branch or freeing its name. For a reused name, preserve evidence for
+the original tip. Prove that the original owner moved away before
+using the incoming tip. Reject cycles involving creation and vacancy
+dependencies. If a newly renamed branch connects two swaps, verify
+its creation and each supplying move in the same history. Preserve name
+and path collision checks across the three logs. Keep unrelated swaps independent.
+The connecting branch may revisit its own exact names or use a temporary
+name that either swap has vacated. Match the attached actions after
+checkout and account for every remaining inactive move, even if the
+branch already has its final name.
+Run the [return checks](../../scripts/runtime-parity/README.md#returning-to-an-earlier-name-between-swaps),
+the [renamed branch checks](../../scripts/runtime-parity/README.md#renamed-branches-between-swaps),
+the [linked swap checks](../../scripts/runtime-parity/README.md#temporary-names-linking-separate-swaps),
+the [swap source checks](../../scripts/runtime-parity/README.md#new-swap-participants-as-branch-sources),
+the [multiple participant checks](../../scripts/runtime-parity/README.md#multiple-new-branches-in-one-observation),
+the [new branch rename checks](../../scripts/runtime-parity/README.md#branches-created-and-renamed-between-reads)
+and [mixed chain and swap checks](../../scripts/runtime-parity/README.md#new-branches-in-chains-and-swaps).
+
+Keep each branch's history separate even when tips match. Verify
+each prefix and every intermediate name, including a return to the original
+name. Reject ambiguous aliases and parent/child collisions across histories.
+Independent renames, round trips, open chains and closed cycles may
+share an observation. For an open chain, require a previously vacant
+destination and a final source that remains vacant in both refs and
+reflogs. Open chains and closed cycles may use multiple fresh intermediate
+names per branch. Each move immediately frees its source. Another branch
+can take that name before the original reaches its destination.
+Require at least one intermediate move in each closed cycle. Multiple
+branches may be in transit at once. A branch may revisit a temporary
+name or take it after another branch vacates it. Replay standalone
+renames, chains and cycles linked by shared temporary names together.
+Each must still establish its own vacancy. Require exact spelling and
+exclusive ownership at every move. Reject case and path aliases.
+Keep unrelated histories independent.
+A temporary visit to an original name must follow its owner's departure.
+A visit to a final name must end before the final owner arrives. If the
+name serves both roles, enforce both boundaries in the same replay.
+Run the [endpoint checks](../../scripts/runtime-parity/README.md#borrowing-original-and-final-branch-names),
+the [standalone checks](../../scripts/runtime-parity/README.md#temporary-name-reuse-in-standalone-renames),
+the [open-chain checks](../../scripts/runtime-parity/README.md#temporary-name-reuse-in-open-chains),
+the [cross-swap checks](../../scripts/runtime-parity/README.md#temporary-name-reuse-across-swaps)
+and [single-swap checks](../../scripts/runtime-parity/README.md#temporary-name-reuse-within-a-swap).
+Advance inactive moves only as needed for a vacancy, checkout or completion.
+Never skip a commit or silently move the attached branch. When tips match,
+keep both possible owners of a reused name until HEAD resolves the choice.
+Derive each chain or cycle from the verified logs. Track possible positions
+separately for unrelated groups and check both sides of every checkout against HEAD.
+Every history must finish and every commit must be accounted for before
+accepting any change. Matching final names or tips alone is insufficient.
+A shared ref directory may be recreated only when all its branches moved.
+Require paired HEAD records for each attached rename. Verify
+ordinary commits against the branch attached at that step, its log and
+the parent chain. Allow switches to previously verified local branches.
+An inactive move preserves the branch tip and adds no HEAD record. Do not
+consume a commit while matching inactive moves to a later checkout.
+Revalidate the index even when a switch moves no branch tip.
+Reject protected names, overwrites and unrelated Git changes.
+Run the [rename checks](../../scripts/runtime-parity/README.md#external-local-branch-renames).
+
+An app-issued rename may move only the linked Development feature ref. Pin and sync
+the exact intent before Git. Check the registration and both protected branch
+aliases inside the SQLite transaction. Accept only the expected ref, metadata
+and reflog changes. Use the committed SQLite branch for compensation on worker
+restart. Never replay a forward move or emit an event during recovery. Keep
+uncertain roots and journals for diagnosis. Any actual ref move invalidates
+the original Combined capture, including compensation and renaming back.
+See the [workspace checks](../../scripts/runtime-parity/README.md#rust-workspace-and-git).
+
 ## Boundary rules
 
 - Ordinary Project Folder uses the launcher-owned primary checkout. Keep its real path

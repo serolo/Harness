@@ -22,6 +22,7 @@ mod offline_integrations;
 mod ordinary_chat;
 mod project_registration;
 pub mod protocol;
+mod runtime;
 mod settings_boundary;
 mod sound_preview;
 mod supervisor;

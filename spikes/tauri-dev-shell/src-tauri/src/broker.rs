@@ -29,6 +29,7 @@ use crate::offline_environment;
 use crate::offline_github;
 use crate::offline_integrations;
 use crate::ordinary_chat;
+use crate::runtime::Backend;
 use crate::settings_boundary;
 use crate::sound_preview;
 use crate::supervisor::{
@@ -262,6 +263,47 @@ impl DevShellStreamRequest {
 #[serde(deny_unknown_fields)]
 pub struct DevShellCancelRequest {
     id: String,
+}
+
+// Constructed only after the route, argument and owner checks below.
+// ManagedDevShell remains responsible for generation/feed and checkout grants.
+struct DailyBackend<'a> {
+    state: &'a ManagedDevShell,
+    app: &'a AppHandle,
+    owner: &'a str,
+}
+
+struct ValidatedStream {
+    request: DevShellStreamRequest,
+    sink: Channel<Value>,
+}
+
+impl Backend for DailyBackend<'_> {
+    type Start = ValidatedStream;
+    type Handle = String;
+    type Error = String;
+
+    fn ping(&self) -> Result<Value, String> {
+        self.state
+            .request(self.app, self.owner, "app:ping", Value::Null)
+    }
+
+    fn open(&self, start: ValidatedStream) -> Result<String, String> {
+        let request = start.request;
+        self.state.start_stream(
+            self.app,
+            self.owner,
+            &request.id,
+            &request.channel,
+            request.arg,
+            start.sink,
+        )?;
+        Ok(request.id)
+    }
+
+    fn cancel(&self, id: &String) -> Result<(), String> {
+        self.state.cancel_stream(self.owner, id).map(|_| ())
+    }
 }
 
 fn invalid_staging_paths(route: &str, payload: &Value) -> bool {
@@ -1156,6 +1198,8 @@ fn invoke_scoped_command(
     let response =
         (if registered_settings || (route == "project:list" && state.workspace_review_enabled()) {
             state.project_registration_request(app, owner, &route, payload, registration_scope)
+        } else if route == "app:ping" {
+            DailyBackend { state, app, owner }.ping()
         } else {
             state.request(app, owner, &route, payload)
         })
@@ -1383,16 +1427,17 @@ pub fn dev_shell_stream_start(
     if !allowed {
         return Err(error_value(DevShellError::invalid()));
     }
-    state
-        .start_stream(
-            window.app_handle(),
-            window.label(),
-            &request.id,
-            &request.channel,
-            request.arg,
-            on_event,
-        )
-        .map_err(|_| error_value(DevShellError::conflict()))
+    DailyBackend {
+        state: &state,
+        app: window.app_handle(),
+        owner: window.label(),
+    }
+    .open(ValidatedStream {
+        request,
+        sink: on_event,
+    })
+    .map(|_| ())
+    .map_err(|_| error_value(DevShellError::conflict()))
 }
 
 pub(crate) fn runtime_mode() -> &'static str {
@@ -1422,10 +1467,14 @@ pub async fn dev_shell_stream_cancel(
         .await
         .map_err(|_| error_value(DevShellError::internal()))?;
     }
-    state
-        .cancel_stream(window.label(), &request.id)
-        .map(|_| None)
-        .map_err(|_| error_value(DevShellError::internal()))
+    DailyBackend {
+        state: &state,
+        app: window.app_handle(),
+        owner: window.label(),
+    }
+    .cancel(&request.id)
+    .map(|_| None)
+    .map_err(|_| error_value(DevShellError::internal()))
 }
 
 fn validate_id(value: &str, maximum: usize) -> Result<(), DevShellError> {
@@ -4643,6 +4692,20 @@ fn write_marker(path_env: &str, value: &impl Serialize) -> Result<(), String> {
 #[allow(dead_code)]
 fn _confined(path: &Path, root: &Path) -> bool {
     path.starts_with(root)
+}
+
+#[cfg(test)]
+impl From<crate::runtime::session::Fault> for DevShellError {
+    fn from(fault: crate::runtime::session::Fault) -> Self {
+        use crate::runtime::session::Fault;
+        match fault {
+            Fault::Invalid => Self::invalid(),
+            Fault::Failed => Self::internal(),
+            Fault::Stale | Fault::Unavailable | Fault::Overloaded | Fault::Cancelled => {
+                Self::conflict()
+            }
+        }
+    }
 }
 
 #[cfg(test)]

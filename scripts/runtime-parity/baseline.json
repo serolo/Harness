@@ -1,0 +1,164 @@
+{
+  "contexts": [
+    {
+      "id": "00000000-0000-7000-8000-000000000001",
+      "workspaceId": "dev-workspace",
+      "label": "Untitled",
+      "initialSessionId": null,
+      "position": 0,
+      "createdAt": 1000,
+      "forkSession": false,
+      "initialHarness": null,
+      "initialModel": null
+    }
+  ],
+  "response": {
+    "turns": []
+  },
+  "error": {
+    "__appError": true,
+    "code": "conflict",
+    "message": "Offline history is unavailable."
+  },
+  "request": {
+    "workspaceId": "dev-workspace",
+    "contextId": "00000000-0000-7000-8000-000000000001",
+    "prompt": "Parity check",
+    "sessionId": null,
+    "attachments": []
+  },
+  "stream": [
+    {
+      "kind": "started",
+      "turnId": "00000000-0000-7000-8000-000000000002",
+      "mode": "default",
+      "sessionId": ""
+    },
+    {
+      "kind": "event",
+      "event": {
+        "kind": "text",
+        "delta": "Development "
+      }
+    },
+    {
+      "kind": "event",
+      "event": {
+        "kind": "text",
+        "delta": "offline "
+      }
+    },
+    {
+      "kind": "event",
+      "event": {
+        "kind": "text",
+        "delta": "reply "
+      }
+    },
+    {
+      "kind": "event",
+      "event": {
+        "kind": "text",
+        "delta": "ready."
+      }
+    },
+    {
+      "kind": "event",
+      "event": {
+        "kind": "turn_end"
+      }
+    }
+  ],
+  "events": [
+    {
+      "channel": "workspace:status",
+      "payload": {
+        "workspaceId": "dev-workspace",
+        "status": "working"
+      }
+    },
+    {
+      "channel": "workspace:status",
+      "payload": {
+        "workspaceId": "dev-workspace",
+        "status": "needs_attention"
+      }
+    }
+  ],
+  "database": [
+    {
+      "id": "00000000-0000-7000-8000-000000000002",
+      "workspace_id": "dev-workspace",
+      "idx": 0,
+      "status": "completed",
+      "session_id": null,
+      "mode": "default",
+      "started_at": 1001,
+      "ended_at": 1007,
+      "input_tokens": null,
+      "output_tokens": null,
+      "reverted_at": null,
+      "harness": null,
+      "model": null,
+      "cached_input_tokens": null,
+      "cache_write_input_tokens": null,
+      "cost_micros": null,
+      "pricing_key": null,
+      "context_id": "00000000-0000-7000-8000-000000000001"
+    }
+  ],
+  "persisted": [
+    {
+      "id": "00000000-0000-7000-8000-000000000004",
+      "turn_id": "00000000-0000-7000-8000-000000000002",
+      "kind": "user_message",
+      "payload_json": "{\"kind\":\"user_message\",\"text\":\"Parity check\"}",
+      "ts": 1002
+    },
+    {
+      "id": "00000000-0000-7000-8000-000000000005",
+      "turn_id": "00000000-0000-7000-8000-000000000002",
+      "kind": "text",
+      "payload_json": "{\"kind\":\"text\",\"delta\":\"Development \"}",
+      "ts": 1003
+    },
+    {
+      "id": "00000000-0000-7000-8000-000000000006",
+      "turn_id": "00000000-0000-7000-8000-000000000002",
+      "kind": "text",
+      "payload_json": "{\"kind\":\"text\",\"delta\":\"offline \"}",
+      "ts": 1004
+    },
+    {
+      "id": "00000000-0000-7000-8000-000000000007",
+      "turn_id": "00000000-0000-7000-8000-000000000002",
+      "kind": "text",
+      "payload_json": "{\"kind\":\"text\",\"delta\":\"reply \"}",
+      "ts": 1005
+    },
+    {
+      "id": "00000000-0000-7000-8000-000000000008",
+      "turn_id": "00000000-0000-7000-8000-000000000002",
+      "kind": "text",
+      "payload_json": "{\"kind\":\"text\",\"delta\":\"ready.\"}",
+      "ts": 1006
+    }
+  ],
+  "tabs": [
+    {
+      "id": "00000000-0000-7000-8000-000000000001",
+      "workspace_id": "dev-workspace",
+      "label": "Parity check",
+      "initial_session_id": null,
+      "position": 0,
+      "created_at": 1000,
+      "fork_session": 0,
+      "initial_harness": null,
+      "initial_model": null
+    }
+  ],
+  "workspace": {
+    "id": "dev-workspace",
+    "status": "needs_attention"
+  }
+}

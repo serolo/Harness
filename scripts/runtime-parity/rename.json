@@ -1,0 +1,10 @@
+[
+  {
+    "name": "Crème brûlée / ÉTÉ — 42",
+    "branch": "feature/creme-brulee-ete-42"
+  },
+  { "name": "Creme-Brulee-Ete-42", "branch": "feature/creme-brulee-ete-42" },
+  { "name": "ＡＢＣ … ① / ﬁnal", "branch": "feature/abc-1-final" },
+  { "name": "a/../../main", "branch": "feature/a-main" },
+  { "name": "tauri dev shell", "branch": "feature/tauri-dev-shell" }
+]

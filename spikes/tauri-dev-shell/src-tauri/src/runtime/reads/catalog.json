@@ -1,0 +1,1422 @@
+[
+  {
+    "id": "turns.total",
+    "label": "Turns",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "turns",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "turns.completed",
+    "label": "Completed turns",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "turns",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "turns.error",
+    "label": "Turns ending in error",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "turns",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "turns.interrupted",
+    "label": "Interrupted turns",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "turns",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "turns.watchdog",
+    "label": "Watchdog timeouts",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "tokens.input",
+    "label": "Input tokens",
+    "unit": "tokens",
+    "evidence": "measured",
+    "source": "turns",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "tokens.output",
+    "label": "Output tokens",
+    "unit": "tokens",
+    "evidence": "measured",
+    "source": "turns",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "tokens.cache_read",
+    "label": "Cache-read input tokens",
+    "unit": "tokens",
+    "evidence": "measured",
+    "source": "turns",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "tokens.cache_write",
+    "label": "Cache-write input tokens",
+    "unit": "tokens",
+    "evidence": "measured",
+    "source": "turns",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "tokens.per_completed_turn",
+    "label": "Tokens per completed turn",
+    "unit": "tokens",
+    "evidence": "measured",
+    "source": "turns",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true,
+    "denominator": "completed turns"
+  },
+  {
+    "id": "cost.estimated",
+    "label": "Estimated list-price cost",
+    "unit": "usd_micros",
+    "evidence": "estimated",
+    "source": "turns",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false
+  },
+  {
+    "id": "cost.per_completed_turn",
+    "label": "Estimated cost per completed turn",
+    "unit": "usd_micros",
+    "evidence": "estimated",
+    "source": "turns",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false,
+    "denominator": "priced completed turns"
+  },
+  {
+    "id": "coverage.priced_turns",
+    "label": "Pricing coverage",
+    "unit": "percent",
+    "evidence": "measured",
+    "source": "turns",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true,
+    "denominator": "turns with usage"
+  },
+  {
+    "id": "coverage.usage_reported",
+    "label": "Usage reporting coverage",
+    "unit": "percent",
+    "evidence": "measured",
+    "source": "turns",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true,
+    "denominator": "eligible turns"
+  },
+  {
+    "id": "latency.turn_p50",
+    "label": "Turn duration p50",
+    "unit": "milliseconds",
+    "evidence": "measured",
+    "source": "turns",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true,
+    "otelName": "gen_ai.invoke_agent.duration"
+  },
+  {
+    "id": "latency.turn_p95",
+    "label": "Turn duration p95",
+    "unit": "milliseconds",
+    "evidence": "measured",
+    "source": "turns",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true,
+    "otelName": "gen_ai.invoke_agent.duration"
+  },
+  {
+    "id": "latency.first_visible_output_p50",
+    "label": "First visible output p50",
+    "unit": "milliseconds",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "latency.first_visible_output_p95",
+    "label": "First visible output p95",
+    "unit": "milliseconds",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "interaction.tool_uses",
+    "label": "Tool uses",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "interaction.file_edits",
+    "label": "File edits",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "interaction.questions",
+    "label": "Questions requested",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "interaction.permission_requests",
+    "label": "Permission requests",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "interaction.todo_updates",
+    "label": "Todo updates",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "context.reported_tokens",
+    "label": "Latest reported context tokens",
+    "unit": "tokens",
+    "evidence": "partial",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "context.compactions",
+    "label": "Context compactions",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "context.compaction_duration",
+    "label": "Compaction duration",
+    "unit": "milliseconds",
+    "evidence": "partial",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "context.compaction_reduction",
+    "label": "Compaction token reduction",
+    "unit": "tokens",
+    "evidence": "partial",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "knowledge.configured",
+    "label": "Knowledge configured",
+    "unit": "percent",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true,
+    "denominator": "turns reporting knowledge status"
+  },
+  {
+    "id": "knowledge.used",
+    "label": "Knowledge used",
+    "unit": "percent",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true,
+    "denominator": "turns with knowledge configured"
+  },
+  {
+    "id": "knowledge.no_results",
+    "label": "Knowledge searches with no result",
+    "unit": "percent",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true,
+    "denominator": "turns with knowledge configured"
+  },
+  {
+    "id": "knowledge.fallback",
+    "label": "Knowledge fallback",
+    "unit": "percent",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true,
+    "denominator": "turns with knowledge configured"
+  },
+  {
+    "id": "knowledge.context_tokens",
+    "label": "Knowledge context tokens",
+    "unit": "tokens",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "knowledge.extractions",
+    "label": "Knowledge extractions",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "turn_events",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "knowledge.proposals",
+    "label": "Knowledge proposals",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "turn_events",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "knowledge.rejections",
+    "label": "Rejected knowledge candidates",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "turn_events",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "workers.calls",
+    "label": "Bounded worker calls",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "worker_invocations",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "workers.completed",
+    "label": "Completed worker calls",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "worker_invocations",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "workers.fallback",
+    "label": "Worker fallbacks",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "worker_invocations",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "workers.tokens",
+    "label": "Reported worker tokens",
+    "unit": "tokens",
+    "evidence": "measured",
+    "source": "worker_invocations",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "workers.latency_p50",
+    "label": "Worker latency p50",
+    "unit": "milliseconds",
+    "evidence": "measured",
+    "source": "worker_invocations",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "workers.estimated_coordinator_tokens_avoided",
+    "label": "Estimated coordinator tokens avoided",
+    "unit": "tokens",
+    "evidence": "estimated",
+    "source": "worker_invocations",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false
+  },
+  {
+    "id": "scheduled.done",
+    "label": "Completed scheduled tasks",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "scheduled_tasks",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "scheduled.missed",
+    "label": "Missed scheduled tasks",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "scheduled_tasks",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "scheduled.error",
+    "label": "Scheduled task errors",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "scheduled_tasks",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "scheduled.queue_delay",
+    "label": "Scheduled task queue delay",
+    "unit": "milliseconds",
+    "evidence": "measured",
+    "source": "scheduled_tasks",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "scheduled.limit_resume",
+    "label": "Usage-limit resume tasks",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "scheduled_tasks",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "agents.runs",
+    "label": "Meta-agent runs",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "meta_runs",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "agents.completed",
+    "label": "Completed meta-agent runs",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "meta_runs",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "agents.dispatches",
+    "label": "Meta-agent dispatches",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "meta_dispatches",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "agents.dispatch_duration",
+    "label": "Meta-agent dispatch duration",
+    "unit": "milliseconds",
+    "evidence": "measured",
+    "source": "meta_dispatches",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "agents.fan_out",
+    "label": "Meta-agent fan-out",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "meta_dispatches",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true,
+    "denominator": "meta-agent runs"
+  },
+  {
+    "id": "skills.available",
+    "label": "Skills made available",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "turn_events",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false
+  },
+  {
+    "id": "skills.accessed",
+    "label": "Skills deterministically accessed",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "turn_events",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false
+  },
+  {
+    "id": "skills.reported",
+    "label": "Skills reported as consulted",
+    "unit": "count",
+    "evidence": "partial",
+    "source": "meta_dispatches",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false
+  },
+  {
+    "id": "post_turn.checkpoint_duration",
+    "label": "Checkpoint duration",
+    "unit": "milliseconds",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "post_turn.diff_duration",
+    "label": "Diff reconciliation duration",
+    "unit": "milliseconds",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "post_turn.checks_duration",
+    "label": "Checks refresh duration",
+    "unit": "milliseconds",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "post_turn.knowledge_duration",
+    "label": "Knowledge reconciliation duration",
+    "unit": "milliseconds",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "coverage.turn_spans",
+    "label": "Turn span coverage",
+    "unit": "percent",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true,
+    "denominator": "eligible turns"
+  },
+  {
+    "id": "coverage.models",
+    "label": "Model coverage",
+    "unit": "percent",
+    "evidence": "measured",
+    "source": "turns",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true,
+    "denominator": "eligible turns"
+  },
+  {
+    "id": "coverage.first_visible_output",
+    "label": "First visible output coverage",
+    "unit": "percent",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true,
+    "denominator": "instrumented turns"
+  },
+  {
+    "id": "coverage.knowledge",
+    "label": "Knowledge status coverage",
+    "unit": "percent",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true,
+    "denominator": "instrumented turns"
+  },
+  {
+    "id": "coverage.worker_usage",
+    "label": "Worker usage coverage",
+    "unit": "percent",
+    "evidence": "measured",
+    "source": "worker_invocations",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true,
+    "denominator": "bounded worker calls"
+  },
+  {
+    "id": "coverage.post_turn",
+    "label": "Post-turn operation coverage",
+    "unit": "percent",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true,
+    "denominator": "eligible post-turn operations"
+  },
+  {
+    "id": "health.export_failures",
+    "label": "Local export failures",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "process_health",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false
+  },
+  {
+    "id": "health.truncated_spans",
+    "label": "Truncated local spans",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "process_health",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false
+  },
+  {
+    "id": "health.pruned_spans",
+    "label": "Pruned local spans",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "process_health",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false
+  },
+  {
+    "id": "health.retention_pressure",
+    "label": "Retention capacity used",
+    "unit": "percent",
+    "evidence": "measured",
+    "source": "process_health",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false
+  },
+  {
+    "id": "provider.api_calls",
+    "label": "Provider API calls",
+    "unit": "count",
+    "evidence": "unavailable",
+    "source": "provider_native",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false,
+    "unavailableReason": "Harness observes agent turns, not individual provider requests."
+  },
+  {
+    "id": "provider.api_latency",
+    "label": "Provider API latency",
+    "unit": "milliseconds",
+    "evidence": "unavailable",
+    "source": "provider_native",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false,
+    "unavailableReason": "Provider request boundaries are not available across all harnesses."
+  },
+  {
+    "id": "provider.true_ttft",
+    "label": "Provider time to first token",
+    "unit": "milliseconds",
+    "evidence": "unavailable",
+    "source": "provider_native",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false,
+    "unavailableReason": "First visible Harness output is not provider time to first token."
+  },
+  {
+    "id": "provider.retries",
+    "label": "Provider retries",
+    "unit": "count",
+    "evidence": "unavailable",
+    "source": "provider_native",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false,
+    "unavailableReason": "Provider retry attempts are not reported through the shared harness contract."
+  },
+  {
+    "id": "provider.refusals",
+    "label": "Provider refusals",
+    "unit": "count",
+    "evidence": "unavailable",
+    "source": "provider_native",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false,
+    "unavailableReason": "Provider refusal metadata is not reported consistently across harnesses."
+  },
+  {
+    "id": "provider.tool_success",
+    "label": "Tool success",
+    "unit": "percent",
+    "evidence": "unavailable",
+    "source": "provider_native",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false,
+    "unavailableReason": "Tool results have no provider-neutral success correlation."
+  },
+  {
+    "id": "provider.tool_duration",
+    "label": "Tool duration",
+    "unit": "milliseconds",
+    "evidence": "unavailable",
+    "source": "provider_native",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false,
+    "unavailableReason": "Tool start and result events have no provider-neutral correlation ID."
+  },
+  {
+    "id": "provider.permission_wait",
+    "label": "Permission wait time",
+    "unit": "milliseconds",
+    "evidence": "unavailable",
+    "source": "provider_native",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false,
+    "unavailableReason": "Permission resolution timing is not part of the shared event contract."
+  },
+  {
+    "id": "provider.active_user_time",
+    "label": "Active user time",
+    "unit": "milliseconds",
+    "evidence": "unavailable",
+    "source": "provider_native",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false,
+    "unavailableReason": "Harness does not observe user attention or active-time boundaries."
+  },
+  {
+    "id": "provider.exact_billed_cost",
+    "label": "Exact billed cost",
+    "unit": "usd_micros",
+    "evidence": "unavailable",
+    "source": "provider_native",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false,
+    "unavailableReason": "Local pricing is an estimate and cannot represent subscriptions or credits."
+  },
+  {
+    "id": "provider.ai_authored_lines",
+    "label": "AI-authored lines",
+    "unit": "count",
+    "evidence": "unavailable",
+    "source": "provider_native",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false,
+    "unavailableReason": "Workspace changes cannot be attributed to AI authorship honestly."
+  },
+  {
+    "id": "provider.task_quality",
+    "label": "Task quality",
+    "unit": "percent",
+    "evidence": "unavailable",
+    "source": "provider_native",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false,
+    "unavailableReason": "Process completion and local checks do not prove correctness or quality."
+  },
+  {
+    "id": "errors.provider",
+    "label": "Provider errors",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "errors.application",
+    "label": "Application errors",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "errors.watchdog",
+    "label": "Watchdog errors",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "interaction.file_edits_create",
+    "label": "Files created",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "interaction.file_edits_modify",
+    "label": "Files modified",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "interaction.file_edits_delete",
+    "label": "Files deleted",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "knowledge.searches",
+    "label": "Knowledge searches",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "knowledge.reads",
+    "label": "Knowledge reads",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "knowledge.results",
+    "label": "Knowledge results",
+    "unit": "count",
+    "evidence": "partial",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "knowledge.truncated",
+    "label": "Truncated knowledge results",
+    "unit": "count",
+    "evidence": "partial",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "workers.failed",
+    "label": "Failed worker calls",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "worker_invocations",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "workers.cancelled",
+    "label": "Cancelled worker calls",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "worker_invocations",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "workers.input_bytes",
+    "label": "Worker input bytes",
+    "unit": "bytes",
+    "evidence": "measured",
+    "source": "worker_invocations",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "workers.output_bytes",
+    "label": "Worker output bytes",
+    "unit": "bytes",
+    "evidence": "measured",
+    "source": "worker_invocations",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "agents.failed",
+    "label": "Failed meta-agent runs",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "meta_runs",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "agents.cancelled",
+    "label": "Cancelled meta-agent runs",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "meta_runs",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "agents.dispatch_failed",
+    "label": "Failed meta-agent dispatches",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "meta_dispatches",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "agents.max_depth",
+    "label": "Maximum dispatch depth",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "meta_dispatches",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "post_turn.checkpoint_errors",
+    "label": "Checkpoint errors",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "post_turn.diff_errors",
+    "label": "Diff reconciliation errors",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "post_turn.checks_errors",
+    "label": "Checks refresh errors",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "post_turn.knowledge_errors",
+    "label": "Knowledge reconciliation errors",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "sanitized_spans",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": true
+  },
+  {
+    "id": "health.export_attempts",
+    "label": "Local export attempts",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "process_health",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false
+  },
+  {
+    "id": "health.export_successes",
+    "label": "Successfully exported local spans",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "process_health",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false
+  },
+  {
+    "id": "health.rejected_spans",
+    "label": "Rejected local spans",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "process_health",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false
+  },
+  {
+    "id": "health.last_successful_export_at",
+    "label": "Last successful local export",
+    "unit": "timestamp_ms",
+    "evidence": "measured",
+    "source": "process_health",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false
+  },
+  {
+    "id": "health.dropped_spans",
+    "label": "Explicitly dropped local spans",
+    "unit": "count",
+    "evidence": "measured",
+    "source": "process_health",
+    "supportedScopes": [
+      "all",
+      "project",
+      "workspace"
+    ],
+    "exportable": false
+  }
+]

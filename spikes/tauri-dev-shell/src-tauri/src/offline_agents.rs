@@ -16,11 +16,11 @@ use std::{
 
 pub const ROUTE: &str = "__harness:offlineAgents";
 pub const MAX_FRAME_BYTES: usize = 1024;
-const MAX_REQUEST_BYTES: usize = 256;
+pub(crate) const MAX_REQUEST_BYTES: usize = 256;
 const MAX_REPLY_BYTES: usize = 512;
 #[cfg(feature = "workflow-comparison")]
 const TRACE_LIMIT: usize = 64;
-const MAX_REVISION: u64 = 1_000_000;
+pub(crate) const MAX_REVISION: u64 = 1_000_000;
 const PENDING_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_MARKER: u64 = 16 * 1024;
 
@@ -100,20 +100,20 @@ pub struct Snapshot {
     pub error: bool,
 }
 
-fn valid_token(token: &str) -> bool {
+pub(crate) fn valid_token(token: &str) -> bool {
     token.len() == 32
         && token
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-fn selector<'a, T: Deserialize<'a>>(value: &'a Value) -> Option<T> {
+pub(crate) fn selector<'a, T: Deserialize<'a>>(value: &'a Value) -> Option<T> {
     // Serde's externally tagged object syntax is not a valid wire selector.
     value.is_string().then(|| T::deserialize(value).ok())?
 }
 
 impl Snapshot {
-    fn parse(value: &Value) -> Option<Self> {
+    pub(crate) fn parse(value: &Value) -> Option<Self> {
         if !diff::exact(
             value,
             &[
@@ -165,7 +165,7 @@ impl Snapshot {
 
     // Predict only the permissible delta. A well-formed response with an
     // unrelated revision or with the retained CLI bit erased is still invalid.
-    fn after(mut self, action: Action) -> Option<Self> {
+    pub(crate) fn after(mut self, action: Action) -> Option<Self> {
         use Action::*;
         if self.pending != matches!(action, Complete | Cancel) {
             return None;

@@ -19,7 +19,7 @@ const METRICS: usize = 107;
 // Tests import the authoritative catalog so edits require explicit review.
 const CATALOG_SHA256: &str = "c10c3b15f9ad392c95d37392619dc6d4d2c1ffe279b6bb2fdc379443e59826db";
 
-fn valid_request(arg: &Value) -> bool {
+pub(crate) fn valid_request(arg: &Value) -> bool {
     let (Some(start), Some(end)) = (arg["startAt"].as_u64(), arg["endAt"].as_u64()) else {
         return false;
     };
@@ -278,7 +278,7 @@ fn valid_period(metric: &Value, period: &Value, prior_turns: u64) -> bool {
         && matches_number(&period["delta"], delta(metric["value"].as_f64(), previous))
 }
 
-fn valid_reply(arg: &Value, d: &Value) -> bool {
+pub(crate) fn valid_reply(arg: &Value, d: &Value) -> bool {
     if !valid_request(arg) || !serde_json::to_vec(d).is_ok_and(|v| v.len() <= MAX_PAYLOAD) {
         return false;
     }

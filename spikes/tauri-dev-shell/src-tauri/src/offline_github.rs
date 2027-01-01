@@ -43,7 +43,7 @@ impl Read {
 
     // Compute the only acceptable wire value independently of the Node reply.
     // Equality pins the complete rows, including their order and inert URLs.
-    fn expected(self) -> Option<Value> {
+    pub(crate) fn expected(self) -> Option<Value> {
         match self {
             Self::Status => Some(json!({"disconnected":true})),
             Self::Pulls => project(

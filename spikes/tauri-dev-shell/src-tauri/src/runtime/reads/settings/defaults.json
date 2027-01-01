@@ -1,0 +1,97 @@
+{
+  "scripts": {
+    "run": [],
+    "run_mode": "single"
+  },
+  "env": {},
+  "agent": {
+    "defaultHarness": "claude_code",
+    "mode": "default",
+    "permissionPolicy": {},
+    "prompts": {},
+    "reviewPrompt": "Please review the changes in the current diff. Focus on correctness bugs, security issues, and clear simplifications. Reference specific files and lines, and group your feedback by file.",
+    "prPrompt": "Draft a concise pull request for the changes in the current diff. Return a short, imperative title (under 70 characters) on the first line, then a blank line, then a brief body summarizing what changed and why. Reference the key files touched; do not include unrelated commentary.",
+    "harnessImpl": "auto",
+    "idleWatchdogMinutes": 30,
+    "planTurnWatchdogMinutes": 60,
+    "claudeChromeEnabled": false,
+    "claudeAutoCompactWindow": "inherit"
+  },
+  "git": {
+    "branchPrefix": "agent",
+    "mergeStrategy": "squash",
+    "deleteWorktreeOnArchive": true
+  },
+  "mcp": [],
+  "notifications": {
+    "enabled": true,
+    "onTurnComplete": true,
+    "onError": true,
+    "onNeedsAttention": true,
+    "completionSound": "glass"
+  },
+  "appearance": {
+    "theme": "dark"
+  },
+  "knowledge": {
+    "enabled": false,
+    "storage": "local",
+    "proposal_mode": "review_required",
+    "inject_context": true,
+    "extract_after_turn": true,
+    "show_notifications": true,
+    "search": {
+      "enabled": true,
+      "provider": "basic",
+      "max_results": 12,
+      "max_context_tokens": 4000,
+      "index_sources": false,
+      "rerank": true
+    }
+  },
+  "jira": {
+    "projectKeys": [],
+    "statusColors": [
+      {
+        "status": "To Do",
+        "color": "gray"
+      },
+      {
+        "status": "In Progress",
+        "color": "blue"
+      },
+      {
+        "status": "Code Review",
+        "color": "purple"
+      },
+      {
+        "status": "Ready For QA",
+        "color": "orange"
+      },
+      {
+        "status": "On QA",
+        "color": "teal"
+      },
+      {
+        "status": "Needs Attention",
+        "color": "red"
+      },
+      {
+        "status": "Done",
+        "color": "green"
+      }
+    ],
+    "customFields": []
+  },
+  "delegation": {
+    "bulkReader": {
+      "enabled": false,
+      "provider": "gemini",
+      "minLines": 350
+    },
+    "codeWriter": {
+      "enabled": false,
+      "provider": "kimi"
+    }
+  }
+}

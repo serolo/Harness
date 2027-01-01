@@ -64,14 +64,14 @@ pub fn authorized(grant: &workspace_review::Grant) -> bool {
         && matches(&profile.join(".tauri-environment-b"), &pins["b"], false)
 }
 
-const MAX_REQUEST_BYTES: usize = 512;
+pub(crate) const MAX_REQUEST_BYTES: usize = 512;
 const MAX_REPLY_BYTES: usize = 512;
-const MAX_REVISION: u64 = 1_000_000;
+pub(crate) const MAX_REVISION: u64 = 1_000_000;
 const MAX_ROWS: usize = 4;
 const MAX_SERVERS: usize = 2;
 const MAX_ARGS: usize = 4;
 
-fn valid_env(value: &Value) -> bool {
+pub(crate) fn valid_env(value: &Value) -> bool {
     let mut seen = [false; MAX_ROWS];
     value.as_array().is_some_and(|rows| {
         rows.len() <= MAX_ROWS
@@ -88,7 +88,7 @@ fn valid_env(value: &Value) -> bool {
     })
 }
 
-fn valid_mcp(value: &Value) -> bool {
+pub(crate) fn valid_mcp(value: &Value) -> bool {
     value.as_array().is_some_and(|servers| {
         servers.len() <= MAX_SERVERS
             && servers.iter().all(|s| {
@@ -119,7 +119,7 @@ pub enum Action {
 }
 
 impl Action {
-    fn parse(value: &Value) -> Option<Self> {
+    pub(crate) fn parse(value: &Value) -> Option<Self> {
         let action = match value["action"].as_str()? {
             "read" if diff::exact(value, &["action"]) => return Some(Self::Read),
             "prepare" => Self::Prepare,
@@ -150,7 +150,7 @@ impl Default for Snapshot {
 }
 
 impl Snapshot {
-    fn parse(value: &Value) -> Option<Self> {
+    pub(crate) fn parse(value: &Value) -> Option<Self> {
         if !diff::exact(
             value,
             &["version", "revision", "token", "pending", "env", "mcp"],
@@ -174,7 +174,7 @@ impl Snapshot {
 
     // Predict the durable successor, including the unchanged sibling. Prepare
     // itself must acknowledge the original state, never this successor.
-    fn prepare(&self, value: &Value) -> Option<Self> {
+    pub(crate) fn prepare(&self, value: &Value) -> Option<Self> {
         if Action::parse(value)? != Action::Prepare
             || value["revision"] != self.revision
             || self.revision >= MAX_REVISION

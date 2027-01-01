@@ -18,6 +18,7 @@ import { v7 as uuidv7 } from 'uuid';
 
 import type { StreamSink } from '@shared/ipc';
 import { logger } from '../logging';
+import { savedCommandKey, savedShellCommand } from '../process/savedCommand';
 import type { ProcessRegistry } from '../process';
 import { childProcessEnv } from '../process/childEnv';
 import { treeKillEscalate, treeKillForce } from '../process/kill';
@@ -147,7 +148,7 @@ export class PtyService {
         env.HARNESS_TERMINAL_ACTION = command;
         args = ['/d', '/s', '/c', '%HARNESS_TERMINAL_ACTION%'];
       } else {
-        args = ['-i', '-c', command.replace(/\r\n?/g, '\n')];
+        args = ['-i', '-c', savedShellCommand(command)];
       }
     } else if (
       process.platform === 'darwin' &&
@@ -170,15 +171,14 @@ export class PtyService {
       rows: options.rows ?? 24,
     });
 
-    const executionId =
-      options.actionId && name && command ? uuidv7() : undefined;
-    if (executionId && name && options.actionId) {
+    const executionId = options.actionId && command ? uuidv7() : undefined;
+    if (executionId && command && options.actionId) {
       this.registry.saved.set(executionId, {
         actionId: options.actionId,
         remote: !!options.remote,
         workspaceId,
         cwd,
-        command,
+        commandKey: savedCommandKey(command),
         name,
         status: 'running',
         exitCode: null,
@@ -202,8 +202,10 @@ export class PtyService {
     // by our kill, or by registry teardown.
     proc.onExit(({ exitCode, signal }) => {
       const action = executionId && this.registry.saved.get(executionId);
-      if (action) {
-        delete action.command;
+      // Setup and Archive participate only while live, never in history.
+      if (action && !action.name) this.registry.saved.delete(executionId);
+      else if (action) {
+        delete action.commandKey;
         action.exitCode =
           signal || !Number.isInteger(exitCode) ? null : exitCode;
         action.status =

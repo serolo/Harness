@@ -7,6 +7,7 @@ import { ProjectsRepo } from '../db/repos/projects';
 import { WorkspacesRepo } from '../db/repos/workspaces';
 import { gitExeca, withLocalGit } from '../git';
 import { terminalActionsForScripts } from '../ipc/terminalActions';
+import { savedCommandKey } from '../process/savedCommand';
 import { buildEnv } from '../process/env';
 import { previewProjectSettings } from '../settings/projectStore';
 import type { createControlServer } from './server';
@@ -77,7 +78,13 @@ export function controlScripts(ctx: AppContext): Handler {
       const { cwd } = await workspace();
       const executions = [];
       for (const [executionId, run] of ctx.process.registry.saved) {
-        if (run.workspaceId !== workspaceId || run.cwd !== cwd) continue;
+        if (
+          !run.name ||
+          !run.actionId.startsWith('custom:') ||
+          run.workspaceId !== workspaceId ||
+          run.cwd !== cwd
+        )
+          continue;
         const action = scriptAction.safeParse({
           actionId: run.actionId,
           name: run.name,
@@ -181,7 +188,8 @@ export function controlScripts(ctx: AppContext): Handler {
         for (const r of live) {
           if (
             r.workspaceId !== workspaceId ||
-            (r.command?.trim() === a.command.trim() && r.name !== a.scriptName)
+            (r.commandKey === savedCommandKey(a.command) &&
+              r.name !== a.scriptName)
           )
             conflict();
         }
@@ -190,7 +198,8 @@ export function controlScripts(ctx: AppContext): Handler {
       if (
         !idle.length ||
         idle.length > 100 ||
-        new Set(idle.map((a) => a.command.trim())).size !== idle.length
+        new Set(idle.map((a) => savedCommandKey(a.command))).size !==
+          idle.length
       )
         conflict();
       return {
@@ -234,8 +243,7 @@ export function controlScripts(ctx: AppContext): Handler {
       check(projectId);
     };
     await revalidate();
-    begin();
-    await revalidate();
+    await begin(revalidate);
     const env = buildEnv({
       worktreePath: target.cwd,
       name: target.name,

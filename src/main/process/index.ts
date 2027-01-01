@@ -17,6 +17,7 @@
 // (worktreePath/name/port) flow only as `cwd`/`env`, never interpolated into the string.
 
 import { AppError } from '@shared/errors';
+import { savedCommandKey } from './savedCommand';
 import { execa } from 'execa';
 import { v7 as uuidv7 } from 'uuid';
 
@@ -115,8 +116,8 @@ export class ProcessRegistry {
       actionId: string;
       remote: boolean;
       cwd: string;
-      command?: string;
-      name: string;
+      commandKey?: string;
+      name?: string;
       status: 'running' | 'exited' | 'failed' | 'unknown';
       exitCode: number | null;
     }
@@ -133,7 +134,7 @@ export class ProcessRegistry {
         run.remote &&
         run.status === 'running' &&
         (run.workspaceId === workspaceId || run.cwd === cwd) &&
-        (run.name === name || run.command?.trim() === command.trim())
+        (run.name === name || run.commandKey === savedCommandKey(command))
       )
         throw new AppError('conflict', 'Saved action already running.');
     }

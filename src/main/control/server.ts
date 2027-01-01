@@ -256,6 +256,8 @@ export type ApprovalContext =
     };
 export type ApprovalResult = boolean | 'always' | z.infer<typeof pairingChoice>;
 
+type ScriptAdmission = (revalidate: () => Promise<void>) => Promise<void>;
+
 interface Options {
   dir?: string;
   approve: (
@@ -268,7 +270,7 @@ interface Options {
     projectIds: string[],
     approve: (detail: string) => Promise<boolean>,
     check: (projectId?: string) => void,
-    begin: () => void,
+    begin: ScriptAdmission,
   ) => Promise<unknown>;
   chats?: (
     method: string,
@@ -833,7 +835,7 @@ export function createControlServer(options: Options) {
       if (!client.scopes.includes(scope)) reject('denied');
       const ids = client.projectIds;
       const script = Object.hasOwn(scriptMethods, method);
-      const dispatchChat = async (begin?: () => void) => {
+      const dispatchChat = async (begin?: ScriptAdmission) => {
         let approved = false;
         const dispatch = script
           ? options.scripts
@@ -860,9 +862,9 @@ export function createControlServer(options: Options) {
             return true;
           },
           checkOwner,
-          () => {
+          async (revalidate) => {
             if (!approved || !begin || reserved) reject('denied');
-            begin();
+            await begin(revalidate);
             reserved = true;
           },
         );
@@ -957,13 +959,31 @@ export function createControlServer(options: Options) {
         state.ledger.push(entry);
         save();
       };
+      const reserveScript: ScriptAdmission = async (revalidate) => {
+        reserve();
+        try {
+          await revalidate();
+        } catch (error) {
+          // Only this check is known to precede every native spawn.
+          // Release our exact entry durably, even if the peer left.
+          if (state.ledger.includes(entry)) {
+            const candidate = {
+              ...state,
+              ledger: state.ledger.filter((item) => item !== entry),
+            };
+            save(candidate);
+            state = candidate;
+          }
+          throw error;
+        }
+      };
       // A declined or stale preview must leave no durable reservation, even
       // across restart. Reserve synchronously just before the first mutation.
       if (!needsPreview && !script) reserve();
       // Once approved, the operation belongs to Desktop even if its observer leaves.
       if (chat) {
         try {
-          const result = await dispatchChat(script ? reserve : undefined);
+          const result = await dispatchChat(script ? reserveScript : undefined);
           entry.chatProjectId = target;
           entry.result = script
             ? scriptResult.parse(result)

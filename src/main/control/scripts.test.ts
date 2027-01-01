@@ -68,9 +68,17 @@ it('requires explicit scoped consent and rejects caller launch options', () => {
 });
 
 const cli = process.env.HARNESS_TEST_CLI;
-it.runIf(cli && process.platform === 'darwin')(
-  'runs only approved saved Desktop PTYs through compiled CLI and MCP',
-  async () => {
+it
+  .runIf(cli && process.platform === 'darwin')
+  .each([
+    'approval and execution',
+    'lifecycle',
+    'line endings',
+    'final admission',
+    'partial launch',
+  ])(
+  'compiled saved action control — %s',
+  async (scenario) => {
     const home = mkdtempSync('/tmp/h2-');
     setUserDataRoot(home);
     const db = openDb(join(home, 'test.db'));
@@ -214,6 +222,94 @@ it.runIf(cli && process.platform === 'darwin')(
         });
       const launch = (requestId: string, actionId = 'group:dev') =>
         call('start_script', { requestId, actionId });
+      if (scenario === 'lifecycle' || scenario === 'line endings') {
+        const lf = 'echo launch >> launches\nsleep 2';
+        const crlf = lf.replace('\n', '\r\n');
+        await stored.save(projectId, {
+          scripts: {
+            setup: lf,
+            archive: lf,
+            run: [
+              {
+                name: 'one',
+                command: scenario === 'lifecycle' ? lf : crlf,
+                groups: ['same'],
+              },
+              { name: 'other', command: lf, groups: ['same'] },
+            ],
+          },
+        });
+        approve.mockClear();
+        if (scenario === 'lifecycle') {
+          for (const actionId of ['lifecycle:setup', 'lifecycle:archive']) {
+            await pty.spawn(
+              { workspaceId, cwd, actionId, actionCommand: lf },
+              { push() {}, end() {}, error() {} },
+            );
+            expect(
+              (await call('list_script_executions')).structuredContent,
+            ).toEqual({ executions: [] });
+            expect((await launch(actionId, 'custom:0:one')).isError).toBe(true);
+            await vi.waitFor(() => expect(registry.list()).toHaveLength(0), {
+              timeout: 4000,
+            });
+          }
+          expect(approve).not.toHaveBeenCalled();
+          expect(readFileSync(join(cwd, 'launches'), 'utf8')).toBe(
+            'launch\nlaunch\n',
+          );
+        } else {
+          expect((await launch('duplicate', 'group:same')).isError).toBe(true);
+          expect(approve).not.toHaveBeenCalled();
+          expect((await start('first')).exitCode).toBe(0);
+          expect(
+            (await launch('duplicate-live', 'custom:0:other')).isError,
+          ).toBe(true);
+          expect(() =>
+            registry.assertNoRemoteDuplicate(workspaceId, cwd, 'other', lf),
+          ).toThrow();
+          await vi.waitFor(() => expect(registry.list()).toHaveLength(0), {
+            timeout: 4000,
+          });
+        }
+        return;
+      }
+      if (scenario === 'final admission') {
+        const get = workspaces.get.bind(workspaces);
+        let reads = 0;
+        vi.spyOn(workspaces, 'get').mockImplementation(async (id) => {
+          if (++reads === 3) registry.actionGeneration++;
+          return get(id);
+        });
+        expect((await start('retry')).exitCode).not.toBe(0);
+        expect(registry.saved.size).toBe(0);
+        server.close();
+        await server.enable();
+        expect((await start('retry')).exitCode).toBe(0);
+        await vi.waitFor(() => expect(registry.list()).toHaveLength(0), {
+          timeout: 4000,
+        });
+        expect(registry.saved.size).toBe(1);
+        return;
+      }
+      if (scenario === 'partial launch') {
+        const spawn = await pty.prepareActions();
+        vi.spyOn(pty, 'prepareActions').mockResolvedValueOnce((options) => {
+          if (options.actionName === 'two') throw new Error('native failure');
+          return spawn(options);
+        });
+        expect((await launch('partial')).isError).toBe(true);
+        await vi.waitFor(() => expect(registry.list()).toHaveLength(0), {
+          timeout: 4000,
+        });
+        server.close();
+        await server.enable();
+        expect(JSON.stringify(await launch('partial'))).toContain(
+          'outcome_unknown',
+        );
+        expect(registry.saved.size).toBe(1);
+        return;
+      }
       expect((await call('list_scripts')).structuredContent).toMatchObject(
         JSON.parse(list.stdout).data,
       );

@@ -69,6 +69,13 @@ impl Worktree {
         branch_name(&self.branch) && branch_name(&self.base) && oid(&self.commit)
     }
 
+    fn ready(&self, source: &Path, path: &Path, id: &str, refs: &str) -> bool {
+        let reference = format!("refs/heads/{}", self.branch);
+        refs.lines()
+            .any(|line| line.strip_prefix("commit ") == Some(reference.as_str()))
+            && self.matches(source, path, id, &format!("ref: {reference}"))
+    }
+
     fn matches(&self, source: &Path, path: &Path, id: &str, expected_head: &str) -> bool {
         let admin = source.join(".git/worktrees").join(id);
         directory(path).ok() == Some(self.identity)
@@ -111,6 +118,19 @@ fn git(root: &Path, args: &[&str]) -> Result<String, String> {
     String::from_utf8(out.stdout)
         .map(|s| s.trim_end_matches('\n').to_owned())
         .map_err(|_| UNSAFE.into())
+}
+
+// A symbolic HEAD can outlive the branch it names. Check exact local refs
+// (including packed refs) without treating a later commit as a different workspace.
+fn local_refs(root: &Path) -> Result<String, String> {
+    git(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(objecttype) %(refname)",
+            "refs/heads",
+        ],
+    )
 }
 
 fn preflight(root: &Path, branch: &str, base: &str) -> Result<String, String> {
@@ -207,6 +227,11 @@ impl Library {
     }
 
     pub(super) fn workspace_state(&self, project: &Project, available: bool) -> Vec<Value> {
+        let refs = if available && project.workspaces.iter().any(|w| w.worktree.is_some()) {
+            local_refs(&project.path).unwrap_or_default()
+        } else {
+            String::new()
+        };
         project
             .workspaces
             .iter()
@@ -214,15 +239,9 @@ impl Library {
                 let mut value = json!(w);
                 if let Some(t) = &w.worktree {
                     let path = self.worktree_root().ok().map(|p| p.join(&w.id));
-                    let ready = available
-                        && path.as_ref().is_some_and(|p| {
-                            t.matches(
-                                &project.path,
-                                p,
-                                &w.id,
-                                &format!("ref: refs/heads/{}", t.branch),
-                            )
-                        });
+                    let ready = path
+                        .as_ref()
+                        .is_some_and(|p| t.ready(&project.path, p, &w.id, &refs));
                     value["worktree"] =
                         json!({"path":path,"branch":t.branch,"base":t.base,"ready":ready});
                 }
@@ -315,7 +334,12 @@ impl Library {
             return Err(INCOMPLETE.into());
         }
         git(&path, &["switch", "--no-track", "-c", branch]).map_err(|_| INCOMPLETE)?;
-        if !tree.matches(&source, &path, &key, &format!("ref: refs/heads/{branch}")) {
+        if !tree.ready(
+            &source,
+            &path,
+            &key,
+            &local_refs(&source).map_err(|_| INCOMPLETE)?,
+        ) {
             return Err(INCOMPLETE.into());
         }
         Ok(())
@@ -355,6 +379,42 @@ mod tests {
         let id = lib.add(&source).unwrap();
         lib.create_workspace(&id, "Shared").unwrap();
         (temp, lib, source, id)
+    }
+
+    #[test]
+    fn restart_after_removing_active_shared_skips_leading_worktree() {
+        let (_tmp, mut lib, _root, id) = setup();
+        let main = lib.saved.projects[0].workspaces[0].id.clone();
+        let shared = lib.saved.projects[0].active_workspace.clone();
+        lib.create_worktree(&id, "One", "topic", "main").unwrap();
+        lib.create_workspace(&id, "Later").unwrap();
+        let later = lib.saved.projects[0].active_workspace.clone();
+        lib.remove_workspace(&id, &main).unwrap();
+        assert_eq!(lib.saved.projects[0].active_workspace, later);
+        lib.select_workspace(&id, &shared).unwrap();
+        lib.remove_workspace(&id, &shared).unwrap();
+        let mut restored = Library::load(lib.file.clone()).unwrap();
+        assert_eq!(restored.saved.projects[0].active_workspace, later);
+        assert!(restored.remove_workspace(&id, &later).is_err());
+        assert_eq!(
+            restored.state()["projects"][0]["workspaces"][0]["worktree"]["ready"],
+            true
+        );
+    }
+
+    #[test]
+    fn restart_rejects_dangling_worktree_head() {
+        let (_tmp, mut lib, root, id) = setup();
+        lib.create_worktree(&id, "One", "topic", "main").unwrap();
+        let before = lib.state();
+        let tree = &before["projects"][0]["workspaces"][2]["worktree"];
+        assert_eq!(tree["ready"], true);
+        git(&root, &["update-ref", "-d", "refs/heads/topic"]).unwrap();
+        let mut restored = Library::load(lib.file.clone()).unwrap();
+        let after = restored.state();
+        let unavailable = &after["projects"][0]["workspaces"][2]["worktree"];
+        assert_eq!(unavailable["path"], tree["path"]);
+        assert_eq!(unavailable["ready"], false);
     }
 
     #[test]

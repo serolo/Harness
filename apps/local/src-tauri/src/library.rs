@@ -226,19 +226,16 @@ impl Library {
             if project.workspaces[index].worktree.is_some() {
                 return Err("Removing isolated worktrees is not supported.".into());
             }
-            if project
-                .workspaces
-                .iter()
-                .filter(|w| w.worktree.is_none())
-                .count()
-                == 1
-            {
-                return Err("Keep at least one workspace in this repository.".into());
+            if project.active_workspace == workspace {
+                project.active_workspace = project
+                    .workspaces
+                    .iter()
+                    .find(|w| w.worktree.is_none() && w.id != workspace)
+                    .ok_or("Keep at least one workspace in this repository.")?
+                    .id
+                    .clone();
             }
             project.workspaces.remove(index);
-            if project.active_workspace == workspace {
-                project.active_workspace = project.workspaces[0].id.clone();
-            }
             Ok(())
         })
     }

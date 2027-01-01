@@ -425,6 +425,15 @@ function ActionForm({
             All files, worktrees and Git branches stay on disk. Save any
             worktree paths before forgetting this repository.
           </p>
+          {action.project.workspaces.map(
+            ({ id, name, worktree }) =>
+              worktree && (
+                <div className="worktree" key={id}>
+                  <strong>{name}</strong>
+                  <p>{worktree.path ?? 'Path unavailable'}</p>
+                </div>
+              ),
+          )}
         </>
       )}
       {error && (

@@ -136,6 +136,32 @@ describe('Harness Local', () => {
     expect(screen.getByText('current file')).toBeTruthy();
   });
 
+  it('shows saved worktree paths before forgetting an unavailable source', async () => {
+    const worktree = {
+      branch: 'topic',
+      base: 'main',
+      path: '/fixture/worktrees/retained',
+      ready: false,
+    };
+    backend.state.mockResolvedValue({
+      ...saved,
+      selected: null,
+      projects: [
+        {
+          ...project,
+          available: false,
+          workspaces: [main, { ...docs, worktree }],
+        },
+      ],
+    });
+    render(<App />);
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Forget Example' }),
+    );
+    expect(await screen.findByText(worktree.path)).toBeTruthy();
+    expect(backend.forget).not.toHaveBeenCalled();
+  });
+
   it('waits for confirmation before forgetting a saved project', async () => {
     backend.state.mockResolvedValue(saved);
     backend.list.mockResolvedValue([]);

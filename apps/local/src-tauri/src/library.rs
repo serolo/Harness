@@ -306,6 +306,7 @@ impl Library {
 
     pub fn state(&mut self) -> Value {
         let mut projects = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         for project in &self.saved.projects {
             let repo = project.reopen().ok();
             let branch = repo.as_ref().and_then(Repo::branch);
@@ -321,7 +322,7 @@ impl Library {
                 "available": repo.is_some(),
                 "branch": branch,
                 "activeWorkspace": project.active_workspace,
-                "workspaces": self.workspace_state(project, repo.is_some())
+                "workspaces": self.workspace_state(project, repo.as_ref(), deadline)
             }));
             if self.selected() == Some(&project.id) {
                 self.repo = repo;

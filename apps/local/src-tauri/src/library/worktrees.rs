@@ -1,14 +1,16 @@
 //! Creation only. A linked checkout is never an active Repo until all file
 //! and agent operations can be bound to the same verified workspace.
-use super::{Library, Project, Workspace, MISSING, WORKSPACE_LIMIT};
+mod process;
+use super::{Library, Project, Repo, Workspace, MISSING, WORKSPACE_LIMIT};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    fs::{self, DirBuilder, OpenOptions},
+    fs::{self, DirBuilder, File, OpenOptions},
     io::Read,
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
+    time::{Duration, Instant},
 };
 
 const UNSAFE: &str = "Cannot safely create a worktree in this location.";
@@ -40,12 +42,17 @@ fn oid(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn directory(path: &Path) -> Result<(u64, u64), String> {
+fn pin(path: &Path) -> Result<File, String> {
     let f = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_DIRECTORY)
         .open(path)
         .map_err(|_| UNSAFE)?;
+    Ok(f)
+}
+
+fn directory(path: &Path) -> Result<(u64, u64), String> {
+    let f = pin(path)?;
     let m = f.metadata().map_err(|_| UNSAFE)?;
     Ok((m.dev(), m.ino()))
 }
@@ -87,9 +94,15 @@ impl Worktree {
 }
 
 // No shell, inherited Git overrides, prompts, hooks or implicit network fetches.
-fn git(root: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("/usr/bin/git")
-        .current_dir(root)
+fn git(root: &File, args: &[&str], deadline: Instant) -> Result<String, String> {
+    #[cfg(test)]
+    if tests::STALL.with(|op| Some(&op.get()) == args.first()) {
+        let mut cmd = Command::new("/bin/sleep");
+        cmd.arg("5");
+        return process::run(root, cmd, Instant::now() + Duration::from_millis(80));
+    }
+    let mut command = Command::new("/usr/bin/git");
+    command
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -107,22 +120,13 @@ fn git(root: &Path, args: &[&str]) -> Result<String, String> {
             "-c",
             "gc.auto=0",
         ])
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|_| "Git is unavailable. Check the Apple Command Line Tools.")?;
-    if !out.status.success() {
-        return Err("Git operation failed.".into());
-    }
-    String::from_utf8(out.stdout)
-        .map(|s| s.trim_end_matches('\n').to_owned())
-        .map_err(|_| UNSAFE.into())
+        .args(args);
+    process::run(root, command, deadline)
 }
 
 // A symbolic HEAD can outlive the branch it names. Check exact local refs
 // (including packed refs) without treating a later commit as a different workspace.
-fn local_refs(root: &Path) -> Result<String, String> {
+fn local_refs(root: &File, deadline: Instant) -> Result<String, String> {
     git(
         root,
         &[
@@ -130,10 +134,14 @@ fn local_refs(root: &Path) -> Result<String, String> {
             "--format=%(objecttype) %(refname)",
             "refs/heads",
         ],
+        deadline,
     )
 }
 
-fn preflight(root: &Path, branch: &str, base: &str) -> Result<String, String> {
+fn preflight(repo: &Repo, branch: &str, base: &str, deadline: Instant) -> Result<String, String> {
+    let root = repo.path();
+    let pinned = repo.agent_root()?;
+    let query = |args: &[&str]| git(pinned, args, deadline);
     if !branch_name(branch) || !branch_name(base) {
         return Err("Use a local branch name with letters, digits, /, _, - or dots.".into());
     }
@@ -160,21 +168,27 @@ fn preflight(root: &Path, branch: &str, base: &str) -> Result<String, String> {
         for part in branch.split('/') {
             p.push(part);
             if p.symlink_metadata().is_ok() {
+                // Even an empty directory or an old reflog can preserve a
+                // different spelling on a case-insensitive volume.
+                if !fs::read_dir(p.parent().ok_or(UNSAFE)?)
+                    .map_err(|_| UNSAFE)?
+                    .flatten()
+                    .any(|entry| entry.file_name() == part)
+                {
+                    return Err("Use the existing branch prefix spelling.".into());
+                }
                 directory(&p).map_err(|_| "Choose a new, unused branch name.")?;
             }
         }
     }
     // Refuse repositories that can redirect checkout or invoke local filter programs.
-    let config = git(
-        root,
-        &[
-            "config",
-            "--local",
-            "--no-includes",
-            "--name-only",
-            "--list",
-        ],
-    )?;
+    let config = query(&[
+        "config",
+        "--local",
+        "--no-includes",
+        "--name-only",
+        "--list",
+    ])?;
     if config.lines().any(|k| {
         k.starts_with("filter.")
             || k.starts_with("include")
@@ -186,33 +200,32 @@ fn preflight(root: &Path, branch: &str, base: &str) -> Result<String, String> {
                     | "extensions.relativeworktrees"
                     | "worktree.userelativepaths"
             )
-    }) || git(root, &["rev-parse", "--show-toplevel"])? != root.to_string_lossy()
-        || git(root, &["rev-parse", "--absolute-git-dir"])? != git_dir.to_string_lossy()
+    }) || query(&["rev-parse", "--show-toplevel"])? != root.to_string_lossy()
+        || query(&["rev-parse", "--absolute-git-dir"])? != git_dir.to_string_lossy()
     {
         return Err(UNSAFE.into());
     }
-    let refs = git(
-        root,
-        &["for-each-ref", "--format=%(refname:strip=2)", "refs/heads"],
-    )?;
+    let refs = query(&["for-each-ref", "--format=%(refname:strip=2)", "refs/heads"])?;
     if refs.lines().any(|s| {
-        s.eq_ignore_ascii_case(branch)
-            || s.starts_with(&format!("{branch}/"))
-            || branch.starts_with(&format!("{s}/"))
+        // A case-insensitive filesystem preserves the original directory
+        // spelling. Never create a ref whose recorded name would differ.
+        for (existing, requested) in s.split('/').zip(branch.split('/')) {
+            if existing != requested {
+                return existing.eq_ignore_ascii_case(requested);
+            }
+        }
+        true // identical, or one branch is a prefix of the other
     }) {
         return Err("Choose a new, unused branch name.".into());
     }
     if !refs.lines().any(|s| s == base) {
         return Err("Choose an existing local base branch with a commit.".into());
     }
-    let commit = git(
-        root,
-        &[
-            "rev-parse",
-            "--verify",
-            &format!("refs/heads/{base}^{{commit}}"),
-        ],
-    )?;
+    let commit = query(&[
+        "rev-parse",
+        "--verify",
+        &format!("refs/heads/{base}^{{commit}}"),
+    ])?;
     if !oid(&commit) {
         return Err(UNSAFE.into());
     }
@@ -226,9 +239,16 @@ impl Library {
         Ok(parent.join("worktrees"))
     }
 
-    pub(super) fn workspace_state(&self, project: &Project, available: bool) -> Vec<Value> {
-        let refs = if available && project.workspaces.iter().any(|w| w.worktree.is_some()) {
-            local_refs(&project.path).unwrap_or_default()
+    pub(super) fn workspace_state(
+        &self,
+        project: &Project,
+        repo: Option<&Repo>,
+        deadline: Instant,
+    ) -> Vec<Value> {
+        let refs = if project.workspaces.iter().any(|w| w.worktree.is_some()) {
+            repo.and_then(|r| r.agent_root().ok())
+                .and_then(|root| local_refs(root, deadline).ok())
+                .unwrap_or_default()
         } else {
             String::new()
         };
@@ -278,7 +298,8 @@ impl Library {
         {
             return Err("This branch is already reserved by a workspace.".into());
         }
-        let commit = preflight(&source, branch, base)?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let commit = preflight(repo, branch, base, deadline)?;
         let root = self.worktree_root()?;
         if root.starts_with(&source) || source.starts_with(&root) {
             return Err(UNSAFE.into());
@@ -305,7 +326,9 @@ impl Library {
             .mode(0o700)
             .create(&path)
             .map_err(|_| UNSAFE)?;
-        let identity = directory(&path)?;
+        let checkout = pin(&path)?;
+        let metadata = checkout.metadata().map_err(|_| UNSAFE)?;
+        let identity = (metadata.dev(), metadata.ino());
         let tree = Worktree {
             branch: branch.into(),
             base: base.into(),
@@ -323,22 +346,28 @@ impl Library {
             }
             return Err(e);
         }
-        self.active(id)?.agent_root()?;
+        let source_dir = self.active(id)?.agent_root()?;
         if directory(&path)? != identity {
             return Err(INCOMPLETE.into());
         }
         // Materialize first, so checkout failures cannot strand a new branch.
-        git(&source, &["worktree", "add", "--detach", target, &commit]).map_err(|_| INCOMPLETE)?;
+        git(
+            source_dir,
+            &["worktree", "add", "--detach", target, &commit],
+            deadline,
+        )
+        .map_err(|_| INCOMPLETE)?;
         self.active(id)?.agent_root()?;
         if !tree.matches(&source, &path, &key, &commit) {
             return Err(INCOMPLETE.into());
         }
-        git(&path, &["switch", "--no-track", "-c", branch]).map_err(|_| INCOMPLETE)?;
+        git(&checkout, &["switch", "--no-track", "-c", branch], deadline)
+            .map_err(|_| INCOMPLETE)?;
         if !tree.ready(
             &source,
             &path,
             &key,
-            &local_refs(&source).map_err(|_| INCOMPLETE)?,
+            &local_refs(source_dir, deadline).map_err(|_| INCOMPLETE)?,
         ) {
             return Err(INCOMPLETE.into());
         }
@@ -350,6 +379,14 @@ impl Library {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    thread_local! {
+        pub(super) static STALL: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+    }
+
+    fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+        super::git(&pin(root)?, args, Instant::now() + Duration::from_secs(5))
+    }
 
     fn setup() -> (tempfile::TempDir, Library, PathBuf, String) {
         let temp = tempfile::tempdir().unwrap();
@@ -379,6 +416,61 @@ mod tests {
         let id = lib.add(&source).unwrap();
         lib.create_workspace(&id, "Shared").unwrap();
         (temp, lib, source, id)
+    }
+
+    #[test]
+    fn rejects_case_conflicting_prefix_before_reservation() {
+        let (_tmp, mut lib, root, id) = setup();
+        git(&root, &["branch", "Feature/one"]).unwrap();
+        assert!(lib
+            .create_worktree(&id, "Two", "feature/two", "main")
+            .is_err());
+        assert_eq!(lib.saved.projects[0].workspaces.len(), 2);
+        assert!(!lib.worktree_root().unwrap().exists());
+    }
+
+    #[test]
+    fn pinned_git_command_cannot_mutate_replacement_checkout() {
+        let (_tmp, lib, root, id) = setup();
+        let pinned = lib.active(&id).unwrap().agent_root().unwrap();
+        let moved = root.with_file_name("original");
+        fs::rename(&root, &moved).unwrap();
+        fs::create_dir(&root).unwrap();
+        git(&root, &["init", "-b", "replacement"]).unwrap();
+        super::git(
+            pinned,
+            &["branch", "only-original"],
+            Instant::now() + Duration::from_secs(2),
+        )
+        .unwrap();
+        assert!(moved.join(".git/refs/heads/only-original").exists());
+        assert!(!root.join(".git/refs/heads/only-original").exists());
+    }
+
+    #[test]
+    fn timeouts_leave_checkouts_unavailable_and_reservations_intact() {
+        let (_tmp, mut lib, _root, id) = setup();
+        lib.create_worktree(&id, "One", "topic", "main").unwrap();
+        STALL.set("for-each-ref");
+        let start = Instant::now();
+        assert_eq!(
+            lib.state()["projects"][0]["workspaces"][2]["worktree"]["ready"],
+            false
+        );
+        STALL.set("switch");
+        assert_eq!(
+            lib.create_worktree(&id, "Two", "second", "main")
+                .unwrap_err(),
+            INCOMPLETE
+        );
+        STALL.set("");
+        assert!(start.elapsed() < Duration::from_secs(3));
+        let mut restored = Library::load(lib.file.clone()).unwrap();
+        let state = restored.state();
+        let workspaces = &state["projects"][0]["workspaces"];
+        assert_eq!(workspaces[2]["worktree"]["ready"], true);
+        assert_eq!(workspaces[3]["worktree"]["ready"], false);
+        assert_eq!(workspaces[3]["name"], "Two");
     }
 
     #[test]

@@ -22,7 +22,7 @@ The checkpoint's default Vitest run passed 560 tests. Local keeps all 28 applica
 | `transport.combinedDiff.test.ts` | 22 |
 | `transport.runtime.test.ts` | 181 |
 
-The separate SQLite capture, Node parity suite, legacy main and renderer tests and spike Cargo tests were outside the default 560. Keep their [reference instructions](https://github.com/serolo/Harness/blob/02511fd4cc374679fae05ebb2eaec19ee8b3817d/scripts/runtime-parity/README.md) with the checkpoint. Local's 40 Rust tests run separately. See the [active commands](../README.md#build-and-run). This snapshot has no tracked GitHub Actions workflow or historical `ci/harness-gates.sh`. Independent review and any required remote checks still apply before merge.
+The separate SQLite capture, Node parity suite, legacy main and renderer tests and spike Cargo tests were outside the default 560. Keep their [reference instructions](https://github.com/serolo/Harness/blob/02511fd4cc374679fae05ebb2eaec19ee8b3817d/scripts/runtime-parity/README.md) with the checkpoint. Local's 40 Rust tests run separately. See the [active commands](../README.md#build-and-run). HAR-3 shipped without a tracked workflow. [Harness Local CI](../.github/workflows/harness-local.yml) now covers the active checks only. Independent review and any required remote checks still apply before merge.
 
 ## Retrieve the checkpoint or roll back for comparison
 

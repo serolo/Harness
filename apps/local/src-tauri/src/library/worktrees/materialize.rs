@@ -29,9 +29,15 @@ impl Worktree {
             .map_err(|_| INCOMPLETE)?;
         let stage = scratch.join(id);
         let result = (|| {
+            // fchdir into the original Git directory. Explicit --git-dir=.
+            // disables ancestor discovery without resolving .git again.
+            let registration = repo.git_directory()?;
+            #[cfg(test)]
+            super::tests::replace_source_git(repo.path());
             git(
-                repo.agent_root()?,
+                registration,
                 &[
+                    "--git-dir=.",
                     "worktree",
                     "add",
                     "--no-checkout",

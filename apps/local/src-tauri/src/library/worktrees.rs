@@ -97,14 +97,16 @@ impl Worktree {
 // No shell, inherited Git overrides, prompts, hooks or implicit network fetches.
 fn git(root: &File, args: &[&str], deadline: Instant) -> Result<String, String> {
     #[cfg(test)]
-    if tests::STALL.get() == "first-only" && args.first() == Some(&"for-each-ref") {
+    let operation = args.strip_prefix(&["--git-dir=."]).unwrap_or(args).first();
+    #[cfg(test)]
+    if tests::STALL.get() == "first-only" && operation == Some(&"for-each-ref") {
         tests::STALL.set("");
         let mut cmd = Command::new("/bin/sleep");
         cmd.arg("5");
         return process::run(root, cmd, deadline);
     }
     #[cfg(test)]
-    if tests::STALL.with(|op| Some(&op.get()) == args.first()) {
+    if tests::STALL.with(|op| Some(&op.get()) == operation) {
         let mut cmd = Command::new("/bin/sleep");
         cmd.arg("5");
         return process::run(root, cmd, Instant::now() + Duration::from_millis(80));
@@ -142,16 +144,27 @@ fn git(root: &File, args: &[&str], deadline: Instant) -> Result<String, String> 
 
 // A symbolic HEAD can outlive the branch it names. Check exact local refs
 // (including packed refs) without treating a later commit as a different workspace.
-fn local_refs(root: &File, deadline: Instant) -> Result<String, String> {
-    git(
-        root,
-        &[
-            "for-each-ref",
-            "--format=%(objecttype) %(refname)",
-            "refs/heads",
-        ],
-        deadline,
-    )
+fn local_refs<'a>(
+    repo: &Repo,
+    trees: impl Iterator<Item = &'a Worktree>,
+    deadline: Instant,
+) -> Result<String, String> {
+    // Literal for-each-ref patterns also match descendants of a missing
+    // branch. A single-character glob forces exact pathname matching. The
+    // validated branch names contain no glob metacharacters.
+    let patterns: Vec<_> = trees
+        .map(|tree| format!("refs/head[s]/{}", tree.branch))
+        .collect();
+    if patterns.is_empty() {
+        return Ok(String::new());
+    }
+    let mut args = vec![
+        "--git-dir=.",
+        "for-each-ref",
+        "--format=%(objecttype) %(refname)",
+    ];
+    args.extend(patterns.iter().map(String::as_str));
+    git(repo.git_directory()?, &args, deadline)
 }
 
 fn preflight(repo: &Repo, branch: &str, base: &str, deadline: Instant) -> Result<String, String> {
@@ -261,12 +274,17 @@ impl Library {
         repo: Option<&Repo>,
         deadline: Instant,
     ) -> Vec<Value> {
-        let refs = if project.workspaces.iter().any(|w| w.worktree.is_some()) {
-            repo.and_then(|r| r.agent_root().ok())
-                .and_then(|root| local_refs(root, deadline).ok())
-        } else {
-            None
-        };
+        let refs = repo.and_then(|repo| {
+            local_refs(
+                repo,
+                project
+                    .workspaces
+                    .iter()
+                    .filter_map(|w| w.worktree.as_ref()),
+                deadline,
+            )
+            .ok()
+        });
         project
             .workspaces
             .iter()
@@ -362,15 +380,15 @@ impl Library {
             }
             return Err(e);
         }
-        let source_dir = self.active(id)?.agent_root()?;
+        let repo = self.active(id)?;
         if directory(&path)? != identity {
             return Err(INCOMPLETE.into());
         }
         #[cfg(test)]
         tests::replace_destination(&path, false);
-        tree.materialize(self.active(id)?, &checkout, &path, &key, deadline)
+        tree.materialize(repo, &checkout, &path, &key, deadline)
             .map_err(|_| INCOMPLETE)?;
-        self.active(id)?.agent_root()?;
+        repo.agent_root()?;
         if !tree.matches(&source, &path, &key, &commit) {
             return Err(INCOMPLETE.into());
         }
@@ -380,7 +398,7 @@ impl Library {
             &source,
             &path,
             &key,
-            &local_refs(source_dir, deadline).map_err(|_| INCOMPLETE)?,
+            &local_refs(repo, std::iter::once(&tree), deadline).map_err(|_| INCOMPLETE)?,
         ) {
             return Err(INCOMPLETE.into());
         }
@@ -445,6 +463,77 @@ mod tests {
             fs::rename(old, old.with_file_name("original")).unwrap();
             fs::create_dir_all(path).unwrap();
         }
+    }
+
+    thread_local! {
+        static REPLACE_GIT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn replace_source_git(root: &Path) {
+        if let Some(replace) = REPLACE_GIT.take() {
+            fs::rename(root.join(".git"), root.join("original.git")).unwrap();
+            if replace {
+                symlink(root.parent().unwrap().join(".git"), root.join(".git")).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn registration_never_discovers_an_ancestor_or_replacement() {
+        for replace in [false, true] {
+            let (_tmp, mut lib, root, id) = setup();
+            let parent = root.parent().unwrap();
+            git(parent, &["init", "-b", "outer"]).unwrap();
+            // The ancestor must have the requested commit for an erroneous
+            // worktree add to succeed after the nested .git disappears.
+            fs::write(
+                parent.join(".git/objects/info/alternates"),
+                format!("{}/original.git/objects\n", root.display()),
+            )
+            .unwrap();
+            REPLACE_GIT.set(Some(replace));
+            assert_eq!(
+                lib.create_worktree(&id, "Nested", "nested", "main")
+                    .unwrap_err(),
+                INCOMPLETE
+            );
+            assert!(REPLACE_GIT.get().is_none());
+            assert!(!parent.join(".git/worktrees").exists());
+            assert!(!parent.join(".git/refs/heads/nested").exists());
+            assert_eq!(fs::read_to_string(root.join("note")).unwrap(), "dirty");
+        }
+    }
+
+    #[test]
+    fn readiness_ignores_unrelated_refs_larger_than_the_output_budget() {
+        use std::io::Write;
+        let (_tmp, mut lib, root, id) = setup();
+        let oid = git(&root, &["rev-parse", "HEAD"]).unwrap();
+        let mut packed =
+            std::io::BufWriter::new(File::create(root.join(".git/packed-refs")).unwrap());
+        for i in 0..40000 {
+            writeln!(packed, "{oid} refs/heads/bulk/{i:05}").unwrap();
+        }
+        drop(packed);
+        lib.create_worktree(&id, "Review", "review", "main")
+            .unwrap();
+        let mut restored = Library::load(lib.file.clone()).unwrap();
+        assert_eq!(
+            restored.state()["projects"][0]["workspaces"][2]["worktree"]["ready"],
+            true
+        );
+        let mut missing = restored.saved.projects[0].workspaces[2]
+            .worktree
+            .clone()
+            .unwrap();
+        missing.branch = "bulk".into();
+        let refs = local_refs(
+            restored.active(&id).unwrap(),
+            std::iter::once(&missing),
+            Instant::now() + Duration::from_secs(3),
+        )
+        .unwrap();
+        assert!(refs.is_empty());
     }
 
     #[test]

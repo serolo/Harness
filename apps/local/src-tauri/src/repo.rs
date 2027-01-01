@@ -200,6 +200,11 @@ impl Repo {
         Ok(&self.root)
     }
 
+    pub(super) fn git_directory(&self) -> Result<&File, String> {
+        self.verify()?;
+        Ok(&self.git)
+    }
+
     pub fn identity(&self) -> (u64, u64) {
         self.id
     }

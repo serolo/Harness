@@ -256,7 +256,8 @@ export type ApprovalContext =
     };
 export type ApprovalResult = boolean | 'always' | z.infer<typeof pairingChoice>;
 
-type ScriptAdmission = (revalidate: () => Promise<void>) => Promise<void>;
+// Reserve synchronously and return a rollback for proven pre-spawn failures.
+type ScriptAdmission = () => () => void;
 
 interface Options {
   dir?: string;
@@ -862,10 +863,11 @@ export function createControlServer(options: Options) {
             return true;
           },
           checkOwner,
-          async (revalidate) => {
+          () => {
             if (!approved || !begin || reserved) reject('denied');
-            await begin(revalidate);
+            const release = begin();
             reserved = true;
+            return release;
           },
         );
         if (script && begin && !reserved) reject('denied');
@@ -959,23 +961,17 @@ export function createControlServer(options: Options) {
         state.ledger.push(entry);
         save();
       };
-      const reserveScript: ScriptAdmission = async (revalidate) => {
+      const reserveScript: ScriptAdmission = () => {
         reserve();
-        try {
-          await revalidate();
-        } catch (error) {
-          // Only this check is known to precede every native spawn.
-          // Release our exact entry durably, even if the peer left.
-          if (state.ledger.includes(entry)) {
-            const candidate = {
-              ...state,
-              ledger: state.ledger.filter((item) => item !== entry),
-            };
-            save(candidate);
-            state = candidate;
-          }
-          throw error;
-        }
+        return () => {
+          if (!state.ledger.includes(entry)) return;
+          const candidate = {
+            ...state,
+            ledger: state.ledger.filter((item) => item !== entry),
+          };
+          save(candidate);
+          state = candidate;
+        };
       };
       // A declined or stale preview must leave no durable reservation, even
       // across restart. Reserve synchronously just before the first mutation.

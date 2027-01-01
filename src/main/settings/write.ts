@@ -259,6 +259,12 @@ export function readLegacyProjectSettings(
   );
 }
 
+// User and project-local layers both contribute to saved actions.
+let fileGeneration = 0;
+export function settingsFileGeneration() {
+  return fileGeneration;
+}
+
 /** Options for {@link setSetting}. */
 export interface SetSettingOptions extends LayerLocation {
   /** Which writable layer's file to persist into. */
@@ -309,4 +315,5 @@ export function setSetting(opts: SetSettingOptions): void {
   // Write ONLY this layer's object back (never the merged blob).
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, stringifyToml(current), 'utf8');
+  fileGeneration++;
 }

@@ -3,6 +3,8 @@ import { isAbsolute, join, dirname, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { AppError } from '@shared/errors';
 import type { AppContext } from '../context';
+import { ProjectSettingsRepo } from '../db/repos/projectSettings';
+import { settingsFileGeneration } from '../settings/write';
 import { ProjectsRepo } from '../db/repos/projects';
 import { WorkspacesRepo } from '../db/repos/workspaces';
 import { gitExeca, withLocalGit } from '../git';
@@ -212,7 +214,21 @@ export function controlScripts(ctx: AppContext): Handler {
       return { executions };
     }
 
+    check(projectId);
+    const settingsRepo = new ProjectSettingsRepo(ctx.db);
+    const settingsVersion = settingsRepo.generation(projectId);
+    const filesVersion = settingsFileGeneration();
+    const checkSettings = () => {
+      if (
+        method === 'script.start' &&
+        (settingsVersion === undefined ||
+          settingsRepo.generation(projectId) !== settingsVersion ||
+          settingsFileGeneration() !== filesVersion)
+      )
+        conflict();
+    };
     const preview = async () => {
+      checkSettings();
       const generation =
         method === 'script.start' ? ctx.workspaces.scriptGeneration() : 0;
       const actionsStarted = ctx.process.registry.actionGeneration;
@@ -250,6 +266,7 @@ export function controlScripts(ctx: AppContext): Handler {
           members.set(group, ids);
         }
       }
+      const eligible = new Set(actions.map((a) => a.actionId));
       const groups = [];
       for (const [name, ids] of members) {
         const group = scriptGroup.safeParse({
@@ -260,22 +277,23 @@ export function controlScripts(ctx: AppContext): Handler {
         if (
           group.success &&
           ids.length >= 2 &&
-          ids.every((id) => actions.some((a) => a.actionId === id))
+          ids.every((id) => eligible.has(id))
         )
           groups.push(group.data);
       }
       const catalog = { actions, groups };
       if (!checkout || !git) return { catalog };
       const group = groups.find((g) => g.actionId === actionId);
-      const ids =
-        group?.members ??
-        actions.filter((a) => a.actionId === actionId).map((a) => a.actionId);
-      if (!ids.length) throw new AppError('not_found', 'Unknown saved action.');
-      const selected = configured.filter((a) => ids.includes(a.id));
+      const ids = new Set(
+        group?.members ?? (eligible.has(actionId) ? [actionId] : []),
+      );
+      if (!ids.size) throw new AppError('not_found', 'Unknown saved action.');
+      const selected = configured.filter((a) => ids.has(a.id));
       if (!isDeepStrictEqual(checkout, await directory(target.cwd))) conflict();
       check(projectId);
       // Last asynchronous observation. Keep all remaining checks synchronous.
       const latest = await checkoutHead(target.cwd);
+      checkSettings();
       check(projectId);
       if (
         !isDeepStrictEqual(git.target, latest) ||
@@ -293,15 +311,17 @@ export function controlScripts(ctx: AppContext): Handler {
           (r.workspaceId === workspaceId || r.cwd === target.cwd),
       );
       const idle = selected.filter((a) => {
+        const key = savedCommandKey(a.command);
+        let busy = false;
         for (const r of live) {
-          if (
-            r.workspaceId !== workspaceId ||
-            (r.commandKey === savedCommandKey(a.command) &&
-              r.name !== a.scriptName)
-          )
+          const sameName = r.name === a.scriptName;
+          const sameCommand = r.commandKey === key;
+          // Only an exact match can count as an already-running member.
+          if (r.workspaceId !== workspaceId || sameName !== sameCommand)
             conflict();
+          if (sameName) busy = true;
         }
-        return !live.some((r) => r.name === a.scriptName);
+        return !busy;
       });
       if (
         !idle.length ||
@@ -348,10 +368,24 @@ export function controlScripts(ctx: AppContext): Handler {
       );
       check(projectId);
       if (!isDeepStrictEqual(before, await preview())) conflict();
+      checkSettings();
       check(projectId);
     };
     await revalidate();
-    await begin(revalidate);
+    const release = begin();
+    try {
+      await revalidate();
+      check(projectId);
+      checkSettings();
+      if (
+        before.generation !== ctx.workspaces.scriptGeneration() ||
+        before.actionsStarted !== ctx.process.registry.actionGeneration
+      )
+        conflict();
+    } catch (error) {
+      release();
+      throw error;
+    }
     const env = buildEnv({
       worktreePath: target.cwd,
       name: target.name,

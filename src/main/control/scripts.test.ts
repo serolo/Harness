@@ -18,6 +18,8 @@ import { openDb } from '../db';
 import { ProjectSettingsRepo } from '../db/repos/projectSettings';
 import { ProjectsRepo } from '../db/repos/projects';
 import { WorkspacesRepo } from '../db/repos/workspaces';
+import * as git from '../git';
+import { setSetting } from '../settings/write';
 import { terminalActionsForScripts } from '../ipc/terminalActions';
 import { setUserDataRoot } from '../paths';
 import { ProcessRegistry, ProcessRunner } from '../process';
@@ -85,6 +87,10 @@ it
     'copied pointer',
     'swapped owner',
     'late switch',
+    'late database edit',
+    'late local edit',
+    'obsolete member',
+    'large catalog',
     'stalled target',
   ])(
   'compiled saved action control — %s',
@@ -275,6 +281,75 @@ it
         expect((await start('foreign')).exitCode).not.toBe(0);
         expect(approve).not.toHaveBeenCalled();
         expect(registry.saved.size).toBe(0);
+        return;
+      }
+      if (scenario === 'late database edit' || scenario === 'late local edit') {
+        const invoke = git.gitExeca;
+        let heads = 0;
+        const spy = vi
+          .spyOn(git, 'gitExeca')
+          .mockImplementation((args, options) => {
+            const child = invoke(args, options);
+            // Each preview reads HEAD twice. Hold the final Git result until
+            // a real save through a different settings instance has finished.
+            if (!args.includes('--abbrev-ref') || ++heads !== 6) return child;
+            const edit =
+              scenario === 'late database edit'
+                ? new ProjectSettingsRepo(db).save(projectId, {
+                    scripts: { run: [] },
+                  })
+                : Promise.resolve(
+                    setSetting({
+                      projectDir: cwd,
+                      layer: 'project-local',
+                      keyPath: 'env',
+                      value: { MARK: 'changed' },
+                    }),
+                  );
+            return Object.assign(
+              Promise.all([child, edit]).then(([result]) => result),
+              child,
+            );
+          });
+        try {
+          expect((await start('late-settings')).exitCode).not.toBe(0);
+          expect(heads).toBe(6);
+          expect(registry.saved.size).toBe(0);
+        } finally {
+          spy.mockRestore();
+        }
+        return;
+      }
+      if (scenario === 'obsolete member') {
+        await pty.spawn(
+          {
+            workspaceId,
+            cwd,
+            actionId: 'custom:0:one',
+            actionName: 'one',
+            actionCommand: 'sleep 2',
+          },
+          { push() {}, end() {}, error() {} },
+        );
+        approve.mockClear();
+        expect((await launch('obsolete')).isError).toBe(true);
+        expect(approve).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(registry.list()).toHaveLength(0), {
+          timeout: 4000,
+        });
+        expect(existsSync(join(cwd, 'second'))).toBe(false);
+        return;
+      }
+      if (scenario === 'large catalog') {
+        const many = Array.from({ length: 4000 }, (_, i) => ({
+          name: 'member' + i,
+          command: 'echo ' + i,
+          groups: ['many'],
+        }));
+        await stored.save(projectId, { scripts: { run: many } });
+        const result = JSON.parse((await cliCall('large', 'list')).stdout);
+        expect(result.data.groups[0].members).toHaveLength(many.length);
+        expect((await launch('large', 'group:many')).isError).toBe(true);
         return;
       }
       if (scenario === 'late switch') {

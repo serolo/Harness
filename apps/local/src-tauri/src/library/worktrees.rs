@@ -146,7 +146,10 @@ fn git(root: &File, args: &[&str], deadline: Instant) -> Result<String, String> 
     #[cfg(test)]
     let operation = args.strip_prefix(&["--git-dir=."]).unwrap_or(args).first();
     #[cfg(test)]
-    if tests::STALL.get() == "first-only" && operation == Some(&"for-each-ref") {
+    if matches!(
+        (tests::STALL.get(), operation.copied()),
+        ("first-only", Some("for-each-ref")) | ("first-index", Some("ls-files"))
+    ) {
         tests::STALL.set("");
         let mut cmd = Command::new("/bin/sleep");
         cmd.arg("5");
@@ -374,17 +377,12 @@ impl Library {
         repo: Option<&Repo>,
         deadline: Instant,
     ) -> Vec<Value> {
-        let refs = repo.and_then(|repo| {
-            local_refs(
-                repo,
-                project
-                    .workspaces
-                    .iter()
-                    .filter_map(|w| w.worktree.as_ref()),
-                deadline,
-            )
-            .ok()
-        });
+        let trees = project
+            .workspaces
+            .iter()
+            .filter_map(|w| w.worktree.as_ref());
+        let mut remaining = trees.clone().count() as u32;
+        let refs = repo.and_then(|repo| local_refs(repo, trees, deadline).ok());
         project
             .workspaces
             .iter()
@@ -392,8 +390,13 @@ impl Library {
                 let mut value = json!(w);
                 if let Some(t) = &w.worktree {
                     let path = self.worktree_root().ok().map(|p| p.join(&w.id));
+                    // Split the project's remaining time after the shared ref
+                    // query. Later indexes inherit unused time from earlier ones.
+                    let now = Instant::now();
+                    let share = deadline.saturating_duration_since(now) / remaining;
+                    remaining -= 1;
                     let ready = refs.as_ref().and_then(|refs| {
-                        t.ready(&project.path, path.as_ref()?, &w.id, refs, deadline)
+                        t.ready(&project.path, path.as_ref()?, &w.id, refs, now + share)
                     });
                     value["worktree"] =
                         json!({"path":path,"branch":t.branch,"base":t.base,"ready":ready});
@@ -805,6 +808,29 @@ mod tests {
                 0
             );
         }
+    }
+
+    #[test]
+    fn slow_first_index_does_not_starve_second_in_same_project() {
+        let (_tmp, mut lib, _, id) = setup();
+        lib.create_worktree(&id, "First", "first", "main").unwrap();
+        lib.create_worktree(&id, "Second", "second", "main")
+            .unwrap();
+        let mut restored = Library::load(lib.file.clone()).unwrap();
+        let initial = restored.state();
+        let workspaces = &initial["projects"][0]["workspaces"];
+        assert_eq!(workspaces[2]["worktree"]["ready"], true);
+        assert_eq!(workspaces[3]["worktree"]["ready"], true);
+
+        STALL.set("first-index");
+        let start = Instant::now();
+        let state = restored.state();
+        assert_eq!(STALL.take(), "");
+        assert!(start.elapsed() < Duration::from_secs(4));
+        let refreshed = &state["projects"][0]["workspaces"];
+        assert!(refreshed[2]["worktree"]["ready"].is_null());
+        assert_eq!(refreshed[3]["worktree"]["ready"], true);
+        assert_eq!(restored.state(), initial);
     }
 
     #[test]

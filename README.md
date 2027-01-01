@@ -1,8 +1,35 @@
-# Harness for Tauri development
+# Harness Local
 
-## Harness Local for real repositories
+Harness Local is the standalone macOS Tauri application. Rust serves the bundled React interface directly. The app runs without Node, a sidecar or a development server. Claude Code and Codex are optional external programs and may have their own runtime requirements.
 
-Open **Harness Local.app** from your user Applications folder or run `npm run local` from this checkout to build and open a separate macOS development bundle. The app embeds its interface and uses Rust directly. Node 22 and npm are build tools only for this app.
+## Build and run
+
+Use macOS, Apple Command Line Tools, stable Rust, Node 22 (see `.nvmrc`) and npm. From the repository root, run the following commands. Skip `nvm use` if you already have the pinned Node version.
+
+```sh
+nvm use
+npm ci
+npm run dev
+```
+
+`npm run dev`, `npm run tauri:dev` and `npm run local` build and open the same debug app. Use no flags. The first build compiles the Rust dependencies. Quit the running app before relaunching. Development builds share the Local project list with other builds using the same app identifier.
+
+| Command | Result |
+| --- | --- |
+| `npm run typecheck` | Check Local and the shared TypeScript contracts |
+| `npm test` | Run the Local, launcher and shared tests |
+| `npm run local:frontend` | Typecheck and bundle the Local web assets |
+| `npm run build` or `npm run local:build` | Build the debug bundle at `apps/local/src-tauri/target/debug/bundle/macos/Harness Local.app` without opening it |
+| `npm run check` | Typecheck, run tests and build the app without launching it |
+
+Run the native checks after `npm run check` so the bundled assets and icons are available.
+
+```sh
+cargo check --locked --manifest-path apps/local/src-tauri/Cargo.toml
+cargo test --locked --manifest-path apps/local/src-tauri/Cargo.toml
+```
+
+## Use Harness Local
 
 Use **Open repository** (⌘O) to choose the root of a normal Git checkout. Browse folders, filter the current folder, inspect the branch and preview UTF-8 files up to 1 MiB. Use ⌘R to refresh. The app remembers up to 32 repositories and the last selection in `~/Library/Application Support/com.serolo.harness.local/projects.json`. **Forget** removes a saved entry and leaves the checkout untouched.
 
@@ -26,35 +53,6 @@ Choose **Edit** in a file preview. **Save** (⌘S) writes to the checkout and ke
 
 Editing supports existing writable UTF-8 text files up to 1 MiB with consistent LF or CRLF endings. Saves preserve the byte order mark and executable mode. Hard links, special permission bits and filesystems without atomic file exchange are unsupported. Linked worktrees and a general-purpose shell tab remain unavailable in Harness Local. Symlinks, most hidden files and common credential filenames are excluded. Ordinary files can still contain sensitive information.
 
-Build with `npm run local:build`. After building the frontend, run `cargo test --locked --manifest-path apps/local/src-tauri/Cargo.toml` for native checks. The local interface tests run in `npm run check`.
+## Development scope
 
-## Disposable development preview
-
-This local Mac checkout starts the T59 renderer in Tauri with a supervised Node sidecar. Both development commands open the same app.
-
-```sh
-cd ~/Harness-Tauri/Harness
-nvm use
-npm run dev
-```
-
-Use Node 22 with npm, Rust and the Apple command line tools. If Node 22 is already active, skip `nvm use`. The first launch may compile Rust dependencies. Close any other development shell using port 1433 first.
-
-Select **Development** to explore the app. Start with the sidebar, Files → Combined, Settings and chat. Record what you expected, what happened and the shortest steps to reproduce in [GAPS.md](GAPS.md). Save notes outside the disposable project before quitting with ⌘Q.
-
-### What works in the disposable preview
-
-The session uses synthetic project data. Preferences, chat and workspace state are temporary. Chat is simulated. Real Claude and Codex execution, persistent project storage, Browser and Claude in Chrome are unavailable. The terminal runs a real local shell with your account privileges. Do not enter credentials or run untrusted commands. The diagnostic switch and sample creation controls have been removed.
-
-| Command | Purpose |
-| --- | --- |
-| `npm run dev` or `npm run tauri:dev` | Launch the Tauri development app with no flags |
-| `npm run check` | Typecheck both processes, run the focused daily tests and build the renderer |
-| `npm run tauri:dev:stage` | Prepare the checksum-verified Node runtime and native dependencies |
-| `cargo check --locked --manifest-path spikes/tauri-dev-shell/src-tauri/Cargo.toml` | Check the Rust shell |
-
-This machine has the dependencies and sidecar staged. To restore the frontend dependencies, use `npm ci --ignore-scripts`. The separate stage prepares SQLite and PTY bindings for its pinned runtime. Initial installation and staging may need network access when caches are missing.
-
-## Scope
-
-This independent source snapshot derives from the private T59 successor, based on c120d486. It has no remote. The original migration tree retains the historical proof inputs, comparison tools and approval records. The daily checks cover the launch policy, shared contracts and Tauri transport. They do not satisfy the original release gate. Production Tauri remains NO-GO.
+Track current limitations in [GAPS.md](GAPS.md). The synthetic preview, sidecar staging and Rust migration experiments are historical. See the [ownership audit and checkpoint instructions](plans/harness-local-standalone.md) to reproduce their tests in isolation. This workflow creates a local development build only.

@@ -388,6 +388,11 @@ function useTheme(theme: Settings['theme'] = 'dark') {
 
 export function App() {
   const [state, setState] = useState<State>();
+  const [needsRefresh, setNeedsRefresh] = useState(false);
+  function applySnapshot(snapshot: State) {
+    setState(snapshot);
+    setNeedsRefresh(false);
+  }
   const [revision, setRevision] = useState(0);
   const [pending, setPending] = useState(true);
   const [session, setSession] = useState<EditSession>();
@@ -428,7 +433,7 @@ export function App() {
     setPending(true);
     setError('');
     try {
-      setState(await task());
+      applySnapshot(await task());
       setRevision((n) => n + 1);
       return true;
     } catch (reason) {
@@ -436,8 +441,9 @@ export function App() {
       // visible while updating both the sidebar and the Forget dialog.
       if (action?.kind === 'create') {
         try {
-          setState(await api.state());
+          applySnapshot(await api.state());
         } catch {
+          setNeedsRefresh(true);
           setError(
             message(reason) +
               ' Refresh failed. Reload before forgetting this repository.',
@@ -515,7 +521,7 @@ export function App() {
                 </button>
                 <button
                   className="icon forget"
-                  disabled={locked}
+                  disabled={locked || needsRefresh}
                   aria-label={'Forget ' + p.name}
                   title="Forget repository"
                   onClick={() => edit({ kind: 'forget', project: p })}
@@ -586,6 +592,9 @@ export function App() {
           </button>
         </header>
         {error && !action && <Warning text={error} />}
+        {needsRefresh && !action && !error && (
+          <Warning text="Workspace information may be out of date. Refresh before forgetting a repository." />
+        )}
         {current?.available && workspace && state ? (
           <Agents
             key={current.id + ':' + workspace.id}

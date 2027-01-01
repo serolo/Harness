@@ -234,40 +234,62 @@ describe('Saved workspaces and settings', () => {
     expect(backend.navigate).not.toHaveBeenCalled();
   });
 
-  it('refreshes retained reservations after failed creation and preserves the error', async () => {
-    const worktree = {
-      branch: 'topic',
-      base: 'main',
-      path: '/retained/worktree',
-      ready: false,
-    };
-    backend.state
-      .mockResolvedValueOnce(saved)
-      .mockResolvedValue({
+  it.each([false, true])(
+    'refreshes retained reservations before allowing Forget (refresh fails first: %s)',
+    async (fails) => {
+      const worktree = {
+        branch: 'topic',
+        base: 'main',
+        path: '/retained/worktree',
+        ready: false,
+      };
+      backend.state.mockResolvedValueOnce(saved);
+      if (fails)
+        backend.state
+          .mockRejectedValueOnce('offline')
+          .mockRejectedValueOnce('still offline');
+      backend.state.mockResolvedValue({
         ...saved,
         projects: [{ ...project, workspaces: [main, { ...docs, worktree }] }],
       });
-    backend.list.mockResolvedValue([]);
-    backend.createWorktree.mockRejectedValue('Reservation saved');
-    render(<App />);
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'New workspace' }),
-    );
-    fireEvent.change(screen.getByLabelText('Workspace name'), {
-      target: { value: 'Docs' },
-    });
-    fireEvent.change(screen.getByLabelText('New branch'), {
-      target: { value: 'topic' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
-    expect(await screen.findByText('Reservation saved')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    expect(await screen.findByText('Incomplete or unavailable')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Forget Example' }));
-    expect(
-      within(screen.getByRole('dialog')).getByText(worktree.path),
-    ).toBeTruthy();
-  });
+      backend.list.mockResolvedValue([]);
+      backend.createWorktree.mockRejectedValue('Reservation saved');
+      render(<App />);
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'New workspace' }),
+      );
+      fireEvent.change(screen.getByLabelText('Workspace name'), {
+        target: { value: 'Docs' },
+      });
+      fireEvent.change(screen.getByLabelText('New branch'), {
+        target: { value: 'topic' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+      expect(await screen.findByText(/Reservation saved/)).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      if (fails) {
+        expect(
+          screen.getByText(/Workspace information may be out of date/),
+        ).toBeTruthy();
+        const forget = screen.getByRole('button', {
+          name: 'Forget Example',
+        }) as HTMLButtonElement;
+        expect(forget.disabled).toBe(true);
+        fireEvent.click(forget);
+        expect(screen.queryByRole('dialog')).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+        await screen.findByText(/still offline/);
+        expect(forget.disabled).toBe(true);
+        expect(backend.forget).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      }
+      expect(await screen.findByText('Incomplete or unavailable')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Forget Example' }));
+      expect(
+        within(screen.getByRole('dialog')).getByText(worktree.path),
+      ).toBeTruthy();
+    },
+  );
 
   it('creates an isolated branch without selecting it or moving the active checkout', async () => {
     const worktree = {

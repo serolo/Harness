@@ -77,11 +77,23 @@ impl Worktree {
         branch_name(&self.branch) && branch_name(&self.base) && oid(&self.commit)
     }
 
-    fn ready(&self, source: &Path, path: &Path, id: &str, refs: &str) -> bool {
+    fn ready(
+        &self,
+        source: &Path,
+        path: &Path,
+        id: &str,
+        refs: &str,
+        deadline: Instant,
+    ) -> Option<bool> {
         let reference = format!("refs/heads/{}", self.branch);
-        refs.lines()
+        if !refs
+            .lines()
             .any(|line| line.strip_prefix("commit ") == Some(reference.as_str()))
-            && self.matches(source, path, id, &format!("ref: {reference}"))
+            || !self.matches(source, path, id, &format!("ref: {reference}"))
+        {
+            return Some(false);
+        }
+        index_ready(&source.join(".git/worktrees").join(id), deadline)
     }
 
     fn matches(&self, source: &Path, path: &Path, id: &str, expected_head: &str) -> bool {
@@ -92,6 +104,41 @@ impl Worktree {
             && marker(&admin.join("commondir"), "../..")
             && marker(&admin.join("HEAD"), expected_head)
     }
+}
+
+// Git treats a missing index as empty. Require a real, private file, then
+// let Git parse it. A reserved pathspec keeps stdout bounded regardless of
+// the number of tracked files. Staged additions and deletions are valid.
+fn index_ready(admin: &Path, deadline: Instant) -> Option<bool> {
+    use rustix::fs::{statat, AtFlags, FileType};
+    let Ok(dir) = pin(admin) else {
+        return Some(false);
+    };
+    let identity = || {
+        let stat = statat(&dir, "index", AtFlags::SYMLINK_NOFOLLOW).ok()?;
+        (FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
+            && stat.st_nlink == 1
+            && stat.st_size > 0)
+            .then_some((
+                stat.st_dev,
+                stat.st_ino,
+                stat.st_size,
+                stat.st_ctime,
+                stat.st_ctime_nsec,
+            ))
+    };
+    let Some(before) = identity() else {
+        return Some(false);
+    };
+    let parsed = git(
+        &dir,
+        &["--git-dir=.", "ls-files", "--cached", "--", ".git"],
+        deadline,
+    );
+    if Instant::now() >= deadline || identity() != Some(before) {
+        return None;
+    }
+    Some(parsed.is_ok())
 }
 
 // No shell, inherited Git overrides, prompts, hooks or implicit network fetches.
@@ -305,9 +352,8 @@ impl Library {
                 let mut value = json!(w);
                 if let Some(t) = &w.worktree {
                     let path = self.worktree_root().ok().map(|p| p.join(&w.id));
-                    let ready = refs.as_ref().map(|refs| {
-                        path.as_ref()
-                            .is_some_and(|p| t.ready(&project.path, p, &w.id, refs))
+                    let ready = refs.as_ref().and_then(|refs| {
+                        t.ready(&project.path, path.as_ref()?, &w.id, refs, deadline)
                     });
                     value["worktree"] =
                         json!({"path":path,"branch":t.branch,"base":t.base,"ready":ready});
@@ -341,9 +387,9 @@ impl Library {
             .workspaces
             .iter()
             .filter_map(|w| w.worktree.as_ref())
-            .any(|t| t.branch.eq_ignore_ascii_case(branch))
+            .any(|t| branch_conflicts(&t.branch, branch))
         {
-            return Err("This branch is already reserved by a workspace.".into());
+            return Err("That name conflicts with a reserved workspace branch.".into());
         }
         let deadline = Instant::now() + Duration::from_secs(30);
         let commit = preflight(repo, branch, base, deadline)?;
@@ -428,12 +474,14 @@ impl Library {
             deadline,
         )
         .map_err(|_| INCOMPLETE)?;
-        if !tree.ready(
+        if tree.ready(
             &source,
             &path,
             &key,
             &local_refs(repo, std::iter::once(&tree), deadline).map_err(|_| INCOMPLETE)?,
-        ) {
+            deadline,
+        ) != Some(true)
+        {
             return Err(INCOMPLETE.into());
         }
         Ok(())
@@ -917,6 +965,63 @@ mod tests {
             .next()
             .is_none());
         assert!(git(&root, &["rev-parse", "--verify", "refs/heads/new"]).is_err());
+    }
+
+    #[test]
+    fn interrupted_reservations_protect_branch_prefixes_after_restart() {
+        for (reserved, requested) in [
+            ("topic", "topic/child"),
+            ("topic/child", "topic"),
+            ("Topic/one", "topic/two"),
+        ] {
+            let (_tmp, mut lib, root, id) = setup();
+            STALL.set("branch");
+            let result = lib.create_worktree(&id, "One", reserved, "main");
+            STALL.set("");
+            assert_eq!(result.unwrap_err(), INCOMPLETE);
+            let before = fs::read(&lib.file).unwrap();
+            let mut restored = Library::load(lib.file.clone()).unwrap();
+            assert!(
+                restored
+                    .create_worktree(&id, "Two", requested, "main")
+                    .is_err(),
+                "{reserved} vs {requested}"
+            );
+            assert_eq!(fs::read(&lib.file).unwrap(), before);
+            git(&root, &["branch", reserved, "main"]).unwrap();
+        }
+    }
+
+    #[test]
+    fn restart_requires_usable_index_but_accepts_staged_edits() {
+        let (_tmp, mut lib, root, id) = setup();
+        lib.create_worktree(&id, "One", "topic", "main").unwrap();
+        let key = &lib.saved.projects[0].workspaces[2].id;
+        let checkout = lib.worktree_root().unwrap().join(key);
+        let index = root.join(".git/worktrees").join(key).join("index");
+        let ready = || {
+            Library::load(lib.file.clone()).unwrap().state()["projects"][0]["workspaces"][2]
+                ["worktree"]["ready"]
+                .clone()
+        };
+        fs::write(checkout.join("note"), "staged").unwrap();
+        git(&checkout, &["add", "note"]).unwrap();
+        let staged = fs::read(&index).unwrap();
+        assert_eq!(ready(), true);
+        assert_eq!(fs::read(&index).unwrap(), staged);
+        fs::remove_file(&index).unwrap();
+        assert_eq!(ready(), false);
+        assert!(!index.exists());
+        fs::write(&index, b"broken index").unwrap();
+        assert_eq!(ready(), false);
+        fs::remove_file(&index).unwrap();
+        symlink(root.join(".git/index"), &index).unwrap();
+        assert_eq!(ready(), false);
+        fs::remove_file(&index).unwrap();
+        fs::write(&index, staged).unwrap();
+        assert_eq!(ready(), true);
+        git(&checkout, &["rm", "--cached", "note"]).unwrap();
+        assert_eq!(ready(), true);
     }
 
     #[test]

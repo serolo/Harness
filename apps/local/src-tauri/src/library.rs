@@ -35,6 +35,7 @@ impl Project {
 pub struct Library {
     file: PathBuf,
     saved: Saved,
+    refresh_cursor: usize,
     repo: Option<Repo>,
     editor: Option<editor::ActiveEdit>,
     agents: Vec<agents::Agent>,
@@ -65,6 +66,7 @@ impl Library {
         Ok(Self {
             file,
             saved,
+            refresh_cursor: 0,
             repo,
             editor: None,
             agents: Vec::new(),
@@ -304,24 +306,57 @@ impl Library {
         self.save(next)
     }
 
+    // Budget one Git query per project plus one per linked index. Always fit
+    // the selected project and at least one full background project. Rotate
+    // whole projects so we can share their ref query without caching readiness.
+    fn refresh_costs(&mut self) -> Vec<u32> {
+        let projects = &self.saved.projects;
+        let mut costs = vec![0; projects.len()];
+        let mut capacity = 2 * WORKSPACE_LIMIT;
+        let cost = |p: &Project| {
+            let indexes = p.workspaces.iter().filter(|w| w.worktree.is_some()).count();
+            if indexes == 0 {
+                0
+            } else {
+                indexes + 1
+            }
+        };
+        if let Some(i) = projects
+            .iter()
+            .position(|p| Some(p.id.as_str()) == self.selected())
+        {
+            let selected = cost(&projects[i]);
+            costs[i] = selected as u32;
+            capacity -= selected;
+        }
+        for offset in 0..projects.len() {
+            let i = (self.refresh_cursor + offset) % projects.len();
+            if costs[i] != 0 {
+                continue;
+            }
+            let next = cost(&projects[i]);
+            if next > capacity {
+                self.refresh_cursor = i;
+                break;
+            }
+            costs[i] = next as u32;
+            capacity -= next;
+        }
+        costs
+    }
+
     pub fn state(&mut self) -> Value {
         let mut projects = Vec::new();
-        // Share the refresh budget fairly. A stalled Git query may spend
-        // only its share. Later projects inherit any unused time.
         let refresh_end = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        let mut remaining = self
-            .saved
-            .projects
-            .iter()
-            .filter(|p| p.workspaces.iter().any(|w| w.worktree.is_some()))
-            .count() as u32;
-        for project in &self.saved.projects {
+        let costs = self.refresh_costs();
+        let mut remaining: u32 = costs.iter().sum();
+        for (project, cost) in self.saved.projects.iter().zip(costs) {
             let repo = project.reopen().ok();
             let branch = repo.as_ref().and_then(Repo::branch);
             let now = std::time::Instant::now();
-            let deadline = if project.workspaces.iter().any(|w| w.worktree.is_some()) {
-                let share = refresh_end.saturating_duration_since(now) / remaining;
-                remaining -= 1;
+            let deadline = if cost > 0 {
+                let share = refresh_end.saturating_duration_since(now) * cost / remaining;
+                remaining -= cost;
                 now + share
             } else {
                 now
@@ -338,7 +373,7 @@ impl Library {
                 "available": repo.is_some(),
                 "branch": branch,
                 "activeWorkspace": project.active_workspace,
-                "workspaces": self.workspace_state(project, repo.as_ref(), deadline)
+                "workspaces": self.workspace_state(project, repo.as_ref().filter(|_| cost > 0), deadline)
             }));
             if self.selected() == Some(&project.id) {
                 self.repo = repo;

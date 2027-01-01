@@ -811,6 +811,81 @@ mod tests {
     }
 
     #[test]
+    fn scaled_refresh_reaches_every_index_and_drops_previous_results() {
+        use super::super::{new_id, PROJECT_LIMIT};
+        let (_tmp, mut lib, seed, _) = setup();
+        let oid = git(&seed, &["rev-parse", "HEAD"]).unwrap();
+        let oid = oid.trim();
+        let root = lib.worktree_root().unwrap();
+        fs::create_dir(&root).unwrap();
+        let mut saved = lib.saved.clone();
+        saved.projects.clear();
+        // Share the seed objects and construct linked metadata directly to
+        // exercise real Git reads without running 992 checkout operations.
+        for i in 0..PROJECT_LIMIT {
+            let source = seed.with_file_name(format!("repo-{i}"));
+            fs::create_dir(&source).unwrap();
+            git(&source, &["init", "-b", "main"]).unwrap();
+            let common = source.join(".git");
+            fs::write(
+                common.join("objects/info/alternates"),
+                format!("{}/.git/objects\n", seed.display()),
+            )
+            .unwrap();
+            let mut project = Project::new(new_id(), source.clone(), directory(&source).unwrap());
+            for j in 1..WORKSPACE_LIMIT {
+                let branch = format!("topic-{j}");
+                fs::write(common.join("refs/heads").join(&branch), format!("{oid}\n")).unwrap();
+                let mut w = Workspace::new(branch.clone());
+                let path = root.join(&w.id);
+                let admin = common.join("worktrees").join(&w.id);
+                fs::create_dir(&path).unwrap();
+                fs::create_dir_all(&admin).unwrap();
+                fs::write(path.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+                fs::write(admin.join("gitdir"), format!("{}/.git\n", path.display())).unwrap();
+                fs::write(admin.join("commondir"), "../..\n").unwrap();
+                fs::write(admin.join("HEAD"), format!("ref: refs/heads/{branch}\n")).unwrap();
+                fs::copy(seed.join(".git/index"), admin.join("index")).unwrap();
+                w.worktree = Some(Worktree {
+                    branch,
+                    base: "main".into(),
+                    commit: oid.into(),
+                    identity: directory(&path).unwrap(),
+                });
+                project.workspaces.push(w);
+            }
+            saved.projects.push(project);
+        }
+        saved.selected = Some(saved.projects[0].id.clone());
+        lib.save(saved).unwrap();
+        let mut lib = Library::load(lib.file).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        STALL.set("first-index");
+        for round in 0..PROJECT_LIMIT - 1 {
+            let start = Instant::now();
+            let state = lib.state();
+            assert!(start.elapsed() < Duration::from_secs(4));
+            let projects = &state["projects"];
+            if round == 0 {
+                assert_eq!(STALL.take(), "");
+                assert!(projects[0]["workspaces"][1]["worktree"]["ready"].is_null());
+            }
+            assert_eq!(projects[0]["workspaces"][2]["worktree"]["ready"], true);
+            if round == 1 {
+                assert!(projects[1]["workspaces"][1]["worktree"]["ready"].is_null());
+            }
+            for project in projects.as_array().unwrap() {
+                for w in project["workspaces"].as_array().unwrap().iter().skip(1) {
+                    if w["worktree"]["ready"] == true {
+                        seen.insert(w["id"].as_str().unwrap().to_owned());
+                    }
+                }
+            }
+        }
+        assert_eq!(seen.len(), PROJECT_LIMIT * (WORKSPACE_LIMIT - 1));
+    }
+
+    #[test]
     fn slow_first_index_does_not_starve_second_in_same_project() {
         let (_tmp, mut lib, _, id) = setup();
         lib.create_worktree(&id, "First", "first", "main").unwrap();

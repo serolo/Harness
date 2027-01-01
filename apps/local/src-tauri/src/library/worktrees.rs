@@ -26,7 +26,9 @@ pub(super) struct Worktree {
     identity: (u64, u64),
 }
 
-fn branch_name(s: &str) -> bool {
+// Preserve access to profiles saved before mixed-case lock names were
+// blocked. Such entries remain visible but cannot report ready.
+fn saved_branch_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 200
         && !s.starts_with('-')
@@ -37,6 +39,13 @@ fn branch_name(s: &str) -> bool {
         && s.split('/').all(|c| {
             !c.is_empty() && !c.starts_with('.') && !c.ends_with('.') && !c.ends_with(".lock")
         })
+}
+
+fn branch_name(s: &str) -> bool {
+    saved_branch_name(s)
+        && !s
+            .split('/')
+            .any(|part| part.to_ascii_lowercase().ends_with(".lock"))
 }
 
 fn oid(s: &str) -> bool {
@@ -74,7 +83,7 @@ fn marker(path: &Path, expected: &str) -> bool {
 
 impl Worktree {
     pub(super) fn valid(&self) -> bool {
-        branch_name(&self.branch) && branch_name(&self.base) && oid(&self.commit)
+        saved_branch_name(&self.branch) && saved_branch_name(&self.base) && oid(&self.commit)
     }
 
     fn ready(
@@ -86,9 +95,12 @@ impl Worktree {
         deadline: Instant,
     ) -> Option<bool> {
         let reference = format!("refs/heads/{}", self.branch);
-        if !refs
-            .lines()
-            .any(|line| line.strip_prefix("commit ") == Some(reference.as_str()))
+        // An empty symref field distinguishes a direct branch from an alias
+        // resolving to the very same commit.
+        if !branch_name(&self.branch)
+            || !refs
+                .lines()
+                .any(|line| line.strip_prefix("commit: ") == Some(reference.as_str()))
             || !self.matches(source, path, id, &format!("ref: {reference}"))
         {
             return Some(false);
@@ -208,7 +220,7 @@ fn local_refs<'a>(
     let mut args = vec![
         "--git-dir=.",
         "for-each-ref",
-        "--format=%(objecttype) %(refname)",
+        "--format=%(objecttype):%(symref) %(refname)",
     ];
     args.extend(patterns.iter().map(String::as_str));
     git(repo.git_directory()?, &args, deadline)
@@ -950,6 +962,61 @@ mod tests {
             true
         );
         assert!(state["projects"][0]["workspaces"][2]["worktree"]["ready"].is_null());
+    }
+
+    #[test]
+    fn branch_isolation_rejects_lock_components_before_reservation() {
+        for branch in ["main.LOCK", "main.Lock/topic", "feature/task.lOcK"] {
+            let (_tmp, mut lib, root, id) = setup();
+            let before = git(&root, &["rev-parse", "main"]).unwrap();
+            let result = lib.create_worktree(&id, "Unsafe", branch, "main");
+            git(
+                &root,
+                &[
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "commit",
+                    "--allow-empty",
+                    "-m",
+                    "advance main",
+                ],
+            )
+            .expect("main must remain writable");
+            assert_ne!(git(&root, &["rev-parse", "main"]).unwrap(), before);
+            assert!(result.is_err(), "{branch}");
+            assert_eq!(lib.saved.projects[0].workspaces.len(), 2);
+            assert!(!lib.worktree_root().unwrap().exists());
+        }
+    }
+
+    #[test]
+    fn branch_isolation_requires_a_direct_ref_even_at_the_same_commit() {
+        let (_tmp, mut lib, root, id) = setup();
+        lib.create_worktree(&id, "One", "topic", "main").unwrap();
+        let ready = || {
+            Library::load(lib.file.clone()).unwrap().state()["projects"][0]["workspaces"][2]
+                ["worktree"]["ready"]
+                .clone()
+        };
+        assert_eq!(ready(), true);
+        git(
+            &root,
+            &["symbolic-ref", "refs/heads/topic", "refs/heads/main"],
+        )
+        .unwrap();
+        assert_eq!(
+            git(&root, &["rev-parse", "topic"]).unwrap(),
+            git(&root, &["rev-parse", "main"]).unwrap()
+        );
+        assert_eq!(ready(), false);
+        git(
+            &root,
+            &["update-ref", "--no-deref", "refs/heads/topic", "main"],
+        )
+        .unwrap();
+        assert_eq!(ready(), true);
     }
 
     #[test]

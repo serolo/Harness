@@ -131,14 +131,6 @@ fn git(root: &File, args: &[&str], deadline: Instant) -> Result<String, String> 
             "gc.auto=0",
         ])
         .args(args);
-    // If the linked marker disappears, never let Git discover an ancestor
-    // checkout and operate on its index instead.
-    if matches!(
-        args.first(),
-        Some(&("read-tree" | "checkout-index" | "switch"))
-    ) {
-        command.env("GIT_DIR", ".git").env("GIT_WORK_TREE", ".");
-    }
     process::run(root, command, deadline)
 }
 
@@ -165,6 +157,24 @@ fn local_refs<'a>(
     ];
     args.extend(patterns.iter().map(String::as_str));
     git(repo.git_directory()?, &args, deadline)
+}
+
+// for-each-ref omits unborn branches. Porcelain -z includes symbolic
+// HEADs for both the main checkout and registered linked worktrees.
+fn check_heads(repo: &Repo, branch: &str, deadline: Instant) -> Result<(), String> {
+    let listing = git(
+        repo.git_directory()?,
+        &["--git-dir=.", "worktree", "list", "--porcelain", "-z"],
+        deadline,
+    )?;
+    if listing
+        .split('\0')
+        .filter_map(|field| field.strip_prefix("branch refs/heads/"))
+        .any(|head| head.eq_ignore_ascii_case(branch))
+    {
+        return Err("That branch is already checked out. Choose an unused name.".into());
+    }
+    Ok(())
 }
 
 fn preflight(repo: &Repo, branch: &str, base: &str, deadline: Instant) -> Result<String, String> {
@@ -234,6 +244,7 @@ fn preflight(repo: &Repo, branch: &str, base: &str, deadline: Instant) -> Result
     {
         return Err(UNSAFE.into());
     }
+    check_heads(repo, branch, deadline)?;
     let refs = query(&["for-each-ref", "--format=%(refname:strip=2)", "refs/heads"])?;
     if refs.lines().any(|s| {
         // A case-insensitive filesystem preserves the original directory
@@ -344,7 +355,9 @@ impl Library {
                 .create(&root)
                 .map_err(|_| UNSAFE)?;
         }
-        directory(&root)?;
+        if directory(&root)?.0 != repo.identity().0 {
+            return Err("Independent worktrees require the repository and Harness profile on the same volume.".into());
+        }
         let path = root.join(&ws.id);
         let target = path.to_str().ok_or(UNSAFE)?;
         if target.chars().any(char::is_control)
@@ -386,14 +399,33 @@ impl Library {
         }
         #[cfg(test)]
         tests::replace_destination(&path, false);
-        tree.materialize(repo, &checkout, &path, &key, deadline)
+        let admin = tree
+            .materialize(repo, &checkout, &path, &key, deadline)
             .map_err(|_| INCOMPLETE)?;
         repo.agent_root()?;
         if !tree.matches(&source, &path, &key, &commit) {
             return Err(INCOMPLETE.into());
         }
-        git(&checkout, &["switch", "--no-track", "-c", branch], deadline)
-            .map_err(|_| INCOMPLETE)?;
+        // No switch or reset: the pinned index and files already represent
+        // this commit. Create without force and attach only the new HEAD.
+        check_heads(repo, branch, deadline).map_err(|_| INCOMPLETE)?;
+        git(
+            repo.git_directory()?,
+            &["--git-dir=.", "branch", "--no-track", branch, &commit],
+            deadline,
+        )
+        .map_err(|_| INCOMPLETE)?;
+        git(
+            &admin,
+            &[
+                "--git-dir=.",
+                "symbolic-ref",
+                "HEAD",
+                &format!("refs/heads/{branch}"),
+            ],
+            deadline,
+        )
+        .map_err(|_| INCOMPLETE)?;
         if !tree.ready(
             &source,
             &path,
@@ -475,6 +507,76 @@ mod tests {
             if replace {
                 symlink(root.parent().unwrap().join(".git"), root.join(".git")).unwrap();
             }
+        }
+    }
+
+    thread_local! {
+        static SWAP_MARKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    pub(super) fn swap_marker(path: &Path, source: &Path) {
+        if SWAP_MARKER.take() {
+            fs::write(
+                path.join(".git"),
+                format!("gitdir: {}/.git\n", source.display()),
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn redirected_marker_never_changes_the_source_index() {
+        let (_tmp, mut lib, root, id) = setup();
+        git(&root, &["add", "note"]).unwrap();
+        let before = fs::read(root.join(".git/index")).unwrap();
+        SWAP_MARKER.set(true);
+        assert!(lib
+            .create_worktree(&id, "Isolated", "isolated", "main")
+            .is_err());
+        assert!(!SWAP_MARKER.get());
+        assert_eq!(fs::read(root.join(".git/index")).unwrap(), before);
+        assert_eq!(git(&root, &["show", ":note"]).unwrap(), "dirty");
+        assert!(!root.join(".git/refs/heads/isolated").exists());
+    }
+
+    #[test]
+    fn unborn_main_and_linked_heads_block_reservation() {
+        for linked in [false, true] {
+            let (_tmp, mut lib, root, id) = setup();
+            let target = if linked {
+                let target = root.with_file_name("linked");
+                git(
+                    &root,
+                    &[
+                        "worktree",
+                        "add",
+                        "--detach",
+                        target.to_str().unwrap(),
+                        "main",
+                    ],
+                )
+                .unwrap();
+                target
+            } else {
+                root.clone()
+            };
+            fs::write(target.join("note"), "original").unwrap();
+            git(&target, &["switch", "--orphan", "pending"]).unwrap();
+            fs::write(target.join("draft"), "draft").unwrap();
+            git(&target, &["add", "draft"]).unwrap();
+            let staged = git(&target, &["ls-files", "--stage"]).unwrap();
+            let before = fs::read(&lib.file).unwrap();
+            let result = lib.create_worktree(&id, "Pending", "pending", "existing");
+            assert!(git(&target, &["rev-parse", "--verify", "HEAD"]).is_err());
+            assert!(result.is_err());
+            assert_eq!(
+                git(&target, &["symbolic-ref", "HEAD"]).unwrap(),
+                "refs/heads/pending"
+            );
+            assert_eq!(git(&target, &["ls-files", "--stage"]).unwrap(), staged);
+            assert_eq!(fs::read(target.join("draft")).unwrap(), b"draft");
+            assert_eq!(fs::read(&lib.file).unwrap(), before);
+            assert!(!lib.worktree_root().unwrap().exists());
         }
     }
 
@@ -615,7 +717,7 @@ mod tests {
         STALL.set("for-each-ref");
         let start = Instant::now();
         assert!(lib.state()["projects"][0]["workspaces"][2]["worktree"]["ready"].is_null());
-        STALL.set("switch");
+        STALL.set("branch");
         assert_eq!(
             lib.create_worktree(&id, "Two", "second", "main")
                 .unwrap_err(),

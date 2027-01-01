@@ -49,7 +49,7 @@ Finder launches look for the installed CLIs in ~/.local/bin, Homebrew bin direct
 
 ### Files and workspaces
 
-Each repository starts with **Main**. Choose **New workspace** to create an independent Git worktree. Enter a workspace name, an unused branch and an existing local base branch. Harness checks out the committed base in a private folder under the Local profile’s `worktrees` directory. Uncommitted edits stay in the original checkout. Use a trusted, ordinary checkout. Names for Git branches support ASCII letters, digits, dots, underscores, hyphens and slashes. Repositories using custom filters, includes or redirected worktrees may be refused.
+Each repository starts with **Main**. Choose **New workspace** to create an independent Git worktree. Enter a workspace name, an unused branch and an existing local base branch. Harness checks out the committed base in a private folder under the Local profile’s `worktrees` directory. Uncommitted edits stay in the original checkout. Use a trusted, ordinary checkout on the same volume as the Local profile. Avoid concurrent changes to Git metadata or worktree registrations during creation. A branch already selected by another checkout is reserved even before its first commit. Names for Git branches support ASCII letters, digits, dots, underscores, hyphens and slashes. Repositories using custom filters, includes or redirected worktrees may be refused.
 
 Expand a worktree to see its branch and path. **Opening isolated worktrees in Harness is pending.** Files and agents remain in the active shared checkout. To save another browsing location there, turn off **Independent Git worktree**. Existing shared workspaces keep their selections across restarts.
 

@@ -205,6 +205,22 @@ impl Repo {
         Ok(&self.git)
     }
 
+    // Open only the newly registered worktree under the pinned common
+    // directory. Verify the detached HEAD through the same handle Git uses.
+    pub(super) fn detached_admin(&self, id: &str, commit: &str) -> Result<File, String> {
+        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(INVALID.into());
+        }
+        let worktrees = subdir(self.git_directory()?, "worktrees")?;
+        let admin = subdir(&worktrees, id)?;
+        if text(&admin, "commondir", 4096)?.trim_end_matches('\n') != "../.."
+            || text(&admin, "HEAD", 4096)?.trim_end_matches('\n') != commit
+        {
+            return Err(MOVED.into());
+        }
+        Ok(admin)
+    }
+
     pub fn identity(&self) -> (u64, u64) {
         self.id
     }

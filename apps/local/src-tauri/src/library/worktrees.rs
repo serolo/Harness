@@ -201,7 +201,8 @@ fn local_refs<'a>(
     let patterns: Vec<_> = trees
         .map(|tree| format!("refs/head[s]/{}", tree.branch))
         .collect();
-    if patterns.is_empty() {
+    // Unsupported layouts have no eligible refs. Git failures propagate as unknown.
+    if patterns.is_empty() || !supported_checkout(repo, deadline)? {
         return Ok(String::new());
     }
     let mut args = vec![
@@ -284,6 +285,51 @@ fn check_local_branches(
     Ok(())
 }
 
+// Creation and refresh both require a conventional common Git directory.
+// Reject includes and worktree-specific configuration before trusting the
+// linked markers: either can change Git's effective root without changing HEAD.
+fn supported_checkout(repo: &Repo, deadline: Instant) -> Result<bool, String> {
+    let root = repo.path();
+    let git_dir = root.join(".git");
+    if git_dir.join("commondir").symlink_metadata().is_ok()
+        || root.to_string_lossy().chars().any(char::is_control)
+    {
+        return Ok(false);
+    }
+    let config = git(
+        repo.git_directory()?,
+        &[
+            "--git-dir=.",
+            "config",
+            "--local",
+            "--no-includes",
+            "--name-only",
+            "--list",
+        ],
+        deadline,
+    )?;
+    if config.lines().any(|k| {
+        k.starts_with("filter.")
+            || k.starts_with("include")
+            || matches!(
+                k,
+                "core.worktree"
+                    | "extensions.worktreeconfig"
+                    | "core.sparsecheckout"
+                    | "extensions.relativeworktrees"
+                    | "worktree.userelativepaths"
+            )
+    }) {
+        return Ok(false);
+    }
+    let paths = git(
+        repo.agent_root()?,
+        &["rev-parse", "--show-toplevel", "--absolute-git-dir"],
+        deadline,
+    )?;
+    Ok(paths == format!("{}\n{}", root.display(), git_dir.display()))
+}
+
 fn preflight(repo: &Repo, branch: &str, base: &str, deadline: Instant) -> Result<String, String> {
     let root = repo.path();
     let pinned = repo.agent_root()?;
@@ -291,12 +337,10 @@ fn preflight(repo: &Repo, branch: &str, base: &str, deadline: Instant) -> Result
     if !branch_name(branch) || !branch_name(base) {
         return Err("Use a local branch name with letters, digits, /, _, - or dots.".into());
     }
-    let git_dir = root.join(".git");
-    if git_dir.join("commondir").symlink_metadata().is_ok()
-        || root.to_string_lossy().chars().any(char::is_control)
-    {
+    if !supported_checkout(repo, deadline)? {
         return Err(UNSAFE.into());
     }
+    let git_dir = root.join(".git");
     for name in [
         "worktrees",
         "refs/heads",
@@ -326,30 +370,6 @@ fn preflight(repo: &Repo, branch: &str, base: &str, deadline: Instant) -> Result
                 directory(&p).map_err(|_| "Choose a new, unused branch name.")?;
             }
         }
-    }
-    // Refuse repositories that can redirect checkout or invoke local filter programs.
-    let config = query(&[
-        "config",
-        "--local",
-        "--no-includes",
-        "--name-only",
-        "--list",
-    ])?;
-    if config.lines().any(|k| {
-        k.starts_with("filter.")
-            || k.starts_with("include")
-            || matches!(
-                k,
-                "core.worktree"
-                    | "extensions.worktreeconfig"
-                    | "core.sparsecheckout"
-                    | "extensions.relativeworktrees"
-                    | "worktree.userelativepaths"
-            )
-    }) || query(&["rev-parse", "--show-toplevel"])? != root.to_string_lossy()
-        || query(&["rev-parse", "--absolute-git-dir"])? != git_dir.to_string_lossy()
-    {
-        return Err(UNSAFE.into());
     }
     check_heads(repo, branch, deadline)?;
     check_local_branches(repo, branch, base, deadline)?;
@@ -1153,6 +1173,47 @@ mod tests {
             assert_eq!(fs::read(&lib.file).unwrap(), before);
             git(&root, &["branch", reserved, "main"]).unwrap();
         }
+    }
+
+    #[test]
+    fn refresh_rejects_redirected_worktree_config_after_creation() {
+        let (_tmp, mut lib, root, id) = setup();
+        lib.create_worktree(&id, "One", "topic", "main").unwrap();
+        let key = &lib.saved.projects[0].workspaces[2].id;
+        let checkout = lib.worktree_root().unwrap().join(key);
+        let ready = || {
+            Library::load(lib.file.clone()).unwrap().state()["projects"][0]["workspaces"][2]
+                ["worktree"]["ready"]
+                .clone()
+        };
+        git(&root, &["config", "user.name", "Local Test"]).unwrap();
+        assert_eq!(ready(), true);
+        git(&root, &["config", "extensions.worktreeConfig", "true"]).unwrap();
+        git(
+            &checkout,
+            &[
+                "config",
+                "--worktree",
+                "core.worktree",
+                root.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
+        let top = || git(&checkout, &["rev-parse", "--show-toplevel"]).unwrap();
+        assert_eq!(top(), root.to_string_lossy());
+        assert_eq!(ready(), false);
+        git(
+            &checkout,
+            &["config", "--worktree", "--unset", "core.worktree"],
+        )
+        .unwrap();
+        git(&root, &["config", "--unset", "extensions.worktreeConfig"]).unwrap();
+        assert_eq!(top(), checkout.to_string_lossy());
+        assert_eq!(ready(), true);
+        git(&root, &["config", "core.worktree", root.to_str().unwrap()]).unwrap();
+        assert_eq!(ready(), false);
+        assert!(lib.create_worktree(&id, "Two", "second", "main").is_err());
+        assert_eq!(lib.saved.projects[0].workspaces.len(), 3);
     }
 
     #[test]

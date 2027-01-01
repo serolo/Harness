@@ -25,6 +25,7 @@ vi.mock('./transport', () => ({
     navigate: vi.fn(),
     settings: vi.fn(),
     createWorkspace: vi.fn(),
+    createWorktree: vi.fn(),
     createEntry: vi.fn(),
     selectWorkspace: vi.fn(),
     renameWorkspace: vi.fn(),
@@ -207,6 +208,47 @@ describe('Saved workspaces and settings', () => {
     expect(backend.navigate).not.toHaveBeenCalled();
   });
 
+  it('creates an isolated branch without selecting it or moving the active checkout', async () => {
+    const worktree = {
+      branch: 'feature/docs',
+      base: 'main',
+      path: '/profile/worktrees/123',
+      ready: true,
+    };
+    backend.state.mockResolvedValue(saved);
+    backend.list.mockResolvedValue([]);
+    backend.createWorktree.mockResolvedValue({
+      ...saved,
+      projects: [{ ...project, workspaces: [main, { ...docs, worktree }] }],
+    });
+    render(<App />);
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'New workspace' }),
+    );
+    for (const [label, value] of [
+      ['Workspace name', 'Docs'],
+      ['New branch', worktree.branch],
+      ['Base branch', worktree.base],
+    ]) {
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    expect(await screen.findByText('Opening unavailable')).toBeTruthy();
+    expect(backend.createWorktree).toHaveBeenCalledWith(
+      project.id,
+      'Docs',
+      worktree.branch,
+      worktree.base,
+    );
+    fireEvent.click(screen.getByText('Docs'));
+    expect(screen.getByText(worktree.path)).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'Main' }).getAttribute('aria-current'),
+    ).toBe('true');
+    expect(backend.selectWorkspace).not.toHaveBeenCalled();
+    expect(backend.createWorkspace).not.toHaveBeenCalled();
+  });
+
   it('creates and renames a workspace and requires confirmation before removing it', async () => {
     const review = { ...docs, folder: '', file: '' };
     const two = {
@@ -226,6 +268,7 @@ describe('Saved workspaces and settings', () => {
     const click = async (name: string) =>
       fireEvent.click(await screen.findByRole('button', { name }));
     await click('New workspace');
+    fireEvent.click(screen.getByLabelText('Independent Git worktree'));
     fireEvent.change(screen.getByLabelText('Workspace name'), {
       target: { value: 'Docs' },
     });

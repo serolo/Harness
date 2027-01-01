@@ -1,0 +1,506 @@
+//! Creation only. A linked checkout is never an active Repo until all file
+//! and agent operations can be bound to the same verified workspace.
+use super::{Library, Project, Workspace, MISSING, WORKSPACE_LIMIT};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    fs::{self, DirBuilder, OpenOptions},
+    io::Read,
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+const UNSAFE: &str = "Cannot safely create a worktree in this location.";
+const INCOMPLETE: &str = "Git could not finish. The worktree reservation was saved. Refresh and inspect the checkout before continuing.";
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Worktree {
+    branch: String,
+    base: String,
+    commit: String,
+    identity: (u64, u64),
+}
+
+fn branch_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 200
+        && !s.starts_with('-')
+        && s != "HEAD"
+        && !s.contains("..")
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+        && s.split('/').all(|c| {
+            !c.is_empty() && !c.starts_with('.') && !c.ends_with('.') && !c.ends_with(".lock")
+        })
+}
+
+fn oid(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn directory(path: &Path) -> Result<(u64, u64), String> {
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_DIRECTORY)
+        .open(path)
+        .map_err(|_| UNSAFE)?;
+    let m = f.metadata().map_err(|_| UNSAFE)?;
+    Ok((m.dev(), m.ino()))
+}
+
+fn marker(path: &Path, expected: &str) -> bool {
+    let Ok(f) = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
+        .open(path)
+    else {
+        return false;
+    };
+    let mut text = String::new();
+    f.metadata().is_ok_and(|m| m.is_file() && m.nlink() == 1)
+        && f.take(4096).read_to_string(&mut text).is_ok()
+        && text.trim_end_matches('\n') == expected
+}
+
+impl Worktree {
+    pub(super) fn valid(&self) -> bool {
+        branch_name(&self.branch) && branch_name(&self.base) && oid(&self.commit)
+    }
+
+    fn matches(&self, source: &Path, path: &Path, id: &str, expected_head: &str) -> bool {
+        let admin = source.join(".git/worktrees").join(id);
+        directory(path).ok() == Some(self.identity)
+            && marker(&path.join(".git"), &format!("gitdir: {}", admin.display()))
+            && marker(&admin.join("gitdir"), &path.join(".git").to_string_lossy())
+            && marker(&admin.join("commondir"), "../..")
+            && marker(&admin.join("HEAD"), expected_head)
+    }
+}
+
+// No shell, inherited Git overrides, prompts, hooks or implicit network fetches.
+fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new("/usr/bin/git")
+        .current_dir(root)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "submodule.recurse=false",
+            "-c",
+            "gc.auto=0",
+        ])
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|_| "Git is unavailable. Check the Apple Command Line Tools.")?;
+    if !out.status.success() {
+        return Err("Git operation failed.".into());
+    }
+    String::from_utf8(out.stdout)
+        .map(|s| s.trim_end_matches('\n').to_owned())
+        .map_err(|_| UNSAFE.into())
+}
+
+fn preflight(root: &Path, branch: &str, base: &str) -> Result<String, String> {
+    if !branch_name(branch) || !branch_name(base) {
+        return Err("Use a local branch name with letters, digits, /, _, - or dots.".into());
+    }
+    let git_dir = root.join(".git");
+    if git_dir.join("commondir").symlink_metadata().is_ok()
+        || root.to_string_lossy().chars().any(char::is_control)
+    {
+        return Err(UNSAFE.into());
+    }
+    for name in [
+        "worktrees",
+        "refs/heads",
+        "logs",
+        "logs/refs",
+        "logs/refs/heads",
+    ] {
+        let p = git_dir.join(name);
+        if p.symlink_metadata().is_ok() {
+            directory(&p)?;
+        }
+    }
+    for prefix in ["refs/heads", "logs/refs/heads"] {
+        let mut p = git_dir.join(prefix);
+        for part in branch.split('/') {
+            p.push(part);
+            if p.symlink_metadata().is_ok() {
+                directory(&p).map_err(|_| "Choose a new, unused branch name.")?;
+            }
+        }
+    }
+    // Refuse repositories that can redirect checkout or invoke local filter programs.
+    let config = git(
+        root,
+        &[
+            "config",
+            "--local",
+            "--no-includes",
+            "--name-only",
+            "--list",
+        ],
+    )?;
+    if config.lines().any(|k| {
+        k.starts_with("filter.")
+            || k.starts_with("include")
+            || matches!(
+                k,
+                "core.worktree"
+                    | "extensions.worktreeconfig"
+                    | "core.sparsecheckout"
+                    | "extensions.relativeworktrees"
+                    | "worktree.userelativepaths"
+            )
+    }) || git(root, &["rev-parse", "--show-toplevel"])? != root.to_string_lossy()
+        || git(root, &["rev-parse", "--absolute-git-dir"])? != git_dir.to_string_lossy()
+    {
+        return Err(UNSAFE.into());
+    }
+    let refs = git(
+        root,
+        &["for-each-ref", "--format=%(refname:strip=2)", "refs/heads"],
+    )?;
+    if refs.lines().any(|s| {
+        s.eq_ignore_ascii_case(branch)
+            || s.starts_with(&format!("{branch}/"))
+            || branch.starts_with(&format!("{s}/"))
+    }) {
+        return Err("Choose a new, unused branch name.".into());
+    }
+    if !refs.lines().any(|s| s == base) {
+        return Err("Choose an existing local base branch with a commit.".into());
+    }
+    let commit = git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            &format!("refs/heads/{base}^{{commit}}"),
+        ],
+    )?;
+    if !oid(&commit) {
+        return Err(UNSAFE.into());
+    }
+    Ok(commit)
+}
+
+impl Library {
+    fn worktree_root(&self) -> Result<PathBuf, String> {
+        let parent = self.file.parent().ok_or(UNSAFE)?;
+        directory(parent)?;
+        Ok(parent.join("worktrees"))
+    }
+
+    pub(super) fn workspace_state(&self, project: &Project, available: bool) -> Vec<Value> {
+        project
+            .workspaces
+            .iter()
+            .map(|w| {
+                let mut value = json!(w);
+                if let Some(t) = &w.worktree {
+                    let path = self.worktree_root().ok().map(|p| p.join(&w.id));
+                    let ready = available
+                        && path.as_ref().is_some_and(|p| {
+                            t.matches(
+                                &project.path,
+                                p,
+                                &w.id,
+                                &format!("ref: refs/heads/{}", t.branch),
+                            )
+                        });
+                    value["worktree"] =
+                        json!({"path":path,"branch":t.branch,"base":t.base,"ready":ready});
+                }
+                value
+            })
+            .collect()
+    }
+
+    pub fn create_worktree(
+        &mut self,
+        id: &str,
+        name: &str,
+        branch: &str,
+        base: &str,
+    ) -> Result<(), String> {
+        let repo = self.active(id)?;
+        repo.agent_root()?;
+        let source = repo.path().to_owned();
+        let mut next = self.saved.clone();
+        let project = next
+            .projects
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or(MISSING)?;
+        if project.workspaces.len() >= WORKSPACE_LIMIT {
+            return Err("This repository already has 32 workspaces.".into());
+        }
+        let mut ws = Workspace::new(project.checked_name(name, None)?);
+        if project
+            .workspaces
+            .iter()
+            .filter_map(|w| w.worktree.as_ref())
+            .any(|t| t.branch.eq_ignore_ascii_case(branch))
+        {
+            return Err("This branch is already reserved by a workspace.".into());
+        }
+        let commit = preflight(&source, branch, base)?;
+        let root = self.worktree_root()?;
+        if root.starts_with(&source) || source.starts_with(&root) {
+            return Err(UNSAFE.into());
+        }
+        if !root.try_exists().map_err(|_| UNSAFE)? {
+            DirBuilder::new()
+                .mode(0o700)
+                .create(&root)
+                .map_err(|_| UNSAFE)?;
+        }
+        directory(&root)?;
+        let path = root.join(&ws.id);
+        let target = path.to_str().ok_or(UNSAFE)?;
+        if target.chars().any(char::is_control)
+            || source
+                .join(".git/worktrees")
+                .join(&ws.id)
+                .try_exists()
+                .map_err(|_| UNSAFE)?
+        {
+            return Err(UNSAFE.into());
+        }
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .map_err(|_| UNSAFE)?;
+        let identity = directory(&path)?;
+        let tree = Worktree {
+            branch: branch.into(),
+            base: base.into(),
+            commit: commit.clone(),
+            identity,
+        };
+        ws.worktree = Some(tree.clone());
+        let key = ws.id.clone();
+        project.workspaces.push(ws);
+        // Commit the reservation before any Git mutation. No second save is
+        // required: the reciprocal links and final symbolic HEAD prove completion.
+        if let Err(e) = self.save(next) {
+            if directory(&path).ok() == Some(identity) {
+                let _ = fs::remove_dir(&path);
+            }
+            return Err(e);
+        }
+        self.active(id)?.agent_root()?;
+        if directory(&path)? != identity {
+            return Err(INCOMPLETE.into());
+        }
+        // Materialize first, so checkout failures cannot strand a new branch.
+        git(&source, &["worktree", "add", "--detach", target, &commit]).map_err(|_| INCOMPLETE)?;
+        self.active(id)?.agent_root()?;
+        if !tree.matches(&source, &path, &key, &commit) {
+            return Err(INCOMPLETE.into());
+        }
+        git(&path, &["switch", "--no-track", "-c", branch]).map_err(|_| INCOMPLETE)?;
+        if !tree.matches(&source, &path, &key, &format!("ref: refs/heads/{branch}")) {
+            return Err(INCOMPLETE.into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    fn setup() -> (tempfile::TempDir, Library, PathBuf, String) {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let source = dir.join("dirty source");
+        fs::create_dir(&source).unwrap();
+        git(&source, &["init", "-b", "main"]).unwrap();
+        fs::write(source.join("note"), "original").unwrap();
+        git(&source, &["add", "note"]).unwrap();
+        git(
+            &source,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-m",
+                "seed",
+            ],
+        )
+        .unwrap();
+        git(&source, &["branch", "existing"]).unwrap();
+        fs::write(source.join("note"), "dirty").unwrap();
+        fs::write(source.join("extra"), "untracked").unwrap();
+        let mut lib = Library::load(dir.join("projects.json")).unwrap();
+        let id = lib.add(&source).unwrap();
+        lib.create_workspace(&id, "Shared").unwrap();
+        (temp, lib, source, id)
+    }
+
+    #[test]
+    fn two_independent_checkouts_survive_restart_without_switching_shared_routes() {
+        let (_tmp, mut lib, root, id) = setup();
+        let active = lib.saved.projects[0].active_workspace.clone();
+        let head = git(&root, &["rev-parse", "HEAD"]).unwrap();
+        lib.create_worktree(&id, "One", "topic/one", "main")
+            .unwrap();
+        lib.create_worktree(&id, "Two", "topic/two", "existing")
+            .unwrap();
+        let state = lib.state();
+        let mut lib = Library::load(lib.file.clone()).unwrap();
+        assert_eq!(state, lib.state());
+        let project = &state["projects"][0];
+        assert_eq!(project["activeWorkspace"], active);
+        let ws = &project["workspaces"];
+        for (index, branch) in [(2, "topic/one"), (3, "topic/two")] {
+            let w = &ws[index];
+            let key = w["id"].as_str().unwrap();
+            let path = Path::new(w["worktree"]["path"].as_str().unwrap());
+            assert_eq!(w["worktree"]["ready"], true);
+            assert_eq!(git(path, &["branch", "--show-current"]).unwrap(), branch);
+            assert_eq!(fs::read_to_string(path.join("note")).unwrap(), "original");
+            assert!(!path.join("extra").exists());
+            fs::write(path.join("note"), branch).unwrap();
+            assert!(lib.select_workspace(&id, key).is_err());
+            assert!(lib.remove_workspace(&id, key).is_err());
+            assert!(lib.create_entry(&id, key, "", "wrong", false).is_err());
+            assert!(lib
+                .start_agent(&id, key, super::super::Provider::Claude, 80, 24)
+                .is_err());
+        }
+        assert_ne!(ws[2]["worktree"]["path"], ws[3]["worktree"]["path"]);
+        assert!(!root.join("wrong").exists());
+        assert_eq!(fs::read_to_string(root.join("note")).unwrap(), "dirty");
+        assert_eq!(fs::read_to_string(root.join("extra")).unwrap(), "untracked");
+        assert_eq!(git(&root, &["branch", "--show-current"]).unwrap(), "main");
+        assert_eq!(git(&root, &["rev-parse", "existing"]).unwrap(), head);
+        lib.remove_workspace(&id, &active).unwrap();
+        assert!(lib
+            .remove_workspace(&id, ws[0]["id"].as_str().unwrap())
+            .is_err());
+    }
+
+    #[test]
+    fn explicit_base_can_differ_from_head_and_hooks_are_not_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_tmp, mut lib, root, id) = setup();
+        let base = git(&root, &["rev-parse", "existing"]).unwrap();
+        git(
+            &root,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "advance main",
+            ],
+        )
+        .unwrap();
+        let hook = root.join(".git/hooks/post-checkout");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+        lib.create_worktree(&id, "From existing", "fresh", "existing")
+            .unwrap();
+        assert_eq!(git(&root, &["rev-parse", "fresh"]).unwrap(), base);
+        assert_ne!(git(&root, &["rev-parse", "HEAD"]).unwrap(), base);
+    }
+
+    #[test]
+    fn rejects_duplicate_names_refs_and_redirected_roots_before_git_mutation() {
+        let (_tmp, mut lib, root, id) = setup();
+        for (name, branch, base) in [
+            ("shared", "new", "main"),
+            ("A", "existing", "main"),
+            ("A", "-B", "main"),
+            ("A", "../bad", "main"),
+            ("A", "new", "HEAD~1"),
+            ("A", "new", "missing"),
+        ] {
+            assert!(lib.create_worktree(&id, name, branch, base).is_err());
+        }
+        symlink(&root, lib.worktree_root().unwrap()).unwrap();
+        assert!(lib.create_worktree(&id, "A", "new", "main").is_err());
+        assert_eq!(lib.saved.projects[0].workspaces.len(), 2);
+        assert_eq!(
+            git(&root, &["worktree", "list", "--porcelain"])
+                .unwrap()
+                .matches("worktree ")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn failed_save_creates_no_branch_or_checkout() {
+        let (_tmp, mut lib, root, id) = setup();
+        lib.file.set_file_name("blocked");
+        fs::create_dir(&lib.file).unwrap();
+        assert!(lib.create_worktree(&id, "A", "new", "main").is_err());
+        assert!(fs::read_dir(lib.worktree_root().unwrap())
+            .unwrap()
+            .next()
+            .is_none());
+        assert!(git(&root, &["rev-parse", "--verify", "refs/heads/new"]).is_err());
+    }
+
+    #[test]
+    fn interrupted_branch_creation_keeps_a_visible_inactive_reservation() {
+        let (_tmp, mut lib, root, id) = setup();
+        fs::write(root.join(".git/refs/heads/new.lock"), "busy").unwrap();
+        assert_eq!(
+            lib.create_worktree(&id, "A", "new", "main").unwrap_err(),
+            INCOMPLETE
+        );
+        let mut lib = Library::load(lib.file.clone()).unwrap();
+        let state = lib.state();
+        let ws = &state["projects"][0]["workspaces"][2];
+        assert_eq!(ws["worktree"]["ready"], false);
+        assert!(Path::new(ws["worktree"]["path"].as_str().unwrap())
+            .join(".git")
+            .exists());
+        assert!(lib.create_worktree(&id, "B", "new", "main").is_err());
+    }
+
+    #[test]
+    fn replaced_directory_and_forged_active_id_fail_closed() {
+        let (_tmp, mut lib, _root, id) = setup();
+        lib.create_worktree(&id, "A", "new", "main").unwrap();
+        let key = lib.saved.projects[0].workspaces[2].id.clone();
+        let path = lib.worktree_root().unwrap().join(&key);
+        let moved = path.with_file_name("moved");
+        fs::rename(&path, &moved).unwrap();
+        symlink(&moved, &path).unwrap();
+        let mut lib = Library::load(lib.file.clone()).unwrap();
+        assert_eq!(
+            lib.state()["projects"][0]["workspaces"][2]["worktree"]["ready"],
+            false
+        );
+        lib.saved.projects[0].active_workspace = key;
+        fs::write(&lib.file, serde_json::to_vec(&lib.saved).unwrap()).unwrap();
+        assert!(Library::load(lib.file).is_err());
+    }
+}

@@ -60,6 +60,8 @@ pub(super) struct Workspace {
     pub name: String,
     pub folder: String,
     pub file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<super::worktrees::Worktree>,
 }
 
 impl Workspace {
@@ -69,6 +71,7 @@ impl Workspace {
             name,
             folder: String::new(),
             file: String::new(),
+            worktree: None,
         }
     }
 
@@ -139,9 +142,15 @@ impl Project {
         self.path.is_absolute()
             && valid_id(&self.id)
             && self.workspaces.len() <= WORKSPACE_LIMIT
-            && self.workspace_index(&self.active_workspace).is_ok()
+            && self
+                .workspaces
+                .iter()
+                .any(|w| w.id == self.active_workspace && w.worktree.is_none())
             && self.workspaces.iter().enumerate().all(|(i, w)| {
                 valid_id(&w.id)
+                    && w.worktree
+                        .as_ref()
+                        .is_none_or(|tree| tree.valid() && w.folder.is_empty() && w.file.is_empty())
                     && !self.workspaces[..i].iter().any(|prev| prev.id == w.id)
                     && self.checked_name(&w.name, Some(&w.id)).as_ref() == Ok(&w.name)
                     && Workspace::valid_location(&w.folder, &w.file)

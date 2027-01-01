@@ -61,6 +61,12 @@ enum Request {
     Forget {
         id: String,
     },
+    CreateWorktree {
+        id: String,
+        name: String,
+        branch: String,
+        base: String,
+    },
     CreateWorkspace {
         id: String,
         name: String,
@@ -223,6 +229,12 @@ async fn dev_shell_invoke(
             }
             Request::Select { id } => lib.select(&id)?,
             Request::Forget { id } => lib.forget(&id)?,
+            Request::CreateWorktree {
+                id,
+                name,
+                branch,
+                base,
+            } => lib.create_worktree(&id, &name, &branch, &base)?,
             Request::CreateWorkspace { id, name } => lib.create_workspace(&id, &name)?,
             Request::RenameWorkspace {
                 id,

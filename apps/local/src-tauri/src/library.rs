@@ -5,6 +5,7 @@ mod agents;
 pub use agents::Provider;
 mod editor;
 mod model;
+mod worktrees;
 pub use model::Settings;
 use model::{new_id, Project, Saved, Workspace, PROJECT_LIMIT, WORKSPACE_LIMIT};
 use serde_json::{json, Value};
@@ -210,7 +211,10 @@ impl Library {
 
     pub fn select_workspace(&mut self, id: &str, workspace: &str) -> Result<(), String> {
         self.update_project(id, |project, _| {
-            project.workspace_index(workspace)?;
+            let index = project.workspace_index(workspace)?;
+            if project.workspaces[index].worktree.is_some() {
+                return Err("Opening isolated worktrees is not available yet.".into());
+            }
             project.active_workspace = workspace.into();
             Ok(())
         })
@@ -219,7 +223,16 @@ impl Library {
     pub fn remove_workspace(&mut self, id: &str, workspace: &str) -> Result<(), String> {
         self.update_project(id, |project, _| {
             let index = project.workspace_index(workspace)?;
-            if project.workspaces.len() == 1 {
+            if project.workspaces[index].worktree.is_some() {
+                return Err("Removing isolated worktrees is not supported.".into());
+            }
+            if project
+                .workspaces
+                .iter()
+                .filter(|w| w.worktree.is_none())
+                .count()
+                == 1
+            {
                 return Err("Keep at least one workspace in this repository.".into());
             }
             project.workspaces.remove(index);
@@ -311,7 +324,7 @@ impl Library {
                 "available": repo.is_some(),
                 "branch": branch,
                 "activeWorkspace": project.active_workspace,
-                "workspaces": project.workspaces
+                "workspaces": self.workspace_state(project, repo.is_some())
             }));
             if self.selected() == Some(&project.id) {
                 self.repo = repo;

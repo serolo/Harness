@@ -159,6 +159,17 @@ fn local_refs<'a>(
     git(repo.git_directory()?, &args, deadline)
 }
 
+// Equal names and parent/child refs share a namespace. On case-insensitive
+// volumes even sibling refs must agree on the spelling of common directories.
+fn branch_conflicts(existing: &str, requested: &str) -> bool {
+    for (left, right) in existing.split('/').zip(requested.split('/')) {
+        if left != right {
+            return left.eq_ignore_ascii_case(right);
+        }
+    }
+    true
+}
+
 // for-each-ref omits unborn branches. Porcelain -z includes symbolic
 // HEADs for both the main checkout and registered linked worktrees.
 fn check_heads(repo: &Repo, branch: &str, deadline: Instant) -> Result<(), String> {
@@ -170,9 +181,9 @@ fn check_heads(repo: &Repo, branch: &str, deadline: Instant) -> Result<(), Strin
     if listing
         .split('\0')
         .filter_map(|field| field.strip_prefix("branch refs/heads/"))
-        .any(|head| head.eq_ignore_ascii_case(branch))
+        .any(|head| branch_conflicts(head, branch))
     {
-        return Err("That branch is already checked out. Choose an unused name.".into());
+        return Err("That name conflicts with a checked-out branch. Choose another name.".into());
     }
     Ok(())
 }
@@ -246,16 +257,7 @@ fn preflight(repo: &Repo, branch: &str, base: &str, deadline: Instant) -> Result
     }
     check_heads(repo, branch, deadline)?;
     let refs = query(&["for-each-ref", "--format=%(refname:strip=2)", "refs/heads"])?;
-    if refs.lines().any(|s| {
-        // A case-insensitive filesystem preserves the original directory
-        // spelling. Never create a ref whose recorded name would differ.
-        for (existing, requested) in s.split('/').zip(branch.split('/')) {
-            if existing != requested {
-                return existing.eq_ignore_ascii_case(requested);
-            }
-        }
-        true // identical, or one branch is a prefix of the other
-    }) {
+    if refs.lines().any(|name| branch_conflicts(name, branch)) {
         return Err("Choose a new, unused branch name.".into());
     }
     if !refs.lines().any(|s| s == base) {
@@ -541,6 +543,25 @@ mod tests {
 
     #[test]
     fn unborn_main_and_linked_heads_block_reservation() {
+        assert_unborn_protected("pending", "pending");
+    }
+
+    #[test]
+    fn unborn_head_blocks_child_branch() {
+        assert_unborn_protected("pending", "pending/task");
+    }
+
+    #[test]
+    fn unborn_head_blocks_parent_branch() {
+        assert_unborn_protected("pending/task", "pending");
+    }
+
+    #[test]
+    fn unborn_head_protects_prefix_spelling() {
+        assert_unborn_protected("Pending/one", "pending/two");
+    }
+
+    fn assert_unborn_protected(unborn: &str, requested: &str) {
         for linked in [false, true] {
             let (_tmp, mut lib, root, id) = setup();
             let target = if linked {
@@ -561,22 +582,41 @@ mod tests {
                 root.clone()
             };
             fs::write(target.join("note"), "original").unwrap();
-            git(&target, &["switch", "--orphan", "pending"]).unwrap();
+            git(&target, &["switch", "--orphan", unborn]).unwrap();
             fs::write(target.join("draft"), "draft").unwrap();
             git(&target, &["add", "draft"]).unwrap();
-            let staged = git(&target, &["ls-files", "--stage"]).unwrap();
+            let index = if linked {
+                root.join(".git/worktrees/linked/index")
+            } else {
+                root.join(".git/index")
+            };
+            let staged = fs::read(&index).unwrap();
             let before = fs::read(&lib.file).unwrap();
-            let result = lib.create_worktree(&id, "Pending", "pending", "existing");
+            let result = lib.create_worktree(&id, "Pending", requested, "existing");
             assert!(git(&target, &["rev-parse", "--verify", "HEAD"]).is_err());
-            assert!(result.is_err());
             assert_eq!(
                 git(&target, &["symbolic-ref", "HEAD"]).unwrap(),
-                "refs/heads/pending"
+                format!("refs/heads/{unborn}")
             );
-            assert_eq!(git(&target, &["ls-files", "--stage"]).unwrap(), staged);
+            assert_eq!(fs::read(&index).unwrap(), staged);
             assert_eq!(fs::read(target.join("draft")).unwrap(), b"draft");
+            assert!(result.is_err());
             assert_eq!(fs::read(&lib.file).unwrap(), before);
             assert!(!lib.worktree_root().unwrap().exists());
+            git(
+                &target,
+                &[
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "commit",
+                    "-m",
+                    "first",
+                ],
+            )
+            .expect("unborn checkout must still accept its first commit");
+            assert_eq!(git(&target, &["show", "HEAD:draft"]).unwrap(), "draft");
         }
     }
 

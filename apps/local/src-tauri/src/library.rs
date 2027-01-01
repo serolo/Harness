@@ -306,10 +306,26 @@ impl Library {
 
     pub fn state(&mut self) -> Value {
         let mut projects = Vec::new();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        // Share the refresh budget fairly. A stalled Git query may spend
+        // only its share. Later projects inherit any unused time.
+        let refresh_end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut remaining = self
+            .saved
+            .projects
+            .iter()
+            .filter(|p| p.workspaces.iter().any(|w| w.worktree.is_some()))
+            .count() as u32;
         for project in &self.saved.projects {
             let repo = project.reopen().ok();
             let branch = repo.as_ref().and_then(Repo::branch);
+            let now = std::time::Instant::now();
+            let deadline = if project.workspaces.iter().any(|w| w.worktree.is_some()) {
+                let share = refresh_end.saturating_duration_since(now) / remaining;
+                remaining -= 1;
+                now + share
+            } else {
+                now
+            };
             let name = project
                 .path
                 .file_name()

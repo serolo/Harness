@@ -15,7 +15,7 @@ export type Workspace = {
     branch: string;
     base: string;
     path: string | null;
-    ready: boolean;
+    ready: boolean | null;
   };
 };
 

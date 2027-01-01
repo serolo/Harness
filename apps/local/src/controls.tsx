@@ -141,9 +141,11 @@ export function Workspaces({
                 <strong>{workspace.name}</strong>
                 <span>{tree.branch}</span>
                 <span>
-                  {tree.ready
-                    ? 'Opening unavailable'
-                    : 'Incomplete or unavailable'}
+                  {tree.ready === null
+                    ? 'Status unknown'
+                    : tree.ready
+                      ? 'Opening unavailable'
+                      : 'Incomplete or unavailable'}
                 </span>
               </summary>
               <p>Base branch · {tree.base}</p>

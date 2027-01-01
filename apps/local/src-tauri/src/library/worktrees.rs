@@ -1,5 +1,6 @@
 //! Creation only. A linked checkout is never an active Repo until all file
 //! and agent operations can be bound to the same verified workspace.
+mod materialize;
 mod process;
 use super::{Library, Project, Repo, Workspace, MISSING, WORKSPACE_LIMIT};
 use serde::{Deserialize, Serialize};
@@ -96,6 +97,13 @@ impl Worktree {
 // No shell, inherited Git overrides, prompts, hooks or implicit network fetches.
 fn git(root: &File, args: &[&str], deadline: Instant) -> Result<String, String> {
     #[cfg(test)]
+    if tests::STALL.get() == "first-only" && args.first() == Some(&"for-each-ref") {
+        tests::STALL.set("");
+        let mut cmd = Command::new("/bin/sleep");
+        cmd.arg("5");
+        return process::run(root, cmd, deadline);
+    }
+    #[cfg(test)]
     if tests::STALL.with(|op| Some(&op.get()) == args.first()) {
         let mut cmd = Command::new("/bin/sleep");
         cmd.arg("5");
@@ -121,6 +129,14 @@ fn git(root: &File, args: &[&str], deadline: Instant) -> Result<String, String> 
             "gc.auto=0",
         ])
         .args(args);
+    // If the linked marker disappears, never let Git discover an ancestor
+    // checkout and operate on its index instead.
+    if matches!(
+        args.first(),
+        Some(&("read-tree" | "checkout-index" | "switch"))
+    ) {
+        command.env("GIT_DIR", ".git").env("GIT_WORK_TREE", ".");
+    }
     process::run(root, command, deadline)
 }
 
@@ -248,9 +264,8 @@ impl Library {
         let refs = if project.workspaces.iter().any(|w| w.worktree.is_some()) {
             repo.and_then(|r| r.agent_root().ok())
                 .and_then(|root| local_refs(root, deadline).ok())
-                .unwrap_or_default()
         } else {
-            String::new()
+            None
         };
         project
             .workspaces
@@ -259,9 +274,10 @@ impl Library {
                 let mut value = json!(w);
                 if let Some(t) = &w.worktree {
                     let path = self.worktree_root().ok().map(|p| p.join(&w.id));
-                    let ready = path
-                        .as_ref()
-                        .is_some_and(|p| t.ready(&project.path, p, &w.id, &refs));
+                    let ready = refs.as_ref().map(|refs| {
+                        path.as_ref()
+                            .is_some_and(|p| t.ready(&project.path, p, &w.id, refs))
+                    });
                     value["worktree"] =
                         json!({"path":path,"branch":t.branch,"base":t.base,"ready":ready});
                 }
@@ -350,13 +366,10 @@ impl Library {
         if directory(&path)? != identity {
             return Err(INCOMPLETE.into());
         }
-        // Materialize first, so checkout failures cannot strand a new branch.
-        git(
-            source_dir,
-            &["worktree", "add", "--detach", target, &commit],
-            deadline,
-        )
-        .map_err(|_| INCOMPLETE)?;
+        #[cfg(test)]
+        tests::replace_destination(&path, false);
+        tree.materialize(self.active(id)?, &checkout, &path, &key, deadline)
+            .map_err(|_| INCOMPLETE)?;
         self.active(id)?.agent_root()?;
         if !tree.matches(&source, &path, &key, &commit) {
             return Err(INCOMPLETE.into());
@@ -418,6 +431,65 @@ mod tests {
         (temp, lib, source, id)
     }
 
+    thread_local! {
+        static SWAP: std::cell::Cell<Option<(bool, bool)>> = const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn replace_destination(path: &Path, after_registration: bool) {
+        if let Some((parent, late)) = SWAP.get() {
+            if late != after_registration {
+                return;
+            }
+            SWAP.set(None);
+            let old = if parent { path.parent().unwrap() } else { path };
+            fs::rename(old, old.with_file_name("original")).unwrap();
+            fs::create_dir_all(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn replacement_never_receives_checkout_files() {
+        for scenario in [(false, false), (true, false), (false, true), (true, true)] {
+            let (_tmp, mut lib, _source, id) = setup();
+            SWAP.set(Some(scenario));
+            assert!(lib.create_worktree(&id, "One", "topic", "main").is_err());
+            assert!(SWAP.get().is_none());
+            let state = lib.state();
+            let tree = &state["projects"][0]["workspaces"][2]["worktree"];
+            assert_eq!(tree["ready"], false);
+            assert_eq!(
+                fs::read_dir(tree["path"].as_str().unwrap())
+                    .unwrap()
+                    .count(),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn slow_first_repo_does_not_starve_second() {
+        let (_a, mut b, _, id) = setup();
+        let (_b, _, second, _) = setup();
+        b.create_worktree(&id, "First", "first", "main").unwrap();
+        let other = b.add(&second).unwrap();
+        b.create_worktree(&other, "Other", "other", "main").unwrap();
+        b.saved.projects.reverse();
+        assert_eq!(
+            b.state()["projects"][0]["workspaces"][2]["worktree"]["ready"],
+            true
+        );
+        STALL.set("first-only");
+        let start = Instant::now();
+        let state = b.state();
+        STALL.set("");
+        assert!(start.elapsed() < Duration::from_secs(4));
+        assert_eq!(
+            state["projects"][1]["workspaces"][1]["worktree"]["ready"],
+            true
+        );
+        assert!(state["projects"][0]["workspaces"][2]["worktree"]["ready"].is_null());
+    }
+
     #[test]
     fn rejects_case_conflicting_prefix_before_reservation() {
         let (_tmp, mut lib, root, id) = setup();
@@ -453,10 +525,7 @@ mod tests {
         lib.create_worktree(&id, "One", "topic", "main").unwrap();
         STALL.set("for-each-ref");
         let start = Instant::now();
-        assert_eq!(
-            lib.state()["projects"][0]["workspaces"][2]["worktree"]["ready"],
-            false
-        );
+        assert!(lib.state()["projects"][0]["workspaces"][2]["worktree"]["ready"].is_null());
         STALL.set("switch");
         assert_eq!(
             lib.create_worktree(&id, "Two", "second", "main")

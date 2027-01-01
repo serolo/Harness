@@ -432,6 +432,19 @@ export function App() {
       setRevision((n) => n + 1);
       return true;
     } catch (reason) {
+      // Git can fail after saving a reservation. Keep the creation error
+      // visible while updating both the sidebar and the Forget dialog.
+      if (action?.kind === 'create') {
+        try {
+          setState(await api.state());
+        } catch {
+          setError(
+            message(reason) +
+              ' Refresh failed. Reload before forgetting this repository.',
+          );
+          return false;
+        }
+      }
       setError(message(reason));
       return false;
     } finally {

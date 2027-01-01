@@ -2,6 +2,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { execa } from 'execa';
 import {
+  promises as fs,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -17,6 +18,7 @@ import { openDb } from '../db';
 import { ProjectSettingsRepo } from '../db/repos/projectSettings';
 import { ProjectsRepo } from '../db/repos/projects';
 import { WorkspacesRepo } from '../db/repos/workspaces';
+import { terminalActionsForScripts } from '../ipc/terminalActions';
 import { setUserDataRoot } from '../paths';
 import { ProcessRegistry, ProcessRunner } from '../process';
 import { PtyService } from '../pty';
@@ -76,6 +78,9 @@ it
     'line endings',
     'final admission',
     'partial launch',
+    'linked project',
+    'private IDs',
+    'slow checkout',
   ])(
   'compiled saved action control — %s',
   async (scenario) => {
@@ -121,10 +126,22 @@ it
         '-m',
         'fixture',
       ]);
+      const repoPath =
+        scenario === 'linked project' ? join(home, 'linked') : cwd;
+      if (repoPath !== cwd)
+        await execa('git', [
+          '-C',
+          cwd,
+          'worktree',
+          'add',
+          '-b',
+          'linked',
+          repoPath,
+        ]);
       const { id: projectId } = await projects.create({
         name: 'fixture',
         originUrl: '',
-        repoPath: cwd,
+        repoPath,
         defaultBranch: 'main',
       });
       const row = {
@@ -222,6 +239,82 @@ it
         });
       const launch = (requestId: string, actionId = 'group:dev') =>
         call('start_script', { requestId, actionId });
+      if (scenario === 'linked project') {
+        expect((await start('linked')).exitCode).toBe(0);
+        await vi.waitFor(() => expect(registry.list()).toHaveLength(0), {
+          timeout: 4000,
+        });
+        expect(readFileSync(join(cwd, 'marker'), 'utf8')).toBe(
+          'synthetic demo ' + cwd + '\n',
+        );
+        await execa('git', ['init', '-b', 'main', join(home, 'other')]);
+        renameSync(repoPath, repoPath + '-old');
+        renameSync(join(home, 'other'), repoPath);
+        expect((await start('unrelated')).exitCode).not.toBe(0);
+        return;
+      }
+      if (scenario === 'private IDs') {
+        const scripts = {
+          run: [
+            { name: 'legacy', command: 'exit 0' },
+            { name: 'legacy', command: 'exit 1' },
+          ],
+        };
+        await stored.save(projectId, { scripts });
+        const action = terminalActionsForScripts({
+          ...scripts,
+          run_mode: 'single',
+        })[0];
+        await pty.spawn(
+          {
+            workspaceId,
+            cwd,
+            actionId: action.id,
+            actionName: action.scriptName,
+            actionCommand: action.command,
+          },
+          { push() {}, end() {}, error() {} },
+        );
+        await vi.waitFor(() => expect(registry.list()).toHaveLength(0));
+        expect(registry.saved.size).toBe(1);
+        expect((await call('list_scripts')).structuredContent).toMatchObject({
+          actions: [],
+        });
+        expect(
+          (await call('list_script_executions')).structuredContent,
+        ).toEqual({ executions: [] });
+        return;
+      }
+      if (scenario === 'slow checkout') {
+        const other = join(home, 'other');
+        mkdirSync(other);
+        await rows.create({ ...row, name: 'other', worktreePath: other });
+        let scans = 0;
+        const stat = fs.stat;
+        const pending = vi
+          .spyOn(fs, 'stat')
+          .mockImplementation(async (path, options) => {
+            if (path === other && ++scans === 4)
+              return new Promise<never>(() => {});
+            if (path === other && scans === 3) {
+              await new Promise<void>((resolve) => setImmediate(resolve));
+              registry.actionGeneration++;
+            }
+            return stat(path, options);
+          });
+        try {
+          expect((await start('racing')).exitCode).not.toBe(0);
+          expect(scans).toBe(3);
+          approve.mockClear();
+          const timeout = await start('slow');
+          expect(JSON.parse(timeout.stdout).error.code).toBe('conflict');
+          expect(approve).not.toHaveBeenCalled();
+          expect(registry.saved.size).toBe(0);
+        } finally {
+          pending.mockRestore();
+        }
+        return;
+      }
       if (scenario === 'lifecycle' || scenario === 'line endings') {
         const lf = 'echo launch >> launches\nsleep 2';
         const crlf = lf.replace('\n', '\r\n');

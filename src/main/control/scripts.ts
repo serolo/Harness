@@ -1,5 +1,5 @@
-import { lstatSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { promises as fs, lstatSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { AppError } from '@shared/errors';
 import type { AppContext } from '../context';
@@ -26,6 +26,49 @@ function directory(path: string) {
   return { path: realpathSync(path), dev, ino, birthtimeNs };
 }
 
+// A slow unrelated mount must not block socket EOF or grant edits. Issue
+// one stat at a time and fail closed on timeout or an unreadable path.
+async function checkOtherCheckouts(
+  ctx: AppContext,
+  workspaceId: string,
+  cwd: string,
+  checkout: ReturnType<typeof directory>,
+  check: () => void,
+) {
+  const rows = await new WorkspacesRepo(ctx.db).activeCheckouts();
+  if (!rows.some((r) => r.id === workspaceId && r.worktree_path === cwd))
+    conflict();
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new AppError('conflict', 'Checkout scan timed out.')),
+      3000,
+    );
+  });
+  try {
+    for (const row of rows) {
+      if (row.id === workspaceId || !row.worktree_path) continue;
+      const other = await Promise.race([
+        deadline,
+        fs
+          .stat(row.worktree_path, { bigint: true })
+          .catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== 'ENOENT') conflict();
+            return undefined;
+          }),
+      ]);
+      check();
+      if (other?.ino === checkout.ino && other.dev === checkout.dev) conflict();
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function uniqueActionId(id: string, name: string | undefined) {
+  return !!name && id === 'custom:0:' + name;
+}
+
 // Directory identity alone misses a branch switch or a redirected .git file.
 async function checkoutHead(cwd: string, repo: string) {
   const { stdout } = await withLocalGit(() =>
@@ -46,15 +89,36 @@ async function checkoutHead(cwd: string, repo: string) {
     ),
   ).catch(conflict);
   const [root, common, gitDir, head, branch, ...extra] = stdout.split('\n');
+  const project = await withLocalGit(() =>
+    gitExeca(
+      [
+        '-C',
+        repo,
+        'rev-parse',
+        '--path-format=absolute',
+        '--show-toplevel',
+        '--git-common-dir',
+      ],
+      { timeout: 3000, maxBuffer: 16384 },
+    ),
+  ).catch(conflict);
+  const [projectRoot, projectCommon, ...unexpected] =
+    project.stdout.split('\n');
   if (
     extra.length ||
     !branch ||
     !head ||
     root !== realpathSync(cwd) ||
-    common !== realpathSync(join(repo, '.git'))
+    !common ||
+    !projectCommon ||
+    unexpected.length ||
+    projectRoot !== realpathSync(repo)
   )
     conflict();
-  return { gitDir, head, branch };
+  const commonDir = await fs.realpath(common).catch(conflict);
+  if (commonDir !== (await fs.realpath(projectCommon).catch(conflict)))
+    conflict();
+  return { gitDir, head, branch, commonDir };
 }
 
 type Handler = NonNullable<
@@ -79,8 +143,7 @@ export function controlScripts(ctx: AppContext): Handler {
       const executions = [];
       for (const [executionId, run] of ctx.process.registry.saved) {
         if (
-          !run.name ||
-          !run.actionId.startsWith('custom:') ||
+          !uniqueActionId(run.actionId, run.name) ||
           run.workspaceId !== workspaceId ||
           run.cwd !== cwd
         )
@@ -109,6 +172,12 @@ export function controlScripts(ctx: AppContext): Handler {
       if (!project) conflict();
       const checkout =
         method === 'script.start' ? directory(target.cwd) : undefined;
+      if (checkout) {
+        await checkOtherCheckouts(ctx, workspaceId, target.cwd, checkout, () =>
+          check(projectId),
+        );
+        check(projectId);
+      }
       const git = checkout
         ? await checkoutHead(target.cwd, project.repoPath)
         : undefined;
@@ -123,7 +192,7 @@ export function controlScripts(ctx: AppContext): Handler {
           actionId: a.id,
           name: a.scriptName,
         });
-        if (item.success && a.id === 'custom:0:' + a.scriptName)
+        if (item.success && uniqueActionId(a.id, a.scriptName))
           actions.push(item.data);
         for (const group of a.groups ?? []) {
           const ids = members.get(group) ?? [];
@@ -153,24 +222,9 @@ export function controlScripts(ctx: AppContext): Handler {
         actions.filter((a) => a.actionId === actionId).map((a) => a.actionId);
       if (!ids.length) throw new AppError('not_found', 'Unknown saved action.');
       const selected = configured.filter((a) => ids.includes(a.id));
-      const checkouts = await new WorkspacesRepo(ctx.db).activeCheckouts();
+      check(projectId);
       if (
         !isDeepStrictEqual(checkout, directory(target.cwd)) ||
-        !checkouts.some(
-          (r) => r.id === workspaceId && r.worktree_path === target.cwd,
-        )
-      )
-        conflict();
-      for (const row of checkouts) {
-        if (row.id === workspaceId || !row.worktree_path) continue;
-        const other = statSync(row.worktree_path, {
-          bigint: true,
-          throwIfNoEntry: false,
-        });
-        if (other?.ino === checkout.ino && other.dev === checkout.dev)
-          conflict();
-      }
-      if (
         generation !== ctx.workspaces.scriptGeneration() ||
         actionsStarted !== ctx.process.registry.actionGeneration ||
         ctx.process.registry

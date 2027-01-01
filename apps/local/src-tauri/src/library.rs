@@ -374,7 +374,7 @@ impl Library {
                 "available": repo.is_some(),
                 "branch": branch,
                 "activeWorkspace": project.active_workspace,
-                "workspaces": self.workspace_state(project, repo.as_ref().filter(|_| cost > 0), deadline)
+                "workspaces": self.workspace_state(project, repo.as_ref(), deadline)
             }));
             if self.selected() == Some(&project.id) {
                 self.repo = repo;

@@ -15,6 +15,16 @@ export type Action =
 
 export type EntryKind = 'file' | 'folder';
 
+function ExportRecovery({ path }: { path?: string }) {
+  if (!path) return null;
+  return (
+    <>
+      <p>An interrupted export may have left files here.</p>
+      <p>{path}</p>
+    </>
+  );
+}
+
 export function CreateDialog({
   kind,
   destination,
@@ -150,6 +160,7 @@ export function Workspaces({
               </summary>
               <p>Base branch · {tree.base}</p>
               <p>{tree.path}</p>
+              <ExportRecovery path={tree.exportPath} />
               <p>Files and agents stay in the active shared checkout.</p>
             </details>
           );
@@ -433,6 +444,7 @@ function ActionForm({
                 <div className="worktree" key={id}>
                   <strong>{name}</strong>
                   <p>{worktree.path ?? 'Path unavailable'}</p>
+                  <ExportRecovery path={worktree.exportPath} />
                 </div>
               ),
           )}

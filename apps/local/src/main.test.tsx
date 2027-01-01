@@ -241,6 +241,7 @@ describe('Saved workspaces and settings', () => {
         branch: 'topic',
         base: 'main',
         path: '/retained/worktree',
+        exportPath: '/example/.git/worktrees/retained/harness-export',
         ready: false,
       };
       backend.state.mockResolvedValueOnce(saved);
@@ -284,7 +285,11 @@ describe('Saved workspaces and settings', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
       }
       expect(await screen.findByText('Incomplete or unavailable')).toBeTruthy();
+      expect(screen.getByText(worktree.exportPath)).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: 'Forget Example' }));
+      expect(
+        within(screen.getByRole('dialog')).getByText(worktree.exportPath),
+      ).toBeTruthy();
       expect(
         within(screen.getByRole('dialog')).getByText(worktree.path),
       ).toBeTruthy();

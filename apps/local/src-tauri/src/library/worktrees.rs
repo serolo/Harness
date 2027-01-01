@@ -213,8 +213,7 @@ fn local_refs<'a>(
     let patterns: Vec<_> = trees
         .map(|tree| format!("refs/head[s]/{}", tree.branch))
         .collect();
-    // Unsupported layouts have no eligible refs. Git failures propagate as unknown.
-    if patterns.is_empty() || !supported_checkout(repo, deadline)? {
+    if patterns.is_empty() {
         return Ok(String::new());
     }
     let mut args = vec![
@@ -414,7 +413,11 @@ impl Library {
             .iter()
             .filter_map(|w| w.worktree.as_ref());
         let mut remaining = trees.clone().count() as u32;
-        let refs = repo.and_then(|repo| local_refs(repo, trees, deadline).ok());
+        let scheduled = repo.filter(|_| remaining > 0 && Instant::now() < deadline);
+        let supported = scheduled.and_then(|r| supported_checkout(r, deadline).ok());
+        let refs = scheduled
+            .filter(|_| supported == Some(true))
+            .and_then(|r| local_refs(r, trees, deadline).ok());
         project
             .workspaces
             .iter()
@@ -427,11 +430,35 @@ impl Library {
                     let now = Instant::now();
                     let share = deadline.saturating_duration_since(now) / remaining;
                     remaining -= 1;
-                    let ready = refs.as_ref().and_then(|refs| {
-                        t.ready(&project.path, path.as_ref()?, &w.id, refs, now + share)
+                    let end = now + share;
+                    let ready = supported.and_then(|valid| {
+                        if !valid {
+                            return Some(false);
+                        }
+                        // A missing object can abort the whole objecttype batch.
+                        // Retry only this branch within its existing index slice.
+                        let single;
+                        let listing = match &refs {
+                            Some(all) => all,
+                            None => {
+                                single = local_refs(scheduled?, std::iter::once(t), end).ok()?;
+                                &single
+                            }
+                        };
+                        t.ready(&project.path, path.as_ref()?, &w.id, listing, end)
                     });
                     value["worktree"] =
                         json!({"path":path,"branch":t.branch,"base":t.base,"ready":ready});
+                    if let Some(repo) = repo {
+                        let export = repo
+                            .path()
+                            .join(".git/worktrees")
+                            .join(&w.id)
+                            .join("harness-export");
+                        if directory(&export).is_ok() {
+                            value["worktree"]["exportPath"] = json!(export);
+                        }
+                    }
                 }
                 value
             })
@@ -549,13 +576,14 @@ impl Library {
             deadline,
         )
         .map_err(|_| INCOMPLETE)?;
-        if tree.ready(
-            &source,
-            &path,
-            &key,
-            &local_refs(repo, std::iter::once(&tree), deadline).map_err(|_| INCOMPLETE)?,
-            deadline,
-        ) != Some(true)
+        if !supported_checkout(repo, deadline).map_err(|_| INCOMPLETE)?
+            || tree.ready(
+                &source,
+                &path,
+                &key,
+                &local_refs(repo, std::iter::once(&tree), deadline).map_err(|_| INCOMPLETE)?,
+                deadline,
+            ) != Some(true)
         {
             return Err(INCOMPLETE.into());
         }
@@ -843,6 +871,51 @@ mod tests {
     }
 
     #[test]
+    fn recovery_isolates_missing_branch_objects() {
+        let (_tmp, mut lib, root, id) = setup();
+        lib.create_worktree(&id, "Broken", "broken", "main")
+            .unwrap();
+        lib.create_worktree(&id, "Healthy", "healthy", "main")
+            .unwrap();
+        let branch = root.join(".git/refs/heads/broken");
+        let original = fs::read(&branch).unwrap();
+        fs::write(&branch, format!("{}\n", "1".repeat(40))).unwrap();
+        let state = lib.state();
+        let ws = &state["projects"][0]["workspaces"];
+        assert_ne!(ws[2]["worktree"]["ready"], true);
+        assert_eq!(ws[3]["worktree"]["ready"], true);
+        fs::write(branch, original).unwrap();
+        assert_eq!(
+            lib.state()["projects"][0]["workspaces"][2]["worktree"]["ready"],
+            true
+        );
+    }
+
+    #[test]
+    fn recovery_reports_interrupted_export_after_restart() {
+        for timeout in [false, true] {
+            let (_tmp, mut lib, root, id) = setup();
+            if timeout {
+                STALL.set("checkout-index");
+            } else {
+                SWAP.set(Some((false, true)));
+            }
+            assert!(lib.create_worktree(&id, "One", "topic", "main").is_err());
+            STALL.set("");
+            let key = &lib.saved.projects[0].workspaces[2].id;
+            let export = root.join(".git/worktrees").join(key).join("harness-export");
+            assert!(export.is_dir());
+            if !timeout {
+                assert_eq!(fs::read_to_string(export.join("note")).unwrap(), "original");
+            }
+            let state = Library::load(lib.file).unwrap().state();
+            let tree = &state["projects"][0]["workspaces"][2]["worktree"];
+            assert_eq!(tree["exportPath"], export.to_str().unwrap());
+            assert_eq!(tree["ready"], false);
+        }
+    }
+
+    #[test]
     fn scaled_refresh_reaches_every_index_and_drops_previous_results() {
         use super::super::{new_id, PROJECT_LIMIT};
         let (_tmp, mut lib, seed, _) = setup();
@@ -888,23 +961,32 @@ mod tests {
             }
             saved.projects.push(project);
         }
-        saved.selected = Some(saved.projects[0].id.clone());
+        saved.selected = Some(saved.projects[PROJECT_LIMIT - 1].id.clone());
         lib.save(saved).unwrap();
         let mut lib = Library::load(lib.file).unwrap();
         let mut seen = std::collections::HashSet::new();
-        STALL.set("first-index");
-        for round in 0..PROJECT_LIMIT - 1 {
+        // Each background project gets one turn per rotation. Force two
+        // missed checks, then require actual Git success on a later turn.
+        let total = PROJECT_LIMIT * (WORKSPACE_LIMIT - 1);
+        for round in 0..3 * (PROJECT_LIMIT - 1) {
+            if round < 2 {
+                STALL.set("first-index");
+            }
             let start = Instant::now();
             let state = lib.state();
             assert!(start.elapsed() < Duration::from_secs(4));
             let projects = &state["projects"];
-            if round == 0 {
+            if round < 2 {
                 assert_eq!(STALL.take(), "");
-                assert!(projects[0]["workspaces"][1]["worktree"]["ready"].is_null());
+                assert!(projects[round]["workspaces"][1]["worktree"]["ready"].is_null());
             }
-            assert_eq!(projects[0]["workspaces"][2]["worktree"]["ready"], true);
+            assert!(projects[PROJECT_LIMIT - 1]["workspaces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w["worktree"]["ready"] == true));
             if round == 1 {
-                assert!(projects[1]["workspaces"][1]["worktree"]["ready"].is_null());
+                assert!(projects[0]["workspaces"][2]["worktree"]["ready"].is_null());
             }
             for project in projects.as_array().unwrap() {
                 for w in project["workspaces"].as_array().unwrap().iter().skip(1) {
@@ -913,8 +995,11 @@ mod tests {
                     }
                 }
             }
+            if seen.len() == total {
+                break;
+            }
         }
-        assert_eq!(seen.len(), PROJECT_LIMIT * (WORKSPACE_LIMIT - 1));
+        assert_eq!(seen.len(), total);
     }
 
     #[test]

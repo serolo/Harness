@@ -255,10 +255,22 @@ impl Repo {
                     return Err(UNAVAILABLE.into());
                 }
                 let item = item.map_err(|_| UNAVAILABLE)?;
-                let name = item.file_name().to_str().map_err(|_| UNAVAILABLE)?;
-                if !matches!(name, "." | "..") {
-                    inspect(&subdir(&linked, name)?)?;
+                let name = item.file_name();
+                if matches!(name.to_bytes(), b"." | b"..") {
+                    continue;
                 }
+                // Finder metadata is not a registration. Never follow links
+                // or ignore a directory that fails the pinned open below.
+                let entry =
+                    statat(&linked, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| UNAVAILABLE)?;
+                if FileType::from_raw_mode(entry.st_mode) == FileType::RegularFile {
+                    continue;
+                }
+                let admin = subdir(&linked, name.to_str().map_err(|_| UNAVAILABLE)?)?;
+                if identity(&admin)? != (entry.st_dev as u64, entry.st_ino) {
+                    return Err(UNAVAILABLE.into());
+                }
+                inspect(&admin)?;
             }
         }
         Ok(branches)

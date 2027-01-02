@@ -398,6 +398,13 @@ fn supported_checkout(repo: &Repo, deadline: Instant) -> Result<bool, String> {
     Ok(paths == format!("{}\n{}", root.display(), git_dir.display()))
 }
 
+fn scratch_command(index: &Path, args: &[&str]) -> Command {
+    // GIT_INDEX_FILE alone leaves sharedindex.* in the source Git directory.
+    let mut cmd = git_command(&["-c", "core.splitIndex=false"]);
+    cmd.args(args).env("GIT_INDEX_FILE", index);
+    cmd
+}
+
 // Git 2.39 cannot check attributes directly against a tree. Load the
 // resolved base into a private index, and ask Git to apply nested rules
 // and overrides there without consulting dirty files or invoking drivers.
@@ -408,11 +415,7 @@ fn check_checkout_filters(repo: &Repo, commit: &str, deadline: Instant) -> Resul
     const LIMIT: usize = 64 * 1024 * 1024;
     let scratch = tempfile::tempdir().map_err(|_| FAILED)?;
     let index = scratch.path().join("index");
-    let command = |args: &[&str]| {
-        let mut cmd = git_command(args);
-        cmd.env("GIT_INDEX_FILE", &index);
-        cmd
-    };
+    let command = |args: &[&str]| scratch_command(&index, args);
     let git_dir = repo.git_directory()?;
     process::run(
         git_dir,
@@ -1706,6 +1709,87 @@ mod tests {
                 .matches("worktree ")
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn finder_metadata_does_not_interrupt_registration_or_detached_refresh() {
+        let (_tmp, mut lib, root, id) = setup();
+        let linked = root.join(".git/worktrees");
+        fs::create_dir(&linked).unwrap();
+        let finder = linked.join(".DS_Store");
+        fs::write(&finder, b"finder metadata").unwrap();
+        lib.create_worktree(&id, "One", "topic", "main").unwrap();
+        git(&root, &["switch", "--detach"]).unwrap();
+        let mut restored = Library::load(lib.file).unwrap();
+        let ready = |lib: &mut Library| {
+            lib.state()["projects"][0]["workspaces"][2]["worktree"]["ready"].clone()
+        };
+        assert_eq!(ready(&mut restored), true);
+        let redirected = linked.join("redirected");
+        symlink(root.join(".git"), &redirected).unwrap();
+        assert!(ready(&mut restored).is_null());
+        fs::remove_file(redirected).unwrap();
+        assert_eq!(ready(&mut restored), true);
+        assert_eq!(fs::read(finder).unwrap(), b"finder metadata");
+    }
+
+    #[test]
+    fn split_index_preflight_leaves_git_metadata_unchanged() {
+        let (_tmp, mut lib, root, id) = setup();
+        git(&root, &["config", "core.splitIndex", "true"]).unwrap();
+        let admin = root.join(".git");
+        let attributes = admin.join("info/attributes");
+        fs::write(&attributes, "note filter=lfs\n").unwrap();
+        let snapshot = || {
+            fs::read_dir(&admin)
+                .unwrap()
+                .map(|entry| {
+                    let entry = entry.unwrap();
+                    let meta = entry.metadata().unwrap();
+                    (
+                        entry.file_name(),
+                        (meta.ino(), meta.len(), meta.modified().unwrap()),
+                    )
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let before = snapshot();
+        // Some Git versions defer the shared-index write until a subsequent
+        // index update. Force that write only in this disposable fixture.
+        let scratch = root.with_file_name("scratch-index");
+        for args in [
+            ["--git-dir=.", "read-tree", "main"],
+            ["--git-dir=.", "update-index", "--force-write-index"],
+        ] {
+            process::run(
+                &pin(&admin).unwrap(),
+                scratch_command(&scratch, &args),
+                Instant::now() + Duration::from_secs(5),
+            )
+            .unwrap();
+        }
+        assert_eq!(snapshot(), before);
+        let failure = lib
+            .create_worktree(&id, "One", "topic", "main")
+            .unwrap_err();
+        assert!(failure.contains("checkout filters"));
+        assert_eq!(snapshot(), before);
+        assert!(!lib.worktree_root().unwrap().exists());
+        fs::remove_file(attributes).unwrap();
+        let file = lib.file.clone();
+        lib.file.set_file_name("blocked");
+        fs::create_dir(&lib.file).unwrap();
+        let before = snapshot();
+        assert!(lib.create_worktree(&id, "One", "topic", "main").is_err());
+        assert_eq!(snapshot(), before);
+        lib.file = file;
+        lib.create_worktree(&id, "One", "topic", "main").unwrap();
+        assert_eq!(git(&root, &["config", "core.splitIndex"]).unwrap(), "true");
+        assert_eq!(
+            Library::load(lib.file).unwrap().state()["projects"][0]["workspaces"][2]["worktree"]
+                ["ready"],
+            true
         );
     }
 

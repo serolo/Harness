@@ -37,7 +37,7 @@ import type {
 } from '@shared/ipc';
 
 import { legacyWorktreePath, worktreesDir } from '../paths';
-import { withSetupClaim } from './setupClaim';
+import { acquireSetupClaim, withSetupClaim } from './setupClaim';
 import { buildEnv } from '../process/env';
 import { withLoginPath } from '../process/withLoginPath';
 import { prepareFolderReuse, saveDependencySnapshot } from './folderReuse';
@@ -217,7 +217,7 @@ export interface WorkspaceManagerDeps {
     command: string,
     opts: { cwd: string; env?: Record<string, string> },
     onLog?: (chunk: string) => void,
-  ) => Promise<{ exitCode: number }>;
+  ) => Promise<{ exitCode: number | null }>;
   /**
    * Stops any long-running processes attached to a workspace before its
    * worktree is force-removed. A no-op hook in Phase 1.
@@ -524,102 +524,111 @@ export class WorkspaceManager {
         );
       }
       worktreePath = project.repoPath;
-    } else if (isPr) {
-      const parsed = Number.parseInt(req.sourceRef ?? '', 10);
-      if (!Number.isInteger(parsed) || parsed <= 0) {
-        throw new AppError(
-          'invalid_input',
-          `create-from-PR requires a positive PR number in sourceRef, got: ${req.sourceRef ?? '(none)'}`,
-        );
-      }
-      prNumber = parsed;
-
-      // SAME-REPO-FIRST (v1): fetch the origin `pull/<n>/head` ref into the
-      // app-derived local `branch` (already `<prefix>/<name>` — confined, never raw
-      // user input), then create the worktree by checking THAT branch out (no `-b`,
-      // no base ref). A PR opened from a fork lives in the fork's repo and is out of
-      // scope for v1 — we assume origin exposes `pull/<n>/head`.
-      if (!reuseManagedWorktree) {
-        control?.check();
-        // Fetch into FETCH_HEAD for external requests. Only create the branch
-        // after verifying the reviewed SHA so a moved head cannot block retries.
-        await this.deps.git.fetchPullRequestHead(
-          project.repoPath,
-          prNumber,
-          control ? null : branch,
-        );
-        const ref = control ? 'FETCH_HEAD' : `refs/heads/${branch}`;
-        if (control) {
-          const head = await gitExeca([
-            '-C',
-            project.repoPath,
-            'rev-parse',
-            '--verify',
-            ref,
-          ]);
-          if (
-            !control.expectedSha ||
-            head.stdout.trim() !== control.expectedSha
-          )
-            throw new AppError('conflict', 'Pull request head changed.');
-        }
-        await this.deps.git.ensureCheckoutObjects(
-          project.repoPath,
-          control?.expectedSha ?? ref,
-          onGitRepair,
-        );
-        control?.check();
-        // PR execution stays pinned to the SHA confirmed by Desktop.
-        if (control?.beforeCheckout && control.expectedSha) {
-          await control.beforeCheckout(project.repoPath, control.expectedSha);
-          control.check();
-        }
-        await this.deps.git.addWorktree(
-          project.repoPath,
-          worktreePath,
-          branch,
-          control?.expectedSha ?? baseRef,
-          Boolean(control),
-        );
-        createdManagedWorktree = true;
-      }
-    } else if (!reuseManagedWorktree) {
-      // Pick `-b` (create) vs plain checkout so we never clobber an existing branch.
-      const createBranch = !(await this.deps.git.branchExists(
-        project.repoPath,
-        branch,
-      ));
-      if (control && !createBranch)
-        throw new AppError('conflict', 'Branch already exists.');
-      control?.check();
-      await this.deps.git.ensureCheckoutObjects(
-        project.repoPath,
-        createBranch ? baseRef : `refs/heads/${branch}`,
-        onGitRepair,
-      );
-      control?.check();
-      const checkoutRef = control?.beforeCheckout
-        ? await control.beforeCheckout(project.repoPath, baseRef)
-        : baseRef;
-      control?.check();
-      await this.deps.git.addWorktree(
-        project.repoPath,
-        worktreePath,
-        branch,
-        checkoutRef,
-        createBranch,
-      );
-      createdManagedWorktree = true;
     }
 
-    // RECONCILED: port allocated pre-setup so PORT is in the setup env (phase doc §3.3 vs §3.4)
-    const taken = live.map((w) => w.port).filter((p): p is number => p != null);
-    const port = await this.deps.ports.allocate({ taken });
-
-    return withSetupClaim(null, worktreePath, async () => {
-      await this.assertCheckoutAvailable(worktreePath);
+    const destination = acquireSetupClaim(null, worktreePath);
+    try {
       let workspace: Workspace;
+      let port: number;
       try {
+        await this.assertCheckoutAvailable(worktreePath);
+        if (isPr) {
+          const parsed = Number.parseInt(req.sourceRef ?? '', 10);
+          if (!Number.isInteger(parsed) || parsed <= 0) {
+            throw new AppError(
+              'invalid_input',
+              `create-from-PR requires a positive PR number in sourceRef, got: ${req.sourceRef ?? '(none)'}`,
+            );
+          }
+          prNumber = parsed;
+
+          // SAME-REPO-FIRST (v1): fetch the origin `pull/<n>/head` ref into the
+          // app-derived local `branch` (already `<prefix>/<name>` — confined, never raw
+          // user input), then create the worktree by checking THAT branch out (no `-b`,
+          // no base ref). A PR opened from a fork lives in the fork's repo and is out of
+          // scope for v1 — we assume origin exposes `pull/<n>/head`.
+          if (!reuseManagedWorktree) {
+            control?.check();
+            // Fetch into FETCH_HEAD for external requests. Only create the branch
+            // after verifying the reviewed SHA so a moved head cannot block retries.
+            await this.deps.git.fetchPullRequestHead(
+              project.repoPath,
+              prNumber,
+              control ? null : branch,
+            );
+            const ref = control ? 'FETCH_HEAD' : `refs/heads/${branch}`;
+            if (control) {
+              const head = await gitExeca([
+                '-C',
+                project.repoPath,
+                'rev-parse',
+                '--verify',
+                ref,
+              ]);
+              if (
+                !control.expectedSha ||
+                head.stdout.trim() !== control.expectedSha
+              )
+                throw new AppError('conflict', 'Pull request head changed.');
+            }
+            await this.deps.git.ensureCheckoutObjects(
+              project.repoPath,
+              control?.expectedSha ?? ref,
+              onGitRepair,
+            );
+            control?.check();
+            // PR execution stays pinned to the SHA confirmed by Desktop.
+            if (control?.beforeCheckout && control.expectedSha) {
+              await control.beforeCheckout(
+                project.repoPath,
+                control.expectedSha,
+              );
+              control.check();
+            }
+            await this.deps.git.addWorktree(
+              project.repoPath,
+              worktreePath,
+              branch,
+              control?.expectedSha ?? baseRef,
+              Boolean(control),
+            );
+            createdManagedWorktree = true;
+          }
+        } else if (location === 'worktree' && !reuseManagedWorktree) {
+          // Pick `-b` (create) vs plain checkout so we never clobber an existing branch.
+          const createBranch = !(await this.deps.git.branchExists(
+            project.repoPath,
+            branch,
+          ));
+          if (control && !createBranch)
+            throw new AppError('conflict', 'Branch already exists.');
+          control?.check();
+          await this.deps.git.ensureCheckoutObjects(
+            project.repoPath,
+            createBranch ? baseRef : `refs/heads/${branch}`,
+            onGitRepair,
+          );
+          control?.check();
+          const checkoutRef = control?.beforeCheckout
+            ? await control.beforeCheckout(project.repoPath, baseRef)
+            : baseRef;
+          control?.check();
+          await this.deps.git.addWorktree(
+            project.repoPath,
+            worktreePath,
+            branch,
+            checkoutRef,
+            createBranch,
+          );
+          createdManagedWorktree = true;
+        }
+
+        // RECONCILED: port allocated pre-setup so PORT is in the setup env (phase doc §3.3 vs §3.4)
+        const taken = live
+          .map((w) => w.port)
+          .filter((p): p is number => p != null);
+        destination.refresh();
+        port = await this.deps.ports.allocate({ taken });
         control?.check();
         if (
           control?.expectedSha &&
@@ -627,6 +636,8 @@ export class WorkspaceManager {
             control.expectedSha
         )
           throw new AppError('conflict', 'Pull request checkout changed.');
+        await this.assertCheckoutAvailable(worktreePath);
+        control?.check();
         workspace = await this.deps.repos.workspaces.create({
           projectId: req.projectId,
           name,
@@ -661,7 +672,7 @@ export class WorkspaceManager {
         throw error;
       }
 
-      return withSetupClaim(workspace.id, null, async () => {
+      return await withSetupClaim(workspace.id, null, async () => {
         // Establish internal reservations before another entry point can observe the row.
         onPersistedBeforeEmit?.(workspace);
         // Emit AFTER the row commits/reservation, BEFORE setup runs (renderer renders the row now).
@@ -730,7 +741,9 @@ export class WorkspaceManager {
           (await this.deps.repos.workspaces.getById(workspace.id)) ?? workspace
         );
       });
-    });
+    } finally {
+      destination.release();
+    }
   }
 
   // Check across projects as two registrations can resolve to the same directory.

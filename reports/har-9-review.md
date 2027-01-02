@@ -13,3 +13,8 @@ The standalone Electron fixture used scripted approval decisions. It does not va
 
 - Git identity. The registered project's common directory now comes from a local Git query bounded to five seconds and 16 KiB. Its canonical path participates in approval revalidation. The selected checkout still requires matching registration, top level, branch presence and HEAD.
 - Batch admission. The existing batch reservation also holds Setup's workspace and physical directory keys. Failed admission releases those keys, a stale release cannot clear a newer checkout claim, and the child checks its path again under the reservation. The batch finalization path retains both claims until provider cleanup completes.
+
+### Local review of the two findings on f720a64
+
+- Creation reserves the resolved destination before populating either a branch or PR checkout. Live ownership is checked before population and again immediately before persistence. The reservation adds the new directory identity while retaining the path key. Cleanup covers late failures and only removes worktrees newly added by this creation.
+- A signal produces a null exit code. The Desktop creation path applies its existing failure state, and existing-workspace Setup reports failure without fabricating a numeric exit code. The shared runner still rejects unexpected missing exit codes without a signal.

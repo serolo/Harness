@@ -43,7 +43,7 @@ import { WorkspacesRepo } from '../db/repos/workspaces';
 import { GitService } from '../git/index';
 import { allocate as allocateName } from './naming';
 import { allocate as allocatePort } from './ports';
-import { withSetupClaim } from './setupClaim';
+import { checkSetupClaim, withSetupClaim } from './setupClaim';
 import { existingSetup } from '../control/existingSetup';
 import type { AppContext } from '../context';
 import { ProcessRegistry, ProcessRunner } from '../process';
@@ -951,7 +951,7 @@ describe('WorkspaceManager.create', () => {
     expect((await manager.restore(old.id)).status).toBe('idle');
   });
 
-  async function setupFixture(id: string) {
+  async function setupFixture(id: string, command = 'echo ran > setup-marker') {
     const manager = buildManager('true');
     const metaHarness = new MetaHarnessService({
       harness: { isActive: () => false },
@@ -964,19 +964,98 @@ describe('WorkspaceManager.create', () => {
       metaHarness,
     } as unknown as AppContext);
     await new ProjectSettingsRepo(db).save(id, {
-      scripts: { setup: 'echo ran > setup-marker', run: [] },
+      scripts: { setup: command, run: [] },
       env: { PATH: '/usr/bin:/bin' },
     });
     const approve = vi.fn(async () => {});
+    const update = vi.fn();
     const start = (workspaceId: string) =>
       run(
         { projectId: id, workspaceId },
         () => {},
         approve,
-        () => vi.fn(),
+        () => update,
       );
-    return { manager, metaHarness, start, approve };
+    return { manager, metaHarness, start, approve, update };
   }
+
+  it('rejects a missing live destination before Git can populate it for another branch', async () => {
+    const manager = buildManager('true');
+    const git = new GitService();
+    const worktreeName = 'reserved';
+    const original = await manager.create({
+      projectId,
+      name: 'original',
+      worktreeName,
+    });
+    await git.removeWorktree(sourceRepoPath, original.worktreePath!, true);
+    await expect(
+      manager.create({
+        projectId,
+        name: 'replacement',
+        branch: 'other',
+        worktreeName,
+      }),
+    ).rejects.toMatchObject({ code: 'conflict' });
+    expect(existsSync(original.worktreePath!)).toBe(false);
+    expect(await git.branchExists(sourceRepoPath, 'other')).toBe(false);
+    expect(await manager.get(original.id)).toEqual(original);
+  });
+
+  it('reserves the destination before Git population', async () => {
+    const manager = buildManager('true');
+    const add = GitService.prototype.addWorktree;
+    const spy = vi
+      .spyOn(GitService.prototype, 'addWorktree')
+      .mockImplementationOnce(async function (this: GitService, ...args) {
+        expect(() => checkSetupClaim(null, args[1])).toThrow();
+        return add.apply(this, args);
+      });
+    try {
+      const ws = await manager.create({ projectId, name: 'reserved' });
+      expect(spy).toHaveBeenCalledOnce();
+      expect(() => checkSetupClaim(null, ws.worktreePath)).not.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('cleans up newly populated worktrees on final ownership failure', async () => {
+    const manager = buildManager('true');
+    const check = vi
+      .spyOn(manager, 'assertCheckoutAvailable')
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('late conflict'));
+    await expect(manager.create({ projectId, name: 'late' })).rejects.toThrow(
+      'late conflict',
+    );
+    const path = check.mock.calls[1]![0];
+    expect(existsSync(path)).toBe(false);
+    expect(
+      (await new GitService().worktreeList(sourceRepoPath)).some(
+        (w) => w.branch === 'late',
+      ),
+    ).toBe(false);
+    expect(() => checkSetupClaim(null, path)).not.toThrow();
+  });
+
+  it.runIf(process.platform !== 'win32')(
+    'records signal termination on creation and fails existing Setup without inventing an exit code',
+    async () => {
+      const command = 'kill -TERM $$';
+      const manager = buildManager(command);
+      const ws = await manager.create({ projectId, name: 'terminated' });
+      expect(ws.status).toBe('needs_attention');
+      expect((await manager.get(ws.id))?.status).toBe('needs_attention');
+      const { start, update } = await setupFixture(projectId, command);
+      await (
+        await start(ws.id)
+      ).completion;
+      expect(update).toHaveBeenLastCalledWith('failed', [
+        { status: 'failed', exitCode: null },
+      ]);
+    },
+  );
 
   it('runs Setup in a managed checkout of a registered linked project', async () => {
     const repoPath = join(tmpRoot, 'linked');

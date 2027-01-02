@@ -79,3 +79,5 @@ For existing-workspace control Setup, reserve the grant's request ID only after 
 Check live checkout ownership across projects at preview and immediately before admission. Use directory identity as well as the workspace ID for lifecycle claims. Restore must check ownership even when the archived checkout was retained. Keep Setup IDs and creation request IDs unique within the granting client's operation watch namespace, including approved creations still awaiting durable admission.
 
 A registered project may itself be a linked worktree. Compare canonical Git common directories returned by bounded local Git queries for the project and selected checkout. Keep the worktree registration, root and HEAD checks independent of that comparison.
+
+Reserve the creation destination and check live ownership before Git populates it, including when an existing workspace directory has disappeared. Add the new directory identity to the reservation after checkout. Recheck ownership inside the persistence cleanup boundary. Signal termination has no numeric exit code and marks a newly created workspace as needing attention.

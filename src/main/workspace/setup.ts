@@ -22,13 +22,13 @@ import { execa } from 'execa';
  *   `settings.env` entries.
  * @param onLog - Optional callback invoked with each stdout/stderr chunk as a
  *   UTF-8 string.  Called on the main process tick; do not block it.
- * @returns Resolved promise carrying the process exit code (0 on success).
+ * @returns Resolved promise carrying the process exit code (0 on success, null if terminated by signal).
  */
 export async function runSetup(
   command: string,
   opts: { cwd: string; env?: Record<string, string> },
   onLog?: (chunk: string) => void,
-): Promise<{ exitCode: number }> {
+): Promise<{ exitCode: number | null }> {
   const cp = execa(command, {
     cwd: opts.cwd,
     env: { ...process.env, ...opts.env },
@@ -44,6 +44,7 @@ export async function runSetup(
 
   const result = await cp;
 
+  if (result.signal) return { exitCode: null };
   if (result.exitCode === undefined)
     throw new Error('Setup terminated without an exit code.');
   return { exitCode: result.exitCode };

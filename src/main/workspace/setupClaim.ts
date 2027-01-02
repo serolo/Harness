@@ -31,11 +31,19 @@ export function checkSetupClaim(
 }
 
 export function acquireSetupClaim(id: string | null, cwd: string | null) {
-  const targets = checkSetupClaim(id, cwd);
+  const targets = new Set<string>();
   const owner = Symbol();
-  for (const key of targets) claims.set(key, owner);
+  // A missing destination gains a device/inode identity after Git populates it.
+  function refresh() {
+    for (const key of checkSetupClaim(id, cwd, owner)) {
+      targets.add(key);
+      claims.set(key, owner);
+    }
+  }
+  refresh();
   return {
     owner,
+    refresh,
     release() {
       for (const key of targets)
         if (claims.get(key) === owner) claims.delete(key);

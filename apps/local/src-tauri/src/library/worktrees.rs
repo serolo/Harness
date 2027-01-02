@@ -1,5 +1,4 @@
-//! Creation only. A linked checkout is never an active Repo until all file
-//! and agent operations can be bound to the same verified workspace.
+//! Registration and point-in-time verification of linked checkouts.
 mod materialize;
 mod process;
 use super::{Library, Project, Repo, Workspace, MISSING, WORKSPACE_LIMIT};
@@ -11,6 +10,7 @@ use std::{
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::Command,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -577,6 +577,34 @@ impl Library {
         let parent = self.file.parent().ok_or(UNSAFE)?;
         directory(parent)?;
         Ok(parent.join("worktrees"))
+    }
+
+    // Sidebar readiness is a snapshot, never authorization for a later operation.
+    pub(super) fn resolve_checkout(
+        &self,
+        id: &str,
+        workspace: &Workspace,
+    ) -> Result<Arc<Repo>, String> {
+        let source = self.active(id)?;
+        let Some(tree) = &workspace.worktree else {
+            return Ok(Arc::clone(source));
+        };
+        let check = || -> Result<Repo, String> {
+            let path = self.worktree_root()?.join(&workspace.id);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            if !supported_checkout(source, deadline)? {
+                return Err(UNSAFE.into());
+            }
+            let heads = registered_heads(source, deadline)?;
+            let refs = local_refs(source, std::iter::once(tree), deadline)?;
+            if tree.ready(source.path(), &path, &workspace.id, &refs, &heads, deadline)
+                != Some(true)
+            {
+                return Err(UNSAFE.into());
+            }
+            Repo::linked(source, path, tree.identity, &tree.branch)
+        };
+        check().map(Arc::new).map_err(|_| "Cannot verify this worktree. Check its location, branch and Git registration, then refresh.".into())
     }
 
     pub(super) fn workspace_state(
@@ -1601,7 +1629,7 @@ mod tests {
     }
 
     #[test]
-    fn two_independent_checkouts_survive_restart_without_switching_shared_routes() {
+    fn two_independent_checkouts_restore_selections_and_edit_only_the_selected_tree() {
         let (_tmp, mut lib, root, id) = setup();
         let active = lib.saved.projects[0].active_workspace.clone();
         let head = git(&root, &["rev-parse", "HEAD"]).unwrap();
@@ -1624,13 +1652,36 @@ mod tests {
             assert_eq!(fs::read_to_string(path.join("note")).unwrap(), "original");
             assert!(!path.join("extra").exists());
             fs::write(path.join("note"), branch).unwrap();
-            assert!(lib.select_workspace(&id, key).is_err());
-            assert!(lib.remove_workspace(&id, key).is_err());
             assert!(lib.create_entry(&id, key, "", "wrong", false).is_err());
-            assert!(lib
-                .start_agent(&id, key, super::super::Provider::Claude, 80, 24)
-                .is_err());
+            lib.select_workspace(&id, key).unwrap();
+            assert!(lib.remove_workspace(&id, key).is_err());
+            lib.navigate(&id, key, "", "note").unwrap();
+            let token = lib.begin_edit(&id, key, "note", branch).unwrap();
+            lib.save_edit(&token, "edited").unwrap();
+            lib.end_edit(&token).unwrap();
+            assert_eq!(fs::read_to_string(path.join("note")).unwrap(), "edited");
+            lib.create_entry(&id, key, "", w["name"].as_str().unwrap(), true)
+                .unwrap();
+            lib.navigate(&id, key, w["name"].as_str().unwrap(), "")
+                .unwrap();
+            lib = Library::load(lib.file.clone()).unwrap();
+            assert_eq!(lib.saved.projects[0].active_workspace, key);
         }
+        for (index, other) in [(2, 3), (3, 2)] {
+            let key = ws[index]["id"].as_str().unwrap();
+            let folder = ws[index]["name"].as_str().unwrap();
+            lib.select_workspace(&id, key).unwrap();
+            assert_eq!(lib.active_workspace(&id, key).unwrap().folder, folder);
+            assert!(lib
+                .checkout(&id, ws[other]["id"].as_str().unwrap())
+                .is_err());
+            let repo = lib.checkout(&id, key).unwrap();
+            assert_eq!(repo.read("note").unwrap(), "edited");
+            let entries = repo.list("").unwrap();
+            assert!(entries.iter().any(|e| e.name == folder));
+            assert!(!entries.iter().any(|e| e.name == ws[other]["name"]));
+        }
+        lib.select_workspace(&id, &active).unwrap();
         assert_ne!(ws[2]["worktree"]["path"], ws[3]["worktree"]["path"]);
         assert!(!root.join("wrong").exists());
         assert_eq!(fs::read_to_string(root.join("note")).unwrap(), "dirty");
@@ -1981,6 +2032,77 @@ mod tests {
     }
 
     #[test]
+    fn launches_both_providers_in_verified_worktrees_and_refuses_stale_paths() {
+        // Isolate HOME in a child test process without changing concurrent tests.
+        const FIXTURE: &str = "#!/bin/sh\n/bin/pwd -P\n";
+        if std::env::var_os("HARNESS_FIXTURE_CHILD").is_none() {
+            use std::os::unix::fs::PermissionsExt;
+            let home = tempfile::tempdir().unwrap();
+            let bin = home.path().join(".local/bin");
+            fs::create_dir_all(&bin).unwrap();
+            for name in ["claude", "codex"] {
+                let file = bin.join(name);
+                fs::write(&file, FIXTURE).unwrap();
+                fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            assert!(Command::new(std::env::current_exe().unwrap())
+                .env_clear()
+                .env("HOME", home.path())
+                .env("HARNESS_FIXTURE_CHILD", "1")
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+        use super::super::Provider;
+        let bin = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".local/bin");
+        for name in ["claude", "codex"] {
+            assert_eq!(fs::read_to_string(bin.join(name)).unwrap(), FIXTURE);
+        }
+        let (_tmp, mut lib, root, id) = setup();
+        for (name, provider) in [("one", Provider::Claude), ("two", Provider::Codex)] {
+            lib.create_worktree(&id, name, name, "main").unwrap();
+            let key = lib.saved.projects[0].workspaces.last().unwrap().id.clone();
+            lib.select_workspace(&id, &key).unwrap();
+            let path = lib.worktree_root().unwrap().join(&key);
+            let token = lib.start_agent(&id, &key, provider, 80, 24).unwrap();
+            let mut output = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let (bytes, exit) = lib.read_agent(&token).unwrap();
+                output.extend(bytes);
+                if let Some(code) = exit {
+                    assert_eq!(code, 0);
+                    break;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(
+                String::from_utf8(output).unwrap().trim(),
+                path.to_str().unwrap()
+            );
+            lib.navigate(&id, &key, "", "note").unwrap();
+            let edit = lib.begin_edit(&id, &key, "note", "original").unwrap();
+            if name == "one" {
+                git(&path, &["switch", "--detach"]).unwrap();
+            } else {
+                fs::rename(&path, path.with_file_name("moved")).unwrap();
+            }
+            assert!(lib
+                .start_agent(&id, &key, provider, 80, 24)
+                .unwrap_err()
+                .contains("verify this worktree"));
+            assert!(!lib.has_agents());
+            assert!(lib.save_edit(&edit, "wrong").is_err());
+            lib.end_edit(&edit).unwrap();
+            assert!(lib.checkout(&id, &key).is_err());
+            assert_eq!(fs::read_to_string(root.join("note")).unwrap(), "dirty");
+        }
+    }
+
+    #[test]
     fn replaced_directory_and_forged_active_id_fail_closed() {
         let (_tmp, mut lib, _root, id) = setup();
         lib.create_worktree(&id, "A", "new", "main").unwrap();
@@ -1994,7 +2116,8 @@ mod tests {
             lib.state()["projects"][0]["workspaces"][2]["worktree"]["ready"],
             false
         );
-        lib.saved.projects[0].active_workspace = key;
+        assert!(lib.select_workspace(&id, &key).is_err());
+        lib.saved.projects[0].active_workspace = super::super::new_id();
         fs::write(&lib.file, serde_json::to_vec(&lib.saved).unwrap()).unwrap();
         assert!(Library::load(lib.file).is_err());
     }

@@ -93,16 +93,25 @@ describe('Harness Local', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'docs' }));
     expect(screen.getByText('topic/demo')).toBeTruthy();
     fireEvent.click(await screen.findByRole('button', { name: 'README.md' }));
-    expect(backend.list).toHaveBeenNthCalledWith(1, project.id, '');
-    expect(backend.list).toHaveBeenNthCalledWith(2, project.id, 'docs');
-    expect(backend.read).toHaveBeenCalledWith(project.id, 'docs/README.md');
+    expect(backend.list).toHaveBeenNthCalledWith(1, project.id, main.id, '');
+    expect(backend.list).toHaveBeenNthCalledWith(
+      2,
+      project.id,
+      main.id,
+      'docs',
+    );
+    expect(backend.read).toHaveBeenCalledWith(
+      project.id,
+      main.id,
+      'docs/README.md',
+    );
     expect(
       await screen.findByText('<strong>untrusted text</strong>'),
     ).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Parent folder' }));
     expect(screen.queryByRole('region', { name: 'File preview' })).toBeNull();
     expect(await screen.findByRole('button', { name: 'docs' })).toBeTruthy();
-    expect(backend.list).toHaveBeenLastCalledWith(project.id, '');
+    expect(backend.list).toHaveBeenLastCalledWith(project.id, main.id, '');
     expect(backend.navigate.mock.calls).toEqual([
       [project.id, main.id, 'docs', ''],
       [project.id, main.id, 'docs', 'docs/README.md'],
@@ -125,7 +134,7 @@ describe('Harness Local', () => {
       .mockResolvedValueOnce('current file');
     render(<App />);
     fireEvent.click(await screen.findByRole('button', { name: 'README.md' }));
-    expect(backend.read).toHaveBeenCalledWith(project.id, 'README.md');
+    expect(backend.read).toHaveBeenCalledWith(project.id, main.id, 'README.md');
     fireEvent.click(screen.getByRole('button', { name: 'later.rs' }));
     expect(await screen.findByText('current file')).toBeTruthy();
     await act(async () => {
@@ -211,6 +220,87 @@ describe('Harness Local', () => {
 });
 
 describe('Saved workspaces and settings', () => {
+  it.each([false, null])(
+    'blocks file and agent access when restored worktree readiness is %s',
+    async (ready) => {
+      const worktree = {
+        path: '/trees/docs',
+        base: 'main',
+        branch: 'topic',
+        ready,
+      };
+      backend.state.mockResolvedValue({
+        ...saved,
+        projects: [
+          {
+            ...project,
+            activeWorkspace: docs.id,
+            workspaces: [main, { ...docs, worktree }],
+          },
+        ],
+      });
+      render(<App />);
+      expect(
+        await screen.findByText(/Cannot verify this worktree/),
+      ).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Codex' })).toBeNull();
+      expect(backend.list).not.toHaveBeenCalled();
+      expect(backend.read).not.toHaveBeenCalled();
+      expect(
+        screen.getByRole('button', { name: 'Main' }).hasAttribute('disabled'),
+      ).toBe(false);
+    },
+  );
+
+  it('ignores late listings and previews for identical paths across worktrees', async () => {
+    const trees = ['One', 'Two'].map((name) => ({
+      ...docs,
+      name,
+      id: name,
+      worktree: {
+        path: '/trees/' + name,
+        base: 'main',
+        branch: 'topic/' + name,
+        ready: true,
+      },
+    }));
+    const snapshot = (activeWorkspace: string) => ({
+      ...saved,
+      projects: [{ ...project, workspaces: [main, ...trees], activeWorkspace }],
+    });
+    backend.state.mockResolvedValue(snapshot('One'));
+    backend.selectWorkspace.mockResolvedValue(snapshot('Two'));
+    let list!: (rows: (typeof readme)[]) => void;
+    let read!: (contents: string) => void;
+    backend.list
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          list = resolve;
+        }),
+      )
+      .mockResolvedValue([{ ...readme, name: 'second.md' }]);
+    backend.read
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          read = resolve;
+        }),
+      )
+      .mockResolvedValue('second preview');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Two' }));
+    expect(await screen.findByText('second preview')).toBeTruthy();
+    expect(backend.list).toHaveBeenLastCalledWith(project.id, 'Two', 'docs');
+    expect(backend.read).toHaveBeenLastCalledWith(project.id, 'Two', docs.file);
+    await act(async () => {
+      list([{ ...readme, name: 'first.md' }]);
+      read('first preview');
+    });
+    expect(screen.getByText('second.md')).toBeTruthy();
+    expect(screen.getByText('second preview')).toBeTruthy();
+    expect(screen.queryByText('first.md')).toBeNull();
+    expect(screen.queryByText('first preview')).toBeNull();
+  });
+
   it('restores the active folder and preview, then switches without overwriting either workspace', async () => {
     const projects = [
       { ...project, workspaces: [main, docs], activeWorkspace: docs.id },
@@ -220,14 +310,18 @@ describe('Saved workspaces and settings', () => {
       ...saved,
       projects: [{ ...projects[0], activeWorkspace: main.id }],
     });
-    backend.list.mockImplementation(async (_, path) =>
+    backend.list.mockImplementation(async (_, _workspace, path) =>
       path === 'docs' ? [readme] : [{ name: 'root.md', directory: false }],
     );
     backend.read.mockResolvedValue('restored contents');
     render(<App />);
     expect(await screen.findByText('restored contents')).toBeTruthy();
-    expect(backend.list).toHaveBeenCalledWith(project.id, 'docs');
-    expect(backend.read).toHaveBeenCalledWith(project.id, 'docs/README.md');
+    expect(backend.list).toHaveBeenCalledWith(project.id, docs.id, 'docs');
+    expect(backend.read).toHaveBeenCalledWith(
+      project.id,
+      docs.id,
+      'docs/README.md',
+    );
     expect(
       screen.getByRole('button', { name: 'Docs' }).getAttribute('aria-current'),
     ).toBe('true');
@@ -357,14 +451,14 @@ describe('Saved workspaces and settings', () => {
       fireEvent.change(screen.getByLabelText(label), { target: { value } });
     }
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
-    expect(await screen.findByText('Opening unavailable')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Docs' })).toBeTruthy();
     expect(backend.createWorktree).toHaveBeenCalledWith(
       project.id,
       'Docs',
       worktree.branch,
       worktree.base,
     );
-    fireEvent.click(screen.getByText('Docs'));
+    fireEvent.click(screen.getByText(worktree.branch));
     expect(screen.getByText(worktree.path)).toBeTruthy();
     expect(
       screen.getByRole('button', { name: 'Main' }).getAttribute('aria-current'),
@@ -613,7 +707,11 @@ describe('Creating files and folders', () => {
     const folder = await start('folder', 'Design notes');
     fireEvent.click(folder.getByRole('button', { name: 'Create' }));
     await waitFor(() =>
-      expect(backend.list).toHaveBeenCalledWith(project.id, 'Design notes'),
+      expect(backend.list).toHaveBeenCalledWith(
+        project.id,
+        main.id,
+        'Design notes',
+      ),
     );
     expect(backend.createEntry.mock.calls).toEqual([
       [project.id, main.id, '', 'Design notes', true],

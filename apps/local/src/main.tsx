@@ -49,8 +49,9 @@ type Result<T> = { data: T } | { error: string };
 // A response belongs only to the exact view that requested it. Even before
 // effect cleanup, never render a previous file under a new breadcrumb.
 function useRead<T>(
-  load: (id: string, path: string) => Promise<T>,
+  load: (id: string, workspace: string, path: string) => Promise<T>,
   id: string,
+  workspace: string,
   path: string,
   revision: number,
 ) {
@@ -64,14 +65,14 @@ function useRead<T>(
     function finish(value: Result<T>) {
       if (active) setResult({ path, revision, value });
     }
-    void load(id, path).then(
+    void load(id, workspace, path).then(
       (data) => finish({ data }),
       (reason) => finish({ error: message(reason) }),
     );
     return () => {
       active = false;
     };
-  }, [load, id, path, revision]);
+  }, [load, id, workspace, path, revision]);
   return result?.path === path && result.revision === revision
     ? result.value
     : null;
@@ -97,6 +98,7 @@ function FileIcon({ name }: { name: string }) {
 
 function Preview({
   id,
+  workspace,
   path,
   revision,
   close,
@@ -106,13 +108,14 @@ function Preview({
 }: {
   settings: Settings;
   id: string;
+  workspace: string;
   path: string;
   revision: number;
   close: () => void;
   busy: boolean;
   beginEdit: (path: string, contents: string) => void;
 }) {
-  const result = useRead(api.read, id, path, revision);
+  const result = useRead(api.read, id, workspace, path, revision);
   const name = path.split('/').pop() ?? path;
   const contents = result && 'data' in result ? result.data : '';
   // A textarea normalizes line breaks, so only edit files we can round-trip.
@@ -198,7 +201,13 @@ function Explorer({
   const [filter, setFilter] = useState('');
   const [creationRevision, setCreationRevision] = useState(0);
   const currentRevision = revision + creationRevision;
-  const result = useRead(api.list, project.id, folder, currentRevision);
+  const result = useRead(
+    api.list,
+    project.id,
+    workspace.id,
+    folder,
+    currentRevision,
+  );
   const parts = folder ? folder.split('/') : [];
   async function navigate(nextFolder: string, nextFile: string) {
     if (nextFolder !== folder) setFilter('');
@@ -355,6 +364,7 @@ function Explorer({
       {file ? (
         <Preview
           id={project.id}
+          workspace={workspace.id}
           path={file}
           revision={currentRevision}
           settings={settings}
@@ -407,6 +417,11 @@ export function App() {
   const workspace = current?.workspaces.find(
     (w) => w.id === current.activeWorkspace,
   );
+  const tree = workspace?.worktree;
+  const checkoutPath = tree
+    ? (tree.path ?? 'Worktree path unavailable')
+    : current?.path;
+  const branch = tree ? tree.branch : current?.branch;
   async function beginEdit(path: string, contents: string) {
     if (!current || !workspace || pending || session || action) return;
     setPending(true);
@@ -568,20 +583,20 @@ export function App() {
               {current?.name ?? 'Repository explorer'}
             </h1>
             {current && (
-              <div title={current.path} className="truncate path">
-                {current.path}
+              <div title={checkoutPath} className="truncate path">
+                {checkoutPath}
               </div>
             )}
           </div>
-          {current?.detachedCommit && (
+          {!tree && current?.detachedCommit && (
             <span className="branch">
               Detached HEAD · {current.detachedCommit}
             </span>
           )}
-          {current?.branch && (
-            <span className="branch" title={current.branch}>
+          {branch && (
+            <span className="branch" title={branch}>
               <GitBranch size={15} />
-              <span className="truncate">{current.branch}</span>
+              <span className="truncate">{branch}</span>
             </span>
           )}
           <button
@@ -600,7 +615,9 @@ export function App() {
         {needsRefresh && !action && !error && (
           <Warning text="Workspace information may be out of date. Refresh before forgetting a repository." />
         )}
-        {current?.available && workspace && state ? (
+        {current?.available && tree && (!tree.ready || !tree.path) ? (
+          <Warning text="Cannot verify this worktree. Check its location and branch, refresh or select another workspace." />
+        ) : current?.available && workspace && state ? (
           <Agents
             key={current.id + ':' + workspace.id}
             project={current}

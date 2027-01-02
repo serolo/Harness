@@ -145,12 +145,11 @@ impl Project {
             && self
                 .workspaces
                 .iter()
-                .any(|w| w.id == self.active_workspace && w.worktree.is_none())
+                .any(|w| w.id == self.active_workspace)
+            && self.workspaces.iter().any(|w| w.worktree.is_none())
             && self.workspaces.iter().enumerate().all(|(i, w)| {
                 valid_id(&w.id)
-                    && w.worktree
-                        .as_ref()
-                        .is_none_or(|tree| tree.valid() && w.folder.is_empty() && w.file.is_empty())
+                    && w.worktree.as_ref().is_none_or(|tree| tree.valid())
                     && !self.workspaces[..i].iter().any(|prev| prev.id == w.id)
                     && self.checked_name(&w.name, Some(&w.id)).as_ref() == Ok(&w.name)
                     && Workspace::valid_location(&w.folder, &w.file)

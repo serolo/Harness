@@ -29,7 +29,7 @@ type Context = { project: Project; workspace: Workspace; busy: boolean };
 
 function AgentPanel({
   project: { id, path },
-  workspace: { id: workspace },
+  workspace: { id: workspace, worktree },
   provider,
   visible,
   busy,
@@ -219,7 +219,7 @@ function AgentPanel({
           </div>
           <h2>{name}</h2>
           <p className="agent-path" dir="auto">
-            {path}
+            {worktree ? worktree.path : path}
           </p>
           <p>
             This starts the installed CLI in a <strong>real shell</strong>. It

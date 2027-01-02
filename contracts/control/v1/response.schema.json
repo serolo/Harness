@@ -498,6 +498,34 @@
               "additionalProperties": false
             },
             {
+              "type": "object",
+              "required": ["projectId", "defaultSetup", "scripts"],
+              "properties": {
+                "projectId": { "$ref": "#/$defs/project/properties/projectId" },
+                "defaultSetup": { "enum": ["none", "configured", "invalid"] },
+                "scripts": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["name", "status"],
+                    "properties": {
+                      "name": {
+                        "anyOf": [
+                          { "$ref": "#/$defs/project/properties/projectId" },
+                          { "type": "null" }
+                        ]
+                      },
+                      "status": {
+                        "enum": ["available", "ambiguous", "invalid"]
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            {
               "$ref": "#/$defs/workspace"
             },
             {

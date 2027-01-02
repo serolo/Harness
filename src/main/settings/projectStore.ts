@@ -27,11 +27,22 @@ export async function previewProjectSettings(
   db: AppDatabase,
   project: Project,
 ) {
+  return (await previewProjectSettingsResult(db, project)).settings;
+}
+
+export async function previewProjectSettingsResult(
+  db: AppDatabase,
+  project: Project,
+) {
   const stored = await resolveProjectSettings(db, project, 'preview');
-  return new SettingsService().loadResult({
+  const result = new SettingsService().loadResult({
     projectDir: project.repoPath,
     projectSettings: stored.value,
-  }).settings;
+  });
+  return {
+    settings: result.settings,
+    invalid: stored.issues.length > 0 || result.issues.length > 0,
+  };
 }
 
 export async function loadStoredProjectSettings(

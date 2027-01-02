@@ -18,6 +18,25 @@ interface ResolvedStep extends WorkspaceSetupStep {
   label?: string;
 }
 
+// A duplicate is ambiguous (null) even if one definition is blank.
+// Missing and blank commands are both unavailable (undefined).
+export function indexSetupScripts(
+  scripts: EffectiveSettings['scripts']['run'],
+) {
+  const index = new Map<string, (typeof scripts)[number] | null | undefined>();
+  for (const script of scripts) {
+    index.set(
+      script.name,
+      index.has(script.name)
+        ? null
+        : script.command.trim()
+          ? script
+          : undefined,
+    );
+  }
+  return index;
+}
+
 export function resolveSetupSteps(
   input: unknown,
   scripts: EffectiveSettings['scripts']['run'],
@@ -25,6 +44,7 @@ export function resolveSetupSteps(
   if (!Array.isArray(input) || input.length > MAX_STEPS) {
     throw new AppError('invalid_input', 'Choose up to 12 setup scripts.');
   }
+  const index = indexSetupScripts(scripts);
   const names = new Set<string>();
   const ports = new Set<number>();
   return input.map((value: unknown) => {
@@ -51,8 +71,10 @@ export function resolveSetupSteps(
         'Invalid or duplicate workspace setup step.',
       );
     }
-    const script = scripts.find((candidate) => candidate.name === scriptName);
-    if (!script?.command.trim()) {
+    const script = index.get(scriptName);
+    if (script === null)
+      throw new AppError('invalid_input', 'Ambiguous setup script.');
+    if (!script) {
       throw new AppError(
         'not_found',
         `Setup script “${scriptName}” is no longer configured.`,

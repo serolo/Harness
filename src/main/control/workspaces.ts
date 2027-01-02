@@ -10,10 +10,18 @@ import { AppError } from '@shared/errors';
 import type { WorkspaceJiraIssue } from '@shared/jira';
 import type { AppContext } from '../context';
 import { assertNoGitFilters, gitExeca, withRestrictedGit } from '../git';
-import { previewProjectSettings } from '../settings/projectStore';
+import {
+  previewProjectSettings,
+  previewProjectSettingsResult,
+} from '../settings/projectStore';
 import { ProjectsRepo } from '../db/repos/projects';
 import { resolveCliPullRequest, settingsForProject } from '../ipc/register';
-import { resolveSetupSteps, runSetupSteps } from '../workspace/setupSteps';
+import { setupName } from './setupProtocol';
+import {
+  indexSetupScripts,
+  resolveSetupSteps,
+  runSetupSteps,
+} from '../workspace/setupSteps';
 
 function summary(ws: Workspace) {
   return {
@@ -340,6 +348,31 @@ async function archiveSnapshot(
   };
 }
 
+async function listSetupScripts(ctx: AppContext, projectId: string) {
+  const project = await new ProjectsRepo(ctx.db).getById(projectId);
+  if (!project) throw new Error('not_found');
+  const { settings, invalid } = await previewProjectSettingsResult(
+    ctx.db,
+    project,
+  );
+  if (invalid) return { projectId, defaultSetup: 'invalid', scripts: [] };
+  const { setup, run } = settings.scripts;
+  const defaultSetup =
+    setup === undefined ? 'none' : setup.trim() ? 'configured' : 'invalid';
+  const index = indexSetupScripts(run);
+  const scripts = run.map(({ name }) => {
+    if (!setupName.safeParse(name).success)
+      return { name: null, status: 'invalid' };
+    const script = index.get(name);
+    if (script === null) return { name, status: 'ambiguous' };
+    return {
+      name,
+      status: script && defaultSetup !== 'invalid' ? 'available' : 'invalid',
+    };
+  });
+  return { projectId, defaultSetup, scripts };
+}
+
 export function controlWorkspaces(ctx: AppContext, open: (id: string) => void) {
   return async (
     method: string,
@@ -358,6 +391,8 @@ export function controlWorkspaces(ctx: AppContext, open: (id: string) => void) {
     check();
     const projectId = params.projectId as string;
     const id = params.workspaceId as string;
+    if (method === 'workspace.setupScripts')
+      return listSetupScripts(ctx, projectId);
     if (method === 'workspace.list') {
       const list = await ctx.workspaces.list(projectId);
       return {

@@ -54,6 +54,15 @@ describe('workspace setup steps', () => {
     expect(registry.list()).toEqual([]);
   });
 
+  it('rejects ambiguous saved names even when one command is blank', () => {
+    expect(() =>
+      resolveSetupSteps(
+        [{ scriptName: 'api', waitFor: 'exit' }],
+        [...scripts, { name: 'api', command: '' }],
+      ),
+    ).toThrow('Ambiguous setup script');
+  });
+
   it('resolves only configured script names and validates readiness ports', () => {
     expect(
       resolveSetupSteps(

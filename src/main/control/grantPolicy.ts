@@ -73,6 +73,7 @@ const actionScope = {
 const readScope = {
   'project.list': 'metadata',
   'project.get': 'metadata',
+  'workspace.setupScripts': 'metadata',
   'workspace.list': 'metadata',
   'workspace.get': 'metadata',
   'chat.list': 'metadata',

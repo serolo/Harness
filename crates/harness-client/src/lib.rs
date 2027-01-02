@@ -297,6 +297,19 @@ async fn exchange(
             Ok(json!({"clientId":pairing.client_id}))
         }
         Method::ProjectList => checked::<Projects>(data),
+        Method::WorkspaceSetupScripts => {
+            let result: harness_protocol::SetupScripts =
+                serde_json::from_value(data).map_err(|_| invalid())?;
+            if request.params["projectId"] != result.project_id
+                || result.scripts.iter().any(|row| match &row.name {
+                    Some(name) => !valid_id(name),
+                    None => !matches!(row.status, harness_protocol::SetupStatus::Invalid),
+                })
+            {
+                return Err(invalid());
+            }
+            serde_json::to_value(result).map_err(|_| invalid())
+        }
         Method::WorkspaceList => {
             let rows = checked::<harness_protocol::Workspaces>(data)?;
             for w in rows["workspaces"].as_array().ok_or_else(invalid)? {

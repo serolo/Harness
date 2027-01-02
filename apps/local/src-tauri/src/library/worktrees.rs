@@ -939,6 +939,64 @@ mod tests {
     }
 
     #[test]
+    fn review_compares_only_the_selected_file_across_directory_replacements() {
+        let (_temp, lib, source, id) = setup();
+        let ws = &lib.saved.projects[0].active_workspace;
+        let config = source.join("config");
+        let reverse = source.join("reverse[1]");
+        fs::write(&config, "original config\n").unwrap();
+        fs::create_dir(&reverse).unwrap();
+        fs::write(reverse.join(".env"), "private before\n").unwrap();
+        git(&source, &["add", "config", "reverse[1]"]).unwrap();
+        git(
+            &source,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-m",
+                "seed transitions",
+            ],
+        )
+        .unwrap();
+
+        fs::remove_file(&config).unwrap();
+        fs::create_dir(&config).unwrap();
+        fs::write(config.join(".env"), "private after\n").unwrap();
+        fs::remove_file(reverse.join(".env")).unwrap();
+        fs::remove_dir(&reverse).unwrap();
+        fs::write(&reverse, "new reverse\n").unwrap();
+
+        let compare = |path: &str, status: char, expected: &str| {
+            let changes = lib.changes(&id, ws).unwrap();
+            let change = changes
+                .iter()
+                .find(|c| c.path == path && c.status == status)
+                .unwrap();
+            let patch = lib.diff(&id, ws, change).unwrap();
+            assert!(patch.contains(expected));
+            assert!(!patch.contains("private") && !patch.contains(".env"));
+            assert_eq!(patch.matches("diff --git ").count(), 1);
+        };
+        compare("config", 'D', "-original config");
+        git(&source, &["add", "-A"]).unwrap();
+        let index = fs::read(source.join(".git/index")).unwrap();
+        compare("config", 'D', "-original config");
+        compare("reverse[1]", 'A', "+new reverse");
+        fs::write(&reverse, "working reverse\n").unwrap();
+        compare("reverse[1]", 'M', "+working reverse");
+        compare("reverse[1]", 'A', "+new reverse");
+        fs::remove_file(&reverse).unwrap();
+        fs::create_dir(&reverse).unwrap();
+        fs::write(reverse.join(".env"), "private working\n").unwrap();
+        compare("reverse[1]", 'D', "-new reverse");
+        compare("reverse[1]", 'A', "+new reverse");
+        assert_eq!(fs::read(source.join(".git/index")).unwrap(), index);
+    }
+
+    #[test]
     fn review_bounds_files_rejects_stale_paths_and_disables_external_commands() {
         let (_temp, lib, source, id) = setup();
         let ws = &lib.saved.projects[0].active_workspace;

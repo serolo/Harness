@@ -104,7 +104,6 @@ impl Review {
     fn run(&self, args: &[&str]) -> Result<String, String> {
         let mut cmd = git_command(&[
             "--no-optional-locks",
-            "--literal-pathspecs",
             "--git-dir=.git",
             "--work-tree=.",
             "-c",
@@ -152,6 +151,8 @@ impl Review {
             "--no-textconv",
             "--no-renames",
             "--ignore-submodules=all",
+            "--raw",
+            "-z",
             "--patch",
         ];
         match change.side {
@@ -177,15 +178,23 @@ impl Review {
                 }
             }
         }
-        args.extend(["--", path]);
-        let patch = self.run(&args)?;
-        if patch.is_empty() {
+        // Literal pathspecs still recurse when a file becomes a directory
+        // on either side. Exclude its subtree without interpreting the name.
+        let file = format!(":(literal){path}");
+        let descendants = format!(":(exclude,literal){path}/");
+        args.extend(["--", &file, &descendants]);
+        let output = self.run(&args)?;
+        // With renames off, each raw record is metadata NUL path NUL.
+        // Require one exact record from the same invocation as the patch.
+        let (raw, patch) = output.split_once("\0\0").ok_or(STALE)?;
+        let (_, compared) = raw.split_once('\0').ok_or(STALE)?;
+        if compared != path || patch.is_empty() {
             return Err(STALE.into());
         }
         if patch.lines().any(|l| l.starts_with("Binary files ")) || patch.contains('\0') {
             return Err("Binary files cannot be previewed.".into());
         }
-        Ok(patch)
+        Ok(patch.to_owned())
     }
 }
 

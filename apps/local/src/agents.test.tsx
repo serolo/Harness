@@ -75,6 +75,19 @@ const project = {
   activeWorkspace: workspace.id,
 };
 
+const codexSession = {
+  id: project.id,
+  workspace: workspace.id,
+  provider: 'codex',
+  token: 'codex-session',
+} as const;
+const claudeSession = {
+  id: project.id,
+  workspace: workspace.id,
+  provider: 'claude',
+  token: 'claude-session',
+} as const;
+
 function mount() {
   const onRunning = vi.fn();
   const onFiles = vi.fn();
@@ -116,9 +129,12 @@ beforeEach(() => {
       disconnect() {}
     },
   );
-  backend.startAgent.mockImplementation(
-    async (_id, _ws, provider) => provider + '-session',
-  );
+  backend.startAgent.mockImplementation(async (id, workspace, provider) => ({
+    id,
+    workspace,
+    provider,
+    token: provider + '-session',
+  }));
   // Leave the next read pending so a test controls all incoming output.
   backend.readAgent.mockImplementation(() => new Promise(() => {}));
   backend.writeAgent.mockResolvedValue(undefined);
@@ -162,7 +178,7 @@ describe('Harness Local agent terminals', () => {
     await waitFor(() =>
       expect(terminals.output).toHaveBeenCalledWith(new Uint8Array(bytes)),
     );
-    expect(backend.readAgent).toHaveBeenCalledWith('claude-session');
+    expect(backend.readAgent).toHaveBeenCalledWith(claudeSession);
     click('Files');
     expect(screen.getByText('Example files')).toBeTruthy();
     expect(onFiles).toHaveBeenCalled();
@@ -173,24 +189,21 @@ describe('Harness Local agent terminals', () => {
     click('Claude Code');
     terminals.input[0]('\x03');
     await waitFor(() => {
-      expect(backend.writeAgent).toHaveBeenCalledWith(
-        'codex-session',
-        'hello\r',
-      );
-      expect(backend.resizeAgent).toHaveBeenCalledWith('codex-session', 92, 30);
-      expect(backend.writeAgent).toHaveBeenCalledWith('claude-session', '\x03');
+      expect(backend.writeAgent).toHaveBeenCalledWith(codexSession, 'hello\r');
+      expect(backend.resizeAgent).toHaveBeenCalledWith(codexSession, 92, 30);
+      expect(backend.writeAgent).toHaveBeenCalledWith(claudeSession, '\x03');
     });
     expect(backend.startAgent).toHaveBeenCalledTimes(2);
     expect(backend.stopAgent).not.toHaveBeenCalled();
     click('Stop Claude Code');
     await waitFor(() =>
-      expect(backend.stopAgent).toHaveBeenCalledWith('claude-session'),
+      expect(backend.stopAgent).toHaveBeenCalledWith(claudeSession),
     );
     expect(onRunning).toHaveBeenLastCalledWith(true);
     click('Codex');
     click('Stop Codex');
     await waitFor(() => expect(onRunning).toHaveBeenLastCalledWith(false));
-    expect(backend.stopAgent).toHaveBeenCalledWith('codex-session');
+    expect(backend.stopAgent).toHaveBeenCalledWith(codexSession);
   });
 
   it('displays launch failures and allows retry without a phantom session', async () => {
@@ -204,7 +217,7 @@ describe('Harness Local agent terminals', () => {
     expect(backend.readAgent).not.toHaveBeenCalled();
     click('Start Claude Code');
     await waitFor(() =>
-      expect(backend.readAgent).toHaveBeenCalledWith('claude-session'),
+      expect(backend.readAgent).toHaveBeenCalledWith(claudeSession),
     );
     expect(backend.startAgent).toHaveBeenCalledTimes(2);
   });
@@ -223,7 +236,7 @@ describe('Harness Local agent terminals', () => {
     expect(backend.startAgent).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps the repository and workspace fixed until the last agent stops', async () => {
+  it('keeps two Codex sessions isolated through rapid switches and background exit', async () => {
     backend.state.mockResolvedValue({
       projects: [
         {
@@ -262,25 +275,82 @@ describe('Harness Local agent terminals', () => {
       ),
     );
     await launch('Codex');
-    await screen.findByText('Stop agents to switch workspaces');
-    click('Other');
+    const initial = await backend.state();
+    backend.selectWorkspace.mockImplementation(async (_, activeWorkspace) => ({
+      ...initial,
+      projects: [{ ...initial.projects[0], activeWorkspace }],
+    }));
+    let exit!: (value: { bytes: number[]; exit: number }) => void;
+    backend.readAgent.mockReturnValueOnce(
+      new Promise((resolve) => {
+        exit = resolve;
+      }),
+    );
+    const second = { ...codexSession, workspace: 'other', token: 'second' };
+    backend.startAgent.mockResolvedValueOnce(second);
+    async function switchTo(name: string) {
+      click(name);
+      await waitFor(() =>
+        expect(
+          screen.getByRole('button', { name }).getAttribute('aria-current'),
+        ).toBe('true'),
+      );
+    }
+    await switchTo('Other');
     fireEvent.keyDown(document, { key: 'o', metaKey: true });
     expect(backend.pick).not.toHaveBeenCalled();
-    expect(backend.selectWorkspace).not.toHaveBeenCalled();
-    click('Files');
-    await waitFor(() => expect(backend.list).toHaveBeenCalledTimes(3));
-    expect(backend.list).toHaveBeenLastCalledWith(
-      project.id,
-      workspace.id,
-      'docs/guides',
+    await launch('Codex');
+    terminals.input[0]('hidden');
+    terminals.input[1]('B');
+    await switchTo('Docs');
+    click('Codex');
+    terminals.input[0]('A');
+    await switchTo('Other');
+    await switchTo('Docs');
+    expect(backend.stopAgent).not.toHaveBeenCalled();
+    expect(backend.startAgent).toHaveBeenCalledTimes(2);
+    exit({ bytes: [66], exit: 9 });
+    await waitFor(() =>
+      expect(terminals.output).toHaveBeenCalledWith(new Uint8Array([66])),
     );
     click('Codex');
     click('Stop Codex');
-    await waitFor(() =>
-      expect(
-        screen.getByRole('button', { name: 'Other' }).hasAttribute('disabled'),
-      ).toBe(false),
+    expect(backend.stopAgent.mock.calls).toEqual([[codexSession]]);
+    expect(backend.writeAgent.mock.calls).toEqual([
+      [second, 'B'],
+      [codexSession, 'A'],
+    ]);
+    await switchTo('Other');
+    click('Codex');
+    expect(screen.getByRole('status').textContent).toBe('Exit code 9');
+  });
+
+  it('never attaches to a launch reply for a different workspace', async () => {
+    backend.startAgent.mockResolvedValueOnce({
+      ...codexSession,
+      workspace: 'other',
+    });
+    mount();
+    click('Codex');
+    click('Start Codex');
+    await screen.findByText(/Cannot verify the session owner/);
+    expect(backend.readAgent).not.toHaveBeenCalled();
+    expect(backend.stopAgent).not.toHaveBeenCalled();
+    expect(terminals.input).toHaveLength(0);
+  });
+
+  it('reports a missing session without claiming a stop or relaunching', async () => {
+    backend.readAgent.mockRejectedValueOnce(
+      'Session unavailable. Process status unknown.',
     );
+    const { onRunning } = mount();
+    click('Codex');
+    expect(screen.getByText(/not restored after restart/)).toBeTruthy();
+    click('Start Codex');
+    await screen.findByText(/Process status unknown/);
+    expect(onRunning).toHaveBeenLastCalledWith(false);
+    expect(backend.startAgent).toHaveBeenCalledTimes(1);
+    expect(backend.stopAgent).not.toHaveBeenCalled();
   });
 
   it('protects running sessions from a window close even while browsing files', async () => {

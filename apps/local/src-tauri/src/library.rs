@@ -2,7 +2,7 @@
 //! authorize a different checkout after a rename or replacement.
 use crate::repo::{Head, Repo};
 mod agents;
-pub use agents::Provider;
+pub use agents::{AgentSession, Provider};
 mod editor;
 mod model;
 mod worktrees;

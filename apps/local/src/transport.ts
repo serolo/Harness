@@ -37,6 +37,12 @@ export type State = {
   settings: Settings;
 };
 export type Provider = 'claude' | 'codex';
+export type AgentSession = Readonly<{
+  id: string;
+  workspace: string;
+  provider: Provider;
+  token: string;
+}>;
 export type AgentOutput = { bytes: number[]; exit: number | null };
 export type Change = {
   side: 'staged' | 'unstaged' | 'untracked' | 'conflict';
@@ -86,29 +92,31 @@ export const api = Object.freeze({
     rows: number,
   ) =>
     ordered(() =>
-      invoke<string>('dev_shell_invoke', {
+      invoke<AgentSession>('dev_shell_invoke', {
         request: { op: 'startAgent', id, workspace, provider, cols, rows },
       }),
     ),
-  readAgent: (token: string) =>
+  readAgent: (session: AgentSession) =>
     invoke<AgentOutput>('dev_shell_invoke', {
-      request: { op: 'readAgent', token },
+      request: { op: 'readAgent', session },
     }),
-  writeAgent: (token: string, data: string) =>
+  writeAgent: (session: AgentSession, data: string) =>
     ordered(() =>
       invoke<void>('dev_shell_invoke', {
-        request: { op: 'writeAgent', token, data },
+        request: { op: 'writeAgent', session, data },
       }),
     ),
-  resizeAgent: (token: string, cols: number, rows: number) =>
+  resizeAgent: (session: AgentSession, cols: number, rows: number) =>
     ordered(() =>
       invoke<void>('dev_shell_invoke', {
-        request: { op: 'resizeAgent', token, cols, rows },
+        request: { op: 'resizeAgent', session, cols, rows },
       }),
     ),
-  stopAgent: (token: string) =>
+  stopAgent: (session: AgentSession) =>
     ordered(() =>
-      invoke<void>('dev_shell_invoke', { request: { op: 'stopAgent', token } }),
+      invoke<void>('dev_shell_invoke', {
+        request: { op: 'stopAgent', session },
+      }),
     ),
   quitAgents: () =>
     ordered(() =>

@@ -2,7 +2,7 @@
 //! and the selected checkout as their initial working directory.
 use super::{new_id, Library};
 use crate::pty::Pty;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
     os::unix::fs::PermissionsExt,
@@ -10,20 +10,29 @@ use std::{
     process::Command,
 };
 
-#[derive(Copy, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
     Claude,
     Codex,
 }
 
-pub(super) struct Agent {
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSession {
+    id: String,
+    workspace: String,
     provider: Provider,
     token: String,
+}
+
+pub(super) struct Agent {
+    session: AgentSession,
+    checkout: std::sync::Arc<crate::repo::Repo>,
     terminal: Pty,
 }
 
-const ENDED: &str = "This agent session has ended.";
+const UNAVAILABLE: &str = "Session unavailable. Process status unknown.";
 const CODEX_APP: &str =
     "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS";
 
@@ -121,11 +130,18 @@ impl Library {
         provider: Provider,
         cols: u16,
         rows: u16,
-    ) -> Result<String, String> {
+    ) -> Result<AgentSession, String> {
         size(cols, rows)?;
         let repo = self.checkout(id, workspace)?;
-        if self.agents.iter().any(|a| a.provider == provider) {
+        if self.agents.iter().any(|a| {
+            a.session.id == id && a.session.workspace == workspace && a.session.provider == provider
+        }) {
             return Err("This agent is already running.".into());
+        }
+        if self.agents.len() >= 2 {
+            return Err(
+                "Two sessions are already active. Stop one before starting another.".into(),
+            );
         }
         let home = env::var_os("HOME")
             .map(PathBuf::from)
@@ -133,24 +149,29 @@ impl Library {
             .ok_or("Home directory unavailable.")?;
         let cmd = provider.command(&home, repo.path(), self.active(id)?.path())?;
         let terminal = Pty::spawn(cmd, repo.agent_root()?, cols, rows)?;
-        let token = new_id();
-        self.agents.push(Agent {
+        let session = AgentSession {
+            id: id.into(),
+            workspace: workspace.into(),
             provider,
-            token: token.clone(),
+            token: new_id(),
+        };
+        self.agents.push(Agent {
+            session: session.clone(),
+            checkout: repo,
             terminal,
         });
-        Ok(token)
+        Ok(session)
     }
 
-    fn index(&self, token: &str) -> Result<usize, String> {
+    fn index(&self, session: &AgentSession) -> Result<usize, String> {
         self.agents
             .iter()
-            .position(|a| a.token == token)
-            .ok_or_else(|| ENDED.into())
+            .position(|a| &a.session == session)
+            .ok_or_else(|| UNAVAILABLE.into())
     }
 
-    pub fn read_agent(&mut self, token: &str) -> Result<(Vec<u8>, Option<i32>), String> {
-        let index = self.index(token)?;
+    pub fn read_agent(&mut self, session: &AgentSession) -> Result<(Vec<u8>, Option<i32>), String> {
+        let index = self.index(session)?;
         let result = self.agents[index].terminal.read();
         if !matches!(&result, Ok((_, None))) {
             self.agents.swap_remove(index);
@@ -158,22 +179,30 @@ impl Library {
         result
     }
 
-    pub fn write_agent(&mut self, token: &str, data: &str) -> Result<(), String> {
+    pub fn write_agent(&mut self, session: &AgentSession, data: &str) -> Result<(), String> {
         if data.len() > 65536 {
             return Err("Too much input at once.".into());
         }
-        let index = self.index(token)?;
+        let index = self.index(session)?;
+        // A view switch never changes the pinned launch directory. Keep
+        // output and explicit Stop available even if that directory moved.
+        self.agents[index].checkout.agent_root()?;
         self.agents[index].terminal.write(data.as_bytes())
     }
 
-    pub fn resize_agent(&mut self, token: &str, cols: u16, rows: u16) -> Result<(), String> {
+    pub fn resize_agent(
+        &mut self,
+        session: &AgentSession,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(), String> {
         size(cols, rows)?;
-        let index = self.index(token)?;
+        let index = self.index(session)?;
         self.agents[index].terminal.resize(cols, rows)
     }
 
-    pub fn stop_agent(&mut self, token: &str) -> Result<(), String> {
-        let index = self.index(token)?;
+    pub fn stop_agent(&mut self, session: &AgentSession) -> Result<(), String> {
+        let index = self.index(session)?;
         self.agents.swap_remove(index);
         Ok(())
     }
@@ -221,10 +250,16 @@ mod tests {
             .is_err());
         assert!(size(0, 24).is_err());
         assert!(size(80, 501).is_err());
-        assert!(lib.write_agent("stale", "hello").is_err());
-        assert!(lib.resize_agent("stale", 80, 24).is_err());
-        assert!(lib.read_agent("stale").is_err());
-        assert!(lib.stop_agent("stale").is_err());
+        let stale = AgentSession {
+            id: "r".into(),
+            workspace: "w".into(),
+            provider: Provider::Codex,
+            token: "stale".into(),
+        };
+        assert!(lib.write_agent(&stale, "hello").is_err());
+        assert!(lib.resize_agent(&stale, 80, 24).is_err());
+        assert!(lib.read_agent(&stale).is_err());
+        assert!(lib.stop_agent(&stale).is_err());
         assert!(!lib.has_agents());
     }
 }

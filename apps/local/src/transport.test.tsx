@@ -109,12 +109,18 @@ it('waits for navigation before creating an item in the current folder', async (
 });
 
 it('binds CLI input to a session without accepting a command or root', async () => {
-  const send = vi.mocked(invoke).mockReset().mockResolvedValueOnce('session');
-  const token = await api.startAgent('r', 'w', 'codex', 90, 24);
+  const session = {
+    id: 'r',
+    workspace: 'w',
+    provider: 'codex',
+    token: 'session',
+  };
+  const send = vi.mocked(invoke).mockReset().mockResolvedValueOnce(session);
+  const handle = await api.startAgent('r', 'w', 'codex', 90, 24);
   await Promise.all([
-    api.writeAgent(token, 'text'),
-    api.writeAgent(token, '\r'),
-    api.stopAgent(token),
+    api.writeAgent(handle, 'text'),
+    api.writeAgent(handle, '\r'),
+    api.stopAgent(handle),
   ]);
   expect(send.mock.calls).toEqual([
     [
@@ -132,13 +138,13 @@ it('binds CLI input to a session without accepting a command or root', async () 
     ],
     [
       'dev_shell_invoke',
-      { request: { op: 'writeAgent', token: 'session', data: 'text' } },
+      { request: { op: 'writeAgent', session, data: 'text' } },
     ],
     [
       'dev_shell_invoke',
-      { request: { op: 'writeAgent', token: 'session', data: '\r' } },
+      { request: { op: 'writeAgent', session, data: '\r' } },
     ],
-    ['dev_shell_invoke', { request: { op: 'stopAgent', token: 'session' } }],
+    ['dev_shell_invoke', { request: { op: 'stopAgent', session } }],
   ]);
 });
 

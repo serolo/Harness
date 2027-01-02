@@ -25,19 +25,19 @@ enum Request {
         rows: u16,
     },
     ReadAgent {
-        token: String,
+        session: library::AgentSession,
     },
     WriteAgent {
-        token: String,
+        session: library::AgentSession,
         data: String,
     },
     ResizeAgent {
-        token: String,
+        session: library::AgentSession,
         cols: u16,
         rows: u16,
     },
     StopAgent {
-        token: String,
+        session: library::AgentSession,
     },
     QuitAgents {},
     BeginEdit {
@@ -149,20 +149,20 @@ async fn dev_shell_invoke(
     tauri::async_runtime::spawn_blocking(move || {
         let mut lib = session.lock().map_err(|_| BUSY)?;
         match request {
-            Request::ReadAgent { token } => {
-                let (bytes, exit) = lib.read_agent(&token)?;
+            Request::ReadAgent { session } => {
+                let (bytes, exit) = lib.read_agent(&session)?;
                 return Ok(json!({"bytes":bytes,"exit":exit}));
             }
-            Request::WriteAgent { token, data } => {
-                lib.write_agent(&token, &data)?;
+            Request::WriteAgent { session, data } => {
+                lib.write_agent(&session, &data)?;
                 return Ok(Value::Null);
             }
-            Request::ResizeAgent { token, cols, rows } => {
-                lib.resize_agent(&token, cols, rows)?;
+            Request::ResizeAgent { session, cols, rows } => {
+                lib.resize_agent(&session, cols, rows)?;
                 return Ok(Value::Null);
             }
-            Request::StopAgent { token } => {
-                lib.stop_agent(&token)?;
+            Request::StopAgent { session } => {
+                lib.stop_agent(&session)?;
                 return Ok(Value::Null);
             }
             Request::SaveEdit { token, contents } => {
@@ -204,7 +204,7 @@ async fn dev_shell_invoke(
             } => {
                 return lib
                     .start_agent(&id, &workspace, provider, cols, rows)
-                    .map(Value::String);
+                    .map(|session|json!(session));
             }
             Request::QuitAgents {} => {
                 lib.stop_all();
@@ -241,12 +241,13 @@ async fn dev_shell_invoke(
                 lib.navigate(&id, &workspace, &folder, &file)?;
                 return Ok(Value::Null);
             }
+            Request::SelectWorkspace { id, workspace } => lib.select_workspace(&id, &workspace)?,
+            Request::State {} => {}
             _ if lib.has_agents() => {
                 return Err(
-                    "Stop running agents before switching repositories or workspaces.".into(),
+                    "Stop running agents before changing repositories, workspace settings or preferences.".into(),
                 )
             }
-            Request::State {} => {}
             Request::Pick {} => {
                 if let Some(path) = selection {
                     lib.add(path.as_ref())?;
@@ -266,7 +267,6 @@ async fn dev_shell_invoke(
                 workspace,
                 name,
             } => lib.rename_workspace(&id, &workspace, &name)?,
-            Request::SelectWorkspace { id, workspace } => lib.select_workspace(&id, &workspace)?,
             Request::RemoveWorkspace { id, workspace } => lib.remove_workspace(&id, &workspace)?,
             Request::Settings { settings } => lib.settings(settings)?,
         }

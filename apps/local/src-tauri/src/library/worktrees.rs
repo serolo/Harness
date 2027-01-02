@@ -2161,7 +2161,7 @@ mod tests {
     #[test]
     fn launches_both_providers_in_verified_worktrees_and_refuses_stale_paths() {
         // Isolate HOME in a child test process without changing concurrent tests.
-        const FIXTURE: &str = "#!/bin/sh\n/bin/pwd -P\n";
+        const FIXTURE: &str = "#!/bin/sh\n/bin/pwd -P\nread line && echo reply-$line\n";
         if std::env::var_os("HARNESS_FIXTURE_CHILD").is_none() {
             use std::os::unix::fs::PermissionsExt;
             let home = tempfile::tempdir().unwrap();
@@ -2193,11 +2193,42 @@ mod tests {
             let key = lib.saved.projects[0].workspaces.last().unwrap().id.clone();
             lib.select_workspace(&id, &key).unwrap();
             let path = lib.worktree_root().unwrap().join(&key);
-            let token = lib.start_agent(&id, &key, provider, 80, 24).unwrap();
+            let session = lib.start_agent(&id, &key, provider, 80, 24).unwrap();
+            assert!(lib.start_agent(&id, &key, provider, 80, 24).is_err());
+
+            // Same provider in a different workspace, with both terminals live.
+            let other = lib.saved.projects[0].workspaces[0].id.clone();
+            lib.select_workspace(&id, &other).unwrap();
+            let sibling = lib.start_agent(&id, &other, provider, 80, 24).unwrap();
+            let alternate = if provider == Provider::Claude {
+                Provider::Codex
+            } else {
+                Provider::Claude
+            };
+            assert!(lib.start_agent(&id, &other, alternate, 80, 24).is_err());
+            for (field, value) in [
+                ("workspace", json!(other)),
+                ("id", json!("missing")),
+                ("provider", json!(alternate)),
+                ("token", json!(sibling)["token"].clone()),
+            ] {
+                let mut wrong = json!(session);
+                wrong[field] = value;
+                let wrong = serde_json::from_value(wrong).unwrap();
+                assert!(lib.read_agent(&wrong).is_err());
+                assert!(lib.resize_agent(&wrong, 80, 24).is_err());
+                assert!(lib.write_agent(&wrong, "wrong").is_err());
+                assert!(lib.stop_agent(&wrong).is_err());
+            }
+            lib.select_workspace(&id, &key).unwrap();
+            lib.stop_agent(&sibling).unwrap();
+            assert!(lib.stop_agent(&sibling).is_err());
+            lib.write_agent(&session, "hello\n").unwrap();
+            lib.select_workspace(&id, &other).unwrap();
             let mut output = Vec::new();
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
-                let (bytes, exit) = lib.read_agent(&token).unwrap();
+                let (bytes, exit) = lib.read_agent(&session).unwrap();
                 output.extend(bytes);
                 if let Some(code) = exit {
                     assert_eq!(code, 0);
@@ -2206,10 +2237,14 @@ mod tests {
                 assert!(Instant::now() < deadline);
                 std::thread::sleep(Duration::from_millis(10));
             }
-            assert_eq!(
-                String::from_utf8(output).unwrap().trim(),
-                path.to_str().unwrap()
-            );
+            let output = String::from_utf8(output).unwrap();
+            assert!(output.lines().any(|line| line == path.to_str().unwrap()));
+            assert!(output.contains("reply-hello"));
+            assert!(!output.contains("wrong"));
+            assert!(lib.read_agent(&session).is_err());
+            lib.select_workspace(&id, &key).unwrap();
+            let replacement = lib.start_agent(&id, &key, provider, 80, 24).unwrap();
+            assert!(lib.stop_agent(&session).is_err());
             lib.navigate(&id, &key, "", "note").unwrap();
             let edit = lib.begin_edit(&id, &key, "note", "original").unwrap();
             if name == "one" {
@@ -2221,6 +2256,8 @@ mod tests {
                 .start_agent(&id, &key, provider, 80, 24)
                 .unwrap_err()
                 .contains("verify this worktree"));
+            assert!(lib.write_agent(&replacement, "unsafe").is_err());
+            lib.stop_agent(&replacement).unwrap();
             assert!(!lib.has_agents());
             assert!(lib.save_edit(&edit, "wrong").is_err());
             lib.end_edit(&edit).unwrap();

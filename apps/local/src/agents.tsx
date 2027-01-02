@@ -15,7 +15,13 @@ import {
   TriangleAlert,
 } from 'lucide-react';
 import type { Terminal } from '@xterm/xterm';
-import { api, type Project, type Provider, type Workspace } from './transport';
+import {
+  api,
+  type AgentSession,
+  type Project,
+  type Provider,
+  type Workspace,
+} from './transport';
 import '@xterm/xterm/css/xterm.css';
 import './agents.css';
 import { Review } from './review';
@@ -29,19 +35,31 @@ function message(error: unknown) {
 
 type Context = { project: Project; workspace: Workspace; busy: boolean };
 
+function available(project: Project, workspace: Workspace) {
+  const tree = workspace.worktree;
+  return project.available && (!tree || (tree.ready && !!tree.path));
+}
+
 function AgentPanel({
   project: { id, path },
-  workspace: { id: workspace, worktree },
+  workspace: { id: workspace, worktree, name: workspaceName },
   provider,
   visible,
   busy,
   activity,
+  unavailable,
 }: Context & {
   provider: Provider;
   visible: boolean;
-  activity: (provider: Provider, running: boolean) => void;
+  unavailable: boolean;
+  activity: (key: string, running: boolean) => void;
 }) {
   const name = names[provider];
+  const key = workspace + ':' + provider;
+  const interactive = useRef(false);
+  useLayoutEffect(() => {
+    interactive.current = visible;
+  }, [visible]);
   const host = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal>();
   const [attempt, setAttempt] = useState(0);
@@ -49,10 +67,12 @@ function AgentPanel({
   const [ended, setEnded] = useState('');
   const [stop, setStop] = useState<() => void>();
   const [stopping, setStopping] = useState(false);
+  const [unknown, setUnknown] = useState(false);
 
   function launch() {
-    activity(provider, true);
+    activity(key, true);
     setError('');
+    setUnknown(false);
     setEnded('');
     setAttempt((n) => n + 1);
   }
@@ -61,61 +81,66 @@ function AgentPanel({
     if (visible && !ended) terminal.current?.focus();
   }, [visible, ended]);
 
-  // The effect owns the PTY for one explicit launch. Switching tabs only
-  // hides the host. Both agents keep receiving output in the background.
+  // Keep the same xterm and poller across view changes. Only an explicit
+  // stop, terminal completion or native document/quit handling ends the PTY.
   useEffect(() => {
     if (!attempt) return;
     const element = host.current!;
     let disposed = false;
-    let token: string | undefined;
+    let session: AgentSession | undefined;
     let timer: number | undefined;
     let observer: ResizeObserver | undefined;
     let term: Terminal | undefined;
 
     function report(reason: unknown) {
-      if (!disposed && token) setError(message(reason));
+      if (!disposed && session) setError(message(reason));
     }
     function finish(status: string) {
-      token = undefined;
+      session = undefined;
       observer?.disconnect();
       if (disposed) return;
       setEnded(status);
       setStopping(false);
       setStop(undefined);
-      activity(provider, false);
+      activity(key, false);
     }
     async function stopSession() {
-      if (!token || disposed) return;
+      if (!session || disposed) return;
       setStopping(true);
       try {
-        await api.stopAgent(token);
-        if (token) finish('Stopped');
+        await api.stopAgent(session);
+        if (session) finish('Stop requested');
       } catch (reason) {
         report(reason);
         if (!disposed) setStopping(false);
       }
     }
     async function poll() {
-      if (!token || disposed) return;
+      if (!session || disposed) return;
       try {
-        const { bytes, exit } = await api.readAgent(token);
-        if (!token || disposed) return;
+        const { bytes, exit } = await api.readAgent(session);
+        if (!session || disposed) return;
+        setUnknown(false);
         // Backpressure prevents fast output from growing xterm's input queue.
         if (bytes.length) {
           await new Promise<void>((done) =>
             term!.write(Uint8Array.from(bytes), done),
           );
         }
-        if (!token || disposed) return;
+        if (!session || disposed) return;
         if (exit !== null) finish('Exit code ' + exit);
         else timer = window.setTimeout(poll, bytes.length ? 0 : 40);
       } catch (reason) {
-        if (message(reason) === 'This agent session has ended.') {
-          finish('Session ended');
+        if (!session || disposed) return;
+        if (
+          message(reason) === 'Session unavailable. Process status unknown.'
+        ) {
+          finish(message(reason));
           return;
         }
         report(reason);
-        if (token && !disposed) timer = window.setTimeout(poll, 1000);
+        setUnknown(true);
+        timer = window.setTimeout(poll, 1000);
       }
     }
     async function start() {
@@ -148,48 +173,57 @@ function AgentPanel({
           if (element.clientWidth && element.clientHeight) fit.fit();
         };
         layout();
-        token = await api.startAgent(
+        const started = await api.startAgent(
           id,
           workspace,
           provider,
           term.cols,
           term.rows,
         );
-        if (disposed) {
-          await api.stopAgent(token);
-          return;
+        if (disposed) return;
+        if (
+          started.id !== id ||
+          started.workspace !== workspace ||
+          started.provider !== provider ||
+          !started.token
+        ) {
+          throw new Error(
+            'Cannot verify the session owner. Process status unknown.',
+          );
         }
+        session = started;
         // Preserve input ordering for large pastes. A 16K UTF-16 slice
         // stays below the broker's 64 KiB UTF-8 request limit.
         let writes = Promise.resolve();
         term.onData((data) => {
+          if (!interactive.current) return;
           writes = writes
             .then(async () => {
               let start = 0;
-              while (token && !disposed && start < data.length) {
+              while (session && !disposed && start < data.length) {
                 let end = Math.min(start + 16384, data.length);
                 const last = data.charCodeAt(end - 1);
                 if (end < data.length && last >= 0xd800 && last <= 0xdbff)
                   end--;
-                await api.writeAgent(token, data.slice(start, end));
+                await api.writeAgent(session, data.slice(start, end));
                 start = end;
               }
             })
             .catch(report);
         });
         term.onResize(({ cols, rows }) => {
-          if (token && !disposed)
-            void api.resizeAgent(token, cols, rows).catch(report);
+          if (session && !disposed)
+            void api.resizeAgent(session, cols, rows).catch(report);
         });
         observer = new ResizeObserver(layout);
         observer.observe(element);
         setStop(() => () => void stopSession());
-        if (element.clientWidth) term.focus();
+        if (interactive.current && element.clientWidth) term.focus();
         void poll();
       } catch (reason) {
         if (disposed) return;
         setError(message(reason));
-        if (token) await stopSession();
+        if (session) await stopSession();
         else {
           finish('');
           setAttempt(0);
@@ -203,15 +237,16 @@ function AgentPanel({
       observer?.disconnect();
       terminal.current = undefined;
       term?.dispose();
-      if (token) void api.stopAgent(token).catch(() => {});
     };
-  }, [attempt, id, workspace, provider, activity]);
+  }, [attempt, id, workspace, provider, activity, key]);
 
   if (!visible && !attempt) return null;
+  // Keep Stop accessible when verification prevents selecting the owner.
+  const recovery = unavailable && !!attempt && !ended;
   return (
     <section
-      className="agent-panel"
-      hidden={!visible}
+      className={recovery ? 'agent-recovery' : 'agent-panel'}
+      hidden={!visible && !recovery}
       aria-label={name + ' terminal'}
     >
       {!attempt ? (
@@ -235,16 +270,26 @@ function AgentPanel({
             {provider === 'claude'
               ? 'Manual permissions'
               : 'Workspace write · Approvals on request'}{' '}
-            · Review prompts in the terminal.
+            · Review prompts in the terminal. Sessions are not restored after
+            restart.
           </small>
         </div>
       ) : (
         <>
           <div className="bar agent-status">
-            <strong>{name}</strong>
+            <strong>
+              {name}
+              {recovery && ' · Checkout unavailable'}
+            </strong>
             <span role="status">
               {ended ||
-                (stopping ? 'Stopping…' : stop ? 'Running' : 'Starting…')}
+                (stopping
+                  ? 'Stopping…'
+                  : unknown
+                    ? 'Status unknown'
+                    : stop
+                      ? 'Running'
+                      : 'Starting…')}
             </span>
             {ended ? (
               <button className="right" disabled={busy} onClick={launch}>
@@ -257,10 +302,11 @@ function AgentPanel({
                 onClick={stop}
               >
                 <Square size={13} /> Stop {name}
+                {recovery && ' in ' + workspaceName}
               </button>
             ) : null}
           </div>
-          <div className="agent-screen">
+          <div className="agent-screen" hidden={!visible}>
             <div ref={host} />
           </div>
         </>
@@ -306,8 +352,8 @@ function QuitDialog({ cancel }: { cancel: () => void }) {
     >
       <h2 id="agent-quit-title">Stop active sessions?</h2>
       <p>
-        Quitting Harness Local will interrupt running commands. Changes already
-        made to files will remain on disk.
+        Quitting requests a stop for all local sessions. Detached jobs may
+        continue. Changes already made to files will remain on disk.
       </p>
       {error && (
         <div role="alert" className="warning">
@@ -343,12 +389,21 @@ export function Agents({
   onFiles: () => void;
 }) {
   const [tab, setTab] = useState<'files' | 'changes' | Provider>('files');
-  const [active, setActive] = useState({ claude: false, codex: false });
+  const { project, workspace } = context;
+  const [owner, setOwner] = useState(workspace.id);
+  if (owner !== workspace.id) {
+    setOwner(workspace.id);
+    setTab('files');
+  }
+  const [sessions, setSessions] = useState<Record<string, boolean>>({});
   const [closing, setClosing] = useState(false);
-  const running = active.claude || active.codex;
-  const activity = useCallback((provider: Provider, live: boolean) => {
-    setActive((previous) => ({ ...previous, [provider]: live }));
+  const active = (provider: Provider) =>
+    sessions[workspace.id + ':' + provider];
+  const running = Object.values(sessions).some(Boolean);
+  const activity = useCallback((key: string, live: boolean) => {
+    setSessions((previous) => ({ ...previous, [key]: live }));
   }, []);
+  const ready = available(project, workspace);
   useLayoutEffect(() => onRunning(running), [running, onRunning]);
   useEffect(() => {
     function requestClose() {
@@ -360,67 +415,73 @@ export function Agents({
   }, []);
   return (
     <>
-      <nav className="agent-tabs" aria-label="Workspace views">
-        <button
-          aria-pressed={tab === 'files'}
-          disabled={context.busy}
-          onClick={() => {
-            if (tab !== 'files') onFiles();
-            setTab('files');
-          }}
-        >
-          <Files size={15} /> Files
-        </button>
-        <button
-          aria-pressed={tab === 'changes'}
-          disabled={context.busy}
-          onClick={() => setTab('changes')}
-        >
-          <GitCompare size={15} /> Changes
-        </button>
-        {providers.map((provider) => (
+      {ready && (
+        <nav className="agent-tabs" aria-label="Workspace views">
           <button
-            key={provider}
-            aria-pressed={tab === provider}
+            aria-pressed={tab === 'files'}
             disabled={context.busy}
-            onClick={() => setTab(provider)}
+            onClick={() => {
+              if (tab !== 'files') onFiles();
+              setTab('files');
+            }}
           >
-            <TerminalSquare size={15} /> {names[provider]}
-            {active[provider] && (
-              <span className="agent-dot" title="Active session" />
-            )}
+            <Files size={15} /> Files
           </button>
-        ))}
-        {running && (
-          <span
-            className="right agent-caution"
-            title="Stop sessions before switching workspaces."
+          <button
+            aria-pressed={tab === 'changes'}
+            disabled={context.busy}
+            onClick={() => setTab('changes')}
           >
-            <TriangleAlert size={14} /> Real shell · Can run commands and edit
-            files
-          </span>
-        )}
-      </nav>
-      {tab === 'changes' && (
+            <GitCompare size={15} /> Changes
+          </button>
+          {providers.map((provider) => (
+            <button
+              key={provider}
+              aria-pressed={tab === provider}
+              disabled={context.busy}
+              onClick={() => setTab(provider)}
+            >
+              <TerminalSquare size={15} /> {names[provider]}
+              {active(provider) && (
+                <span className="agent-dot" title="Active session" />
+              )}
+            </button>
+          ))}
+          {running && (
+            <span
+              className="right agent-caution"
+              title="Sessions keep running across workspaces."
+            >
+              <TriangleAlert size={14} /> Real shell · Can run commands and edit
+              files
+            </span>
+          )}
+        </nav>
+      )}
+      {ready && tab === 'changes' && (
         <Review
           id={context.project.id}
           workspace={context.workspace.id}
           revision={revision}
-          agents={Number(active.claude) + Number(active.codex)}
+          agents={providers.filter(active).length}
         />
       )}
-      <div className="agent-files" hidden={tab !== 'files'}>
+      <div className="agent-files" hidden={!!ready && tab !== 'files'}>
         {children}
       </div>
-      {providers.map((provider) => (
-        <AgentPanel
-          key={provider}
-          {...context}
-          visible={tab === provider}
-          provider={provider}
-          activity={activity}
-        />
-      ))}
+      {project.workspaces.flatMap((item) =>
+        providers.map((provider) => (
+          <AgentPanel
+            key={item.id + ':' + provider}
+            {...context}
+            workspace={item}
+            visible={!!ready && item.id === workspace.id && tab === provider}
+            unavailable={!available(project, item)}
+            provider={provider}
+            activity={activity}
+          />
+        )),
+      )}
       {closing && <QuitDialog cancel={() => setClosing(false)} />}
     </>
   );

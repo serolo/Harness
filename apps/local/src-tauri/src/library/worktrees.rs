@@ -452,6 +452,30 @@ fn preflight(repo: &Repo, branch: &str, base: &str, deadline: Instant) -> Result
     Ok(commit)
 }
 
+// Borrow time from later indexes instead of repeatedly giving every Git
+// process a slice too short to start. Resume at the first deferred index.
+// The cursor carries no readiness information between snapshots.
+fn visit_indexes(
+    count: usize,
+    cursor: &mut usize,
+    deadline: Instant,
+    now: impl Fn() -> Instant,
+    mut visit: impl FnMut(usize, Instant),
+) {
+    let minimum = Duration::from_millis(250);
+    for remaining in (1..=count).rev() {
+        let start = now();
+        let left = deadline.saturating_duration_since(start);
+        if left.is_zero() || (remaining < count && left < minimum) {
+            break;
+        }
+        let index = *cursor % count;
+        let slice = (left / remaining as u32).max(minimum).min(left);
+        visit(index, start + slice);
+        *cursor = (index + 1) % count;
+    }
+}
+
 impl Library {
     fn worktree_root(&self) -> Result<PathBuf, String> {
         let parent = self.file.parent().ok_or(UNSAFE)?;
@@ -464,66 +488,73 @@ impl Library {
         project: &Project,
         repo: Option<&Repo>,
         deadline: Instant,
+        cursor: &mut usize,
     ) -> Vec<Value> {
-        let trees = project
-            .workspaces
-            .iter()
-            .filter_map(|w| w.worktree.as_ref());
-        let mut remaining = trees.clone().count() as u32;
-        let scheduled = repo.filter(|_| remaining > 0 && Instant::now() < deadline);
-        let supported = scheduled.and_then(|r| supported_checkout(r, deadline).ok());
-        let heads = scheduled
-            .filter(|_| supported == Some(true))
-            .and_then(|r| registered_heads(r, deadline).ok());
-        let refs = scheduled
-            .filter(|_| heads.is_some())
-            .and_then(|r| local_refs(r, trees, deadline).ok());
-        project
-            .workspaces
-            .iter()
-            .map(|w| {
-                let mut value = json!(w);
-                if let Some(t) = &w.worktree {
-                    let path = self.worktree_root().ok().map(|p| p.join(&w.id));
-                    // Split the project's remaining time after the shared ref
-                    // query. Later indexes inherit unused time from earlier ones.
-                    let now = Instant::now();
-                    let share = deadline.saturating_duration_since(now) / remaining;
-                    remaining -= 1;
-                    let end = now + share;
-                    let ready = supported.and_then(|valid| {
-                        if !valid {
-                            return Some(false);
-                        }
-                        let heads = heads.as_deref()?;
-                        // A missing object can abort the whole objecttype batch.
-                        // Retry only this branch within its existing index slice.
-                        let single;
-                        let listing = match &refs {
-                            Some(all) => all,
-                            None => {
-                                single = local_refs(scheduled?, std::iter::once(t), end).ok()?;
-                                &single
-                            }
-                        };
-                        t.ready(&project.path, path.as_ref()?, &w.id, listing, heads, end)
-                    });
-                    value["worktree"] =
-                        json!({"path":path,"branch":t.branch,"base":t.base,"ready":ready});
-                    if let Some(repo) = repo {
-                        let export = repo
-                            .path()
-                            .join(".git/worktrees")
-                            .join(&w.id)
-                            .join("harness-export");
-                        if directory(&export).is_ok() {
-                            value["worktree"]["exportPath"] = json!(export);
-                        }
-                    }
+        let mut values: Vec<_> = project.workspaces.iter().map(|w| json!(w)).collect();
+        let mut trees = Vec::new();
+        for (i, w) in project.workspaces.iter().enumerate() {
+            let Some(t) = &w.worktree else { continue };
+            let path = self.worktree_root().ok().map(|p| p.join(&w.id));
+            let mut tree = json!({"path":path,"branch":t.branch,"base":t.base,"ready":null});
+            let export = project
+                .path
+                .join(".git/worktrees")
+                .join(&w.id)
+                .join("harness-export");
+            if repo.is_none() {
+                // Derive a recovery hint from saved data only. Do not probe
+                // a missing or replaced repository.
+                tree["expectedExportPath"] = json!(export);
+            } else if directory(&export).is_ok() {
+                tree["exportPath"] = json!(export);
+            }
+            values[i]["worktree"] = tree;
+            trees.push((i, t, path));
+        }
+        let Some(repo) = repo.filter(|_| !trees.is_empty() && Instant::now() < deadline) else {
+            return values;
+        };
+        match supported_checkout(repo, deadline) {
+            Err(_) => return values,
+            Ok(false) => {
+                for (i, _, _) in trees {
+                    values[i]["worktree"]["ready"] = json!(false);
                 }
-                value
-            })
-            .collect()
+                return values;
+            }
+            Ok(true) => {}
+        }
+        let Ok(heads) = registered_heads(repo, deadline) else {
+            return values;
+        };
+        let refs = local_refs(repo, trees.iter().map(|(_, t, _)| *t), deadline).ok();
+        visit_indexes(trees.len(), cursor, deadline, Instant::now, |index, end| {
+            let (i, tree, path) = &trees[index];
+            let Some(path) = path else { return };
+            // A missing object can abort the batch. Retry just this branch
+            // within the same index budget.
+            let single;
+            let listing = match &refs {
+                Some(all) => all,
+                None => {
+                    let Ok(one) = local_refs(repo, std::iter::once(*tree), end) else {
+                        return;
+                    };
+                    single = one;
+                    &single
+                }
+            };
+            let ready = tree.ready(
+                &project.path,
+                path,
+                &project.workspaces[*i].id,
+                listing,
+                &heads,
+                end,
+            );
+            values[*i]["worktree"]["ready"] = json!(ready);
+        });
+        values
     }
 
     pub fn create_worktree(
@@ -970,15 +1001,85 @@ mod tests {
             if !timeout {
                 assert_eq!(fs::read_to_string(export.join("note")).unwrap(), "original");
             }
-            let state = Library::load(lib.file).unwrap().state();
+            let mut restored = Library::load(lib.file).unwrap();
+            let state = restored.state();
             let tree = &state["projects"][0]["workspaces"][2]["worktree"];
             assert_eq!(tree["exportPath"], export.to_str().unwrap());
             assert_eq!(tree["ready"], false);
+            fs::write(root.join(".git/HEAD"), "invalid").unwrap();
+            let state = restored.state();
+            assert_eq!(state["projects"][0]["available"], false);
+            let tree = &state["projects"][0]["workspaces"][2]["worktree"];
+            assert_eq!(tree["expectedExportPath"], export.to_str().unwrap());
+            assert!(tree["exportPath"].is_null());
+            assert!(tree["ready"].is_null());
+            assert!(export.is_dir());
         }
     }
 
     #[test]
-    fn scaled_refresh_reaches_every_index_and_drops_previous_results() {
+    fn scaled_refresh_reaches_every_index_with_slow_queries_and_stalls() {
+        use super::super::PROJECT_LIMIT;
+        use std::cell::Cell;
+        let (_tmp, mut lib, _, _) = setup();
+        let mut project = lib.saved.projects[0].clone();
+        project.workspaces.truncate(1);
+        for j in 1..WORKSPACE_LIMIT {
+            let mut w = Workspace::new(format!("topic-{j}"));
+            w.worktree = Some(Worktree {
+                branch: w.name.clone(),
+                base: "main".into(),
+                commit: "1".repeat(40),
+                identity: (0, 0),
+            });
+            project.workspaces.push(w);
+        }
+        lib.saved.projects = (0..PROJECT_LIMIT)
+            .map(|i| {
+                let mut p = project.clone();
+                p.id = i.to_string();
+                p
+            })
+            .collect();
+        lib.saved.selected = Some((PROJECT_LIMIT - 1).to_string());
+        // Simulate 100ms per shared query and 120ms per index (the old
+        // 43ms split never completed one), plus a stall on every first visit.
+        let now = Cell::new(Instant::now());
+        let mut seen = std::collections::HashSet::new();
+        let mut stalled = std::collections::HashSet::new();
+        for _ in 0..5 * (PROJECT_LIMIT - 1) {
+            let end = now.get() + Duration::from_secs(3);
+            let costs = lib.refresh_costs();
+            let mut remaining: u32 = costs.iter().sum();
+            for (i, cost) in costs.into_iter().enumerate().filter(|(_, c)| *c > 0) {
+                let deadline = now.get() + (end - now.get()) * cost / remaining;
+                remaining -= cost;
+                now.set(now.get() + Duration::from_millis(400));
+                visit_indexes(
+                    WORKSPACE_LIMIT - 1,
+                    &mut lib.index_cursors[i],
+                    deadline,
+                    || now.get(),
+                    |j, until| {
+                        assert!(until <= deadline);
+                        if stalled.insert(i) {
+                            now.set(until);
+                        } else {
+                            now.set(now.get() + Duration::from_millis(120));
+                            assert!(now.get() < until);
+                            seen.insert((i, j));
+                        }
+                    },
+                );
+            }
+            assert!(now.get() <= end);
+        }
+        assert_eq!(stalled.len(), PROJECT_LIMIT);
+        assert_eq!(seen.len(), PROJECT_LIMIT * (WORKSPACE_LIMIT - 1));
+    }
+
+    #[test]
+    fn scaled_real_git_refresh_times_out_and_drops_previous_results() {
         use super::super::{new_id, PROJECT_LIMIT};
         let (_tmp, mut lib, seed, _) = setup();
         let oid = git(&seed, &["rev-parse", "HEAD"]).unwrap();
@@ -1026,42 +1127,36 @@ mod tests {
         saved.selected = Some(saved.projects[PROJECT_LIMIT - 1].id.clone());
         lib.save(saved).unwrap();
         let mut lib = Library::load(lib.file).unwrap();
-        let mut seen = std::collections::HashSet::new();
-        // Each background project gets one turn per rotation. Force two
-        // missed checks, then require actual Git success on a later turn.
-        let total = PROJECT_LIMIT * (WORKSPACE_LIMIT - 1);
-        for round in 0..3 * (PROJECT_LIMIT - 1) {
-            if round < 2 {
-                STALL.set("first-index");
-            }
-            let start = Instant::now();
-            let state = lib.state();
-            assert!(start.elapsed() < Duration::from_secs(4));
-            let projects = &state["projects"];
-            if round < 2 {
-                assert_eq!(STALL.take(), "");
-                assert!(projects[round]["workspaces"][1]["worktree"]["ready"].is_null());
-            }
-            assert!(projects[PROJECT_LIMIT - 1]["workspaces"]
+        // Verify real snapshots at the supported limit. Process startup
+        // latency is host-dependent, so coverage of every slot is tested
+        // separately with a controlled clock.
+        STALL.set("first-index");
+        let start = Instant::now();
+        let state = lib.state();
+        assert!(start.elapsed() < Duration::from_secs(4));
+        assert_eq!(STALL.take(), "");
+        let projects = &state["projects"];
+        assert!(projects[0]["workspaces"][1]["worktree"]["ready"].is_null());
+        let any_ready = |project: &Value| {
+            project["workspaces"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|w| w["worktree"]["ready"] == true));
-            if round == 1 {
-                assert!(projects[0]["workspaces"][2]["worktree"]["ready"].is_null());
-            }
-            for project in projects.as_array().unwrap() {
-                for w in project["workspaces"].as_array().unwrap().iter().skip(1) {
-                    if w["worktree"]["ready"] == true {
-                        seen.insert(w["id"].as_str().unwrap().to_owned());
-                    }
-                }
-            }
-            if seen.len() == total {
-                break;
-            }
-        }
-        assert_eq!(seen.len(), total);
+                .any(|w| w["worktree"]["ready"] == true)
+        };
+        assert!(any_ready(&projects[0]));
+        assert!(any_ready(&projects[PROJECT_LIMIT - 1]));
+        let start = Instant::now();
+        let state = lib.state();
+        assert!(start.elapsed() < Duration::from_secs(4));
+        let projects = &state["projects"];
+        assert!(projects[0]["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|w| w["worktree"]["ready"].is_null()));
+        assert!(any_ready(&projects[1]));
+        assert!(any_ready(&projects[PROJECT_LIMIT - 1]));
     }
 
     #[test]

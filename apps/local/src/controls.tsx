@@ -15,11 +15,16 @@ export type Action =
 
 export type EntryKind = 'file' | 'folder';
 
-function ExportRecovery({ path }: { path?: string }) {
+function ExportRecovery({ tree }: { tree: NonNullable<Workspace['worktree']> }) {
+  const path = tree.exportPath ?? tree.expectedExportPath;
   if (!path) return null;
   return (
     <>
-      <p>An interrupted export may have left files here.</p>
+      <p>
+        {tree.exportPath
+          ? 'An interrupted export may have left files here.'
+          : 'Expected export location (unverified). The repository is unavailable.'}
+      </p>
       <p>{path}</p>
     </>
   );
@@ -160,7 +165,7 @@ export function Workspaces({
               </summary>
               <p>Base branch · {tree.base}</p>
               <p>{tree.path}</p>
-              <ExportRecovery path={tree.exportPath} />
+              <ExportRecovery tree={tree} />
               <p>Files and agents stay in the active shared checkout.</p>
             </details>
           );
@@ -444,7 +449,7 @@ function ActionForm({
                 <div className="worktree" key={id}>
                   <strong>{name}</strong>
                   <p>{worktree.path ?? 'Path unavailable'}</p>
-                  <ExportRecovery path={worktree.exportPath} />
+                  <ExportRecovery tree={worktree} />
                 </div>
               ),
           )}

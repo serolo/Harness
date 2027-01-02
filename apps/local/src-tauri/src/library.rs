@@ -36,6 +36,7 @@ pub struct Library {
     file: PathBuf,
     saved: Saved,
     refresh_cursor: usize,
+    index_cursors: [usize; PROJECT_LIMIT],
     repo: Option<Repo>,
     editor: Option<editor::ActiveEdit>,
     agents: Vec<agents::Agent>,
@@ -67,6 +68,7 @@ impl Library {
             file,
             saved,
             refresh_cursor: 0,
+            index_cursors: [0; PROJECT_LIMIT],
             repo,
             editor: None,
             agents: Vec::new(),
@@ -313,13 +315,16 @@ impl Library {
         let projects = &self.saved.projects;
         let mut costs = vec![0; projects.len()];
         const PROJECT_QUERIES: usize = 4;
-        let mut capacity = 2 * (WORKSPACE_LIMIT - 1 + PROJECT_QUERIES);
+        const CAPACITY: usize = 2 * (WORKSPACE_LIMIT - 1 + PROJECT_QUERIES);
+        let mut capacity = CAPACITY;
         let cost = |p: &Project| {
             let indexes = p.workspaces.iter().filter(|w| w.worktree.is_some()).count();
             if indexes == 0 {
                 0
             } else {
-                indexes + PROJECT_QUERIES
+                // Even small projects need time to finish all shared Git
+                // queries before their first index can make progress.
+                (indexes + PROJECT_QUERIES).max(CAPACITY / 4)
             }
         };
         if let Some(i) = projects
@@ -351,7 +356,7 @@ impl Library {
         let refresh_end = std::time::Instant::now() + std::time::Duration::from_secs(3);
         let costs = self.refresh_costs();
         let mut remaining: u32 = costs.iter().sum();
-        for (project, cost) in self.saved.projects.iter().zip(costs) {
+        for (i, (project, cost)) in self.saved.projects.iter().zip(costs).enumerate() {
             let repo = project.reopen().ok();
             let branch = repo.as_ref().and_then(Repo::branch);
             let now = std::time::Instant::now();
@@ -367,6 +372,9 @@ impl Library {
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or("Repository");
+            let mut cursor = self.index_cursors[i];
+            let workspaces = self.workspace_state(project, repo.as_ref(), deadline, &mut cursor);
+            self.index_cursors[i] = cursor;
             projects.push(json!({
                 "id": project.id,
                 "name": name,
@@ -374,7 +382,7 @@ impl Library {
                 "available": repo.is_some(),
                 "branch": branch,
                 "activeWorkspace": project.active_workspace,
-                "workspaces": self.workspace_state(project, repo.as_ref(), deadline)
+                "workspaces": workspaces
             }));
             if self.selected() == Some(&project.id) {
                 self.repo = repo;

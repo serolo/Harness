@@ -141,6 +141,7 @@ describe('Harness Local', () => {
       branch: 'topic',
       base: 'main',
       path: '/fixture/worktrees/retained',
+      expectedExportPath: '/fixture/.git/worktrees/retained/harness-export',
       ready: false,
     };
     backend.state.mockResolvedValue({
@@ -159,6 +160,9 @@ describe('Harness Local', () => {
       await screen.findByRole('button', { name: 'Forget Example' }),
     );
     expect(await screen.findByText(worktree.path)).toBeTruthy();
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByText(worktree.expectedExportPath)).toBeTruthy();
+    expect(dialog.getByText(/unverified/i)).toBeTruthy();
     expect(backend.forget).not.toHaveBeenCalled();
   });
 

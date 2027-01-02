@@ -17,6 +17,7 @@ export type Workspace = {
     path: string | null;
     ready: boolean | null;
     exportPath?: string;
+    expectedExportPath?: string;
   };
 };
 

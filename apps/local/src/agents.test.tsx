@@ -30,6 +30,7 @@ vi.mock('./transport', () => ({
 }));
 
 const terminals = vi.hoisted(() => ({
+  fields: [] as HTMLTextAreaElement[],
   input: [] as Array<(data: string) => void>,
   resize: [] as Array<(size: { cols: number; rows: number }) => void>,
   output: vi.fn(),
@@ -47,15 +48,26 @@ vi.mock('@xterm/xterm', () => ({
     parser = { registerOscHandler: () => ({ dispose() {} }) };
     loadAddon() {}
     opened = false;
-    open() {
+    field = document.createElement('textarea');
+    open(host: HTMLElement) {
+      host.append(this.field);
+      terminals.fields.push(this.field);
       this.opened = true;
     }
-    focus() {}
+    focus() {
+      this.field.focus();
+    }
+    blur() {
+      this.field.blur();
+    }
     dispose() {
       if (this.opened) terminals.dispose();
     }
     onData(send: (data: string) => void) {
       terminals.input.push(send);
+      this.field.addEventListener('keydown', (event) => send(event.key), true);
+      this.field.addEventListener('paste', () => send('pasted'));
+      this.field.addEventListener('input', () => send('typed'), true);
       return { dispose() {} };
     }
     onResize(resize: (size: { cols: number; rows: number }) => void) {
@@ -153,6 +165,7 @@ afterEach(() => {
   cleanup();
   Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal');
   Reflect.deleteProperty(HTMLDialogElement.prototype, 'close');
+  terminals.fields.length = 0;
   terminals.input.length = 0;
   terminals.resize.length = 0;
   vi.unstubAllGlobals();
@@ -302,12 +315,22 @@ describe('Harness Local agent terminals', () => {
         ).toBe('true'),
       );
     }
+    terminals.fields[0].focus();
     await switchTo('Other');
+    expect(document.activeElement).not.toBe(terminals.fields[0]);
     fireEvent.keyDown(document, { key: 'o', metaKey: true });
     expect(backend.pick).not.toHaveBeenCalled();
     await launch('Codex');
-    terminals.input[0]('hidden');
-    terminals.input[1]('B');
+    const [hidden, current] = terminals.fields;
+    hidden.focus();
+    expect(document.activeElement).not.toBe(hidden);
+    fireEvent.keyDown(hidden, { key: 'hidden' });
+    fireEvent.paste(hidden);
+    fireEvent.input(hidden);
+    // Terminal-generated replies use onData without a DOM input event.
+    terminals.input[0]('\x1b[5;12R');
+    fireEvent.keyDown(current, { key: 'B' });
+    fireEvent.paste(current);
     await switchTo('Docs');
     click('Codex');
     terminals.input[0]('A');
@@ -323,7 +346,9 @@ describe('Harness Local agent terminals', () => {
     click('Stop Codex');
     expect(backend.stopAgent.mock.calls).toEqual([[codexSession]]);
     expect(backend.writeAgent.mock.calls).toEqual([
+      [codexSession, '\x1b[5;12R'],
       [second, 'B'],
+      [second, 'pasted'],
       [codexSession, 'A'],
     ]);
     await switchTo('Other');

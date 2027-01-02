@@ -57,9 +57,6 @@ function AgentPanel({
   const name = names[provider];
   const key = workspace + ':' + provider;
   const interactive = useRef(false);
-  useLayoutEffect(() => {
-    interactive.current = visible;
-  }, [visible]);
   const host = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal>();
   const [starting, setStarting] = useState(false);
@@ -69,6 +66,39 @@ function AgentPanel({
   const [stop, setStop] = useState<() => void>();
   const [stopping, setStopping] = useState(false);
   const [unknown, setUnknown] = useState(false);
+
+  // xterm mixes user input and protocol replies on onData. Block user
+  // events before xterm sees them, leaving its parser live in the background.
+  useLayoutEffect(() => {
+    interactive.current = visible;
+    const element = host.current;
+    if (!element || visible) return;
+    terminal.current?.blur();
+    element.inert = true;
+    const events = [
+      'keydown',
+      'keypress',
+      'keyup',
+      'paste',
+      'beforeinput',
+      'input',
+      'compositionstart',
+      'compositionupdate',
+      'compositionend',
+      'focus',
+    ];
+    function block(event: Event) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.type === 'focus' && event.target instanceof HTMLElement)
+        event.target.blur();
+    }
+    for (const type of events) element.addEventListener(type, block, true);
+    return () => {
+      element.inert = false;
+      for (const type of events) element.removeEventListener(type, block, true);
+    };
+  }, [visible, attempt]);
 
   function launch() {
     activity(key, true);
@@ -210,7 +240,6 @@ function AgentPanel({
         // stays below the broker's 64 KiB UTF-8 request limit.
         let writes = Promise.resolve();
         term.onData((data) => {
-          if (!interactive.current) return;
           writes = writes
             .then(async () => {
               let start = 0;

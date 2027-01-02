@@ -63,7 +63,7 @@ fn bin_dirs(home: &Path) -> Vec<PathBuf> {
 }
 
 impl Provider {
-    fn command(self, home: &Path, root: &Path) -> Result<Command, String> {
+    fn command(self, home: &Path, root: &Path, source: &Path) -> Result<Command, String> {
         let name = match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
@@ -71,7 +71,7 @@ impl Provider {
         let dirs = bin_dirs(home);
         let executable = dirs.iter().map(|dir|dir.join(name)).find(|path| {
             path.metadata().is_ok_and(|m|m.is_file() && m.permissions().mode() & 0o111!=0)
-                && path.canonicalize().is_ok_and(|p|!p.starts_with(root))
+                && path.canonicalize().is_ok_and(|p|!p.starts_with(root) && !p.starts_with(source))
         }).ok_or_else(|| {
             format!("Could not find {name}. Install the CLI in ~/.local/bin or a Homebrew bin directory, then try again.")
         })?;
@@ -123,7 +123,7 @@ impl Library {
         rows: u16,
     ) -> Result<String, String> {
         size(cols, rows)?;
-        self.active_workspace(id, workspace)?;
+        let repo = self.checkout(id, workspace)?;
         if self.agents.iter().any(|a| a.provider == provider) {
             return Err("This agent is already running.".into());
         }
@@ -131,8 +131,7 @@ impl Library {
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .ok_or("Home directory unavailable.")?;
-        let repo = self.active(id)?;
-        let cmd = provider.command(&home, repo.path())?;
+        let cmd = provider.command(&home, repo.path(), self.active(id)?.path())?;
         let terminal = Pty::spawn(cmd, repo.agent_root()?, cols, rows)?;
         let token = new_id();
         self.agents.push(Agent {
@@ -199,7 +198,7 @@ mod tests {
             for dir in [&root, &bin] {
                 fs::copy("/bin/cat", dir.join(name)).unwrap();
             }
-            let cmd = provider.command(&home, &root).unwrap();
+            let cmd = provider.command(&home, &root, &root).unwrap();
             assert_eq!(cmd.get_program(), bin.join(name));
             let expected: &[&str] = match provider {
                 Provider::Codex => &[

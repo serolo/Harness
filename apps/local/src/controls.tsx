@@ -15,7 +15,11 @@ export type Action =
 
 export type EntryKind = 'file' | 'folder';
 
-function ExportRecovery({ tree }: { tree: NonNullable<Workspace['worktree']> }) {
+function ExportRecovery({
+  tree,
+}: {
+  tree: NonNullable<Workspace['worktree']>;
+}) {
   const path = tree.exportPath ?? tree.expectedExportPath;
   if (!path) return null;
   return (
@@ -151,23 +155,35 @@ export function Workspaces({
         const tree = workspace.worktree;
         if (tree)
           return (
-            <details className="worktree" key={workspace.id}>
-              <summary>
-                <strong>{workspace.name}</strong>
-                <span>{tree.branch}</span>
-                <span>
-                  {tree.ready === null
-                    ? 'Status unknown'
-                    : tree.ready
-                      ? 'Opening unavailable'
-                      : 'Incomplete or unavailable'}
-                </span>
-              </summary>
-              <p>Base branch · {tree.base}</p>
-              <p>{tree.path}</p>
-              <ExportRecovery tree={tree} />
-              <p>Files and agents stay in the active shared checkout.</p>
-            </details>
+            <div key={workspace.id} className="worktree">
+              <div className="workspace" data-current={active}>
+                <button
+                  className="workspace-select"
+                  disabled={busy || !tree.ready || !tree.path}
+                  aria-current={active}
+                  title={workspace.name}
+                  onClick={() => select(workspace)}
+                >
+                  <PanelsTopLeft size={15} />
+                  <span className="truncate">{workspace.name}</span>
+                </button>
+              </div>
+              <details>
+                <summary>
+                  {tree.branch}
+                  {tree.ready !== true && (
+                    <span>
+                      {tree.ready === null
+                        ? 'Status unknown'
+                        : 'Incomplete or unavailable'}
+                    </span>
+                  )}
+                </summary>
+                <p>Base branch · {tree.base}</p>
+                <p>{tree.path}</p>
+                <ExportRecovery tree={tree} />
+              </details>
+            </div>
           );
         return (
           <div className="workspace" data-current={active} key={workspace.id}>
@@ -385,7 +401,7 @@ function ActionForm({
           )}
           <p>
             {action.kind === 'create' && isolated
-              ? 'Create a new branch from a committed local branch. Opening worktrees here is not available yet. Files and agents stay in the current checkout.'
+              ? 'Create a new branch from a committed local branch. Select the workspace after creation to browse files or start agents there.'
               : 'Remember a folder and file in the shared checkout.'}
           </p>
           <label className="field">

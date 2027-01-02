@@ -1,4 +1,4 @@
-use super::{new_id, Library, MISSING};
+use super::{new_id, Library};
 use crate::repo::Edit;
 
 const STALE: &str = "Reopen the file to start a new edit.";
@@ -34,7 +34,7 @@ impl Library {
             return Err("Finish editing first.".into());
         }
         self.check_target(id, workspace, path)?;
-        let edit = self.active(id)?.begin_edit(path, expected)?;
+        let edit = self.checkout(id, workspace)?.begin_edit(path, expected)?;
         let token = new_id();
         self.editor = Some(ActiveEdit {
             token: token.clone(),
@@ -56,8 +56,12 @@ impl Library {
     pub fn save_edit(&mut self, token: &str, contents: &str) -> Result<(), String> {
         let active = self.session(token)?;
         self.check_target(&active.id, &active.workspace, &active.path)?;
-        let repo = self.repo.as_ref().ok_or(MISSING)?;
-        self.editor.as_mut().ok_or(STALE)?.edit.save(repo, contents)
+        let repo = self.checkout(&active.id, &active.workspace)?;
+        self.editor
+            .as_mut()
+            .ok_or(STALE)?
+            .edit
+            .save(&repo, contents)
     }
 
     pub fn end_edit(&mut self, token: &str) -> Result<(), String> {

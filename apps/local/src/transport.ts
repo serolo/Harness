@@ -160,8 +160,12 @@ export const api = Object.freeze({
         request: { op: 'navigate', id, workspace, folder, file },
       }),
     ),
-  list: (id: string, path: string) =>
-    invoke<Entry[]>('dev_shell_invoke', { request: { op: 'list', id, path } }),
-  read: (id: string, path: string) =>
-    invoke<string>('dev_shell_invoke', { request: { op: 'read', id, path } }),
+  list: (id: string, workspace: string, path: string) =>
+    invoke<Entry[]>('dev_shell_invoke', {
+      request: { op: 'list', id, workspace, path },
+    }),
+  read: (id: string, workspace: string, path: string) =>
+    invoke<string>('dev_shell_invoke', {
+      request: { op: 'read', id, workspace, path },
+    }),
 });

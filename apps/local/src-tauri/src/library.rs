@@ -14,6 +14,7 @@ use std::{
     io::{ErrorKind, Read},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 use tempfile::NamedTempFile;
 
@@ -37,7 +38,7 @@ pub struct Library {
     saved: Saved,
     refresh_cursor: usize,
     index_cursors: [usize; PROJECT_LIMIT],
-    repo: Option<Repo>,
+    repo: Option<Arc<Repo>>,
     editor: Option<editor::ActiveEdit>,
     agents: Vec<agents::Agent>,
 }
@@ -69,7 +70,7 @@ impl Library {
             saved,
             refresh_cursor: 0,
             index_cursors: [0; PROJECT_LIMIT],
-            repo,
+            repo: repo.map(Arc::new),
             editor: None,
             agents: Vec::new(),
         })
@@ -116,7 +117,7 @@ impl Library {
         next.projects.insert(0, project);
         next.selected = Some(id.clone());
         self.save(next)?;
-        self.repo = Some(repo);
+        self.repo = Some(Arc::new(repo));
         Ok(id)
     }
 
@@ -137,11 +138,11 @@ impl Library {
             next.selected = Some(id.into());
             self.save(next)?;
         }
-        self.repo = Some(repo);
+        self.repo = Some(Arc::new(repo));
         Ok(())
     }
 
-    pub fn active(&self, id: &str) -> Result<&Repo, String> {
+    pub fn active(&self, id: &str) -> Result<&Arc<Repo>, String> {
         if self.selected() != Some(id) {
             return Err(MISSING.into());
         }
@@ -170,7 +171,7 @@ impl Library {
     fn update_project(
         &mut self,
         id: &str,
-        change: impl FnOnce(&mut Project, &Repo) -> Result<(), String>,
+        change: impl FnOnce(&mut Project) -> Result<(), String>,
     ) -> Result<(), String> {
         let repo = self.active(id)?;
         let mut next = self.saved.clone();
@@ -182,12 +183,12 @@ impl Library {
         if repo.head().is_none() {
             return Err(MISSING.into());
         }
-        change(project, repo)?;
+        change(project)?;
         self.save(next)
     }
 
     pub fn create_workspace(&mut self, id: &str, name: &str) -> Result<(), String> {
-        self.update_project(id, |project, _| {
+        self.update_project(id, |project| {
             if project.workspaces.len() >= WORKSPACE_LIMIT {
                 return Err(
                     "Remove a workspace before creating more than 32 in this repository.".into(),
@@ -206,7 +207,7 @@ impl Library {
         workspace: &str,
         name: &str,
     ) -> Result<(), String> {
-        self.update_project(id, |project, _| {
+        self.update_project(id, |project| {
             let index = project.workspace_index(workspace)?;
             project.workspaces[index].name = project.checked_name(name, Some(workspace))?;
             Ok(())
@@ -214,30 +215,32 @@ impl Library {
     }
 
     pub fn select_workspace(&mut self, id: &str, workspace: &str) -> Result<(), String> {
-        self.update_project(id, |project, _| {
-            let index = project.workspace_index(workspace)?;
-            if project.workspaces[index].worktree.is_some() {
-                return Err("Opening isolated worktrees is not available yet.".into());
-            }
+        let project = self
+            .saved
+            .projects
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or(MISSING)?;
+        self.resolve_checkout(id, &project.workspaces[project.workspace_index(workspace)?])?;
+        self.update_project(id, |project| {
             project.active_workspace = workspace.into();
             Ok(())
         })
     }
 
     pub fn remove_workspace(&mut self, id: &str, workspace: &str) -> Result<(), String> {
-        self.update_project(id, |project, _| {
+        self.update_project(id, |project| {
             let index = project.workspace_index(workspace)?;
             if project.workspaces[index].worktree.is_some() {
                 return Err("Removing isolated worktrees is not supported.".into());
             }
+            let remaining = project
+                .workspaces
+                .iter()
+                .find(|w| w.worktree.is_none() && w.id != workspace)
+                .ok_or("Keep at least one workspace in this repository.")?;
             if project.active_workspace == workspace {
-                project.active_workspace = project
-                    .workspaces
-                    .iter()
-                    .find(|w| w.worktree.is_none() && w.id != workspace)
-                    .ok_or("Keep at least one workspace in this repository.")?
-                    .id
-                    .clone();
+                project.active_workspace = remaining.id.clone();
             }
             project.workspaces.remove(index);
             Ok(())
@@ -257,6 +260,10 @@ impl Library {
         Ok(&project.workspaces[project.workspace_index(workspace)?])
     }
 
+    pub fn checkout(&self, id: &str, workspace: &str) -> Result<Arc<Repo>, String> {
+        self.resolve_checkout(id, self.active_workspace(id, workspace)?)
+    }
+
     // Creation and navigation are separate. If persisting the new location
     // fails, the item already exists and Create must not be retried.
     pub fn create_entry(
@@ -270,7 +277,8 @@ impl Library {
         if self.active_workspace(id, workspace)?.folder != folder {
             return Err("Refresh the workspace before creating an item here.".into());
         }
-        self.active(id)?.create_entry(folder, name, directory)
+        self.checkout(id, workspace)?
+            .create_entry(folder, name, directory)
     }
 
     pub fn navigate(
@@ -280,10 +288,8 @@ impl Library {
         folder: &str,
         file: &str,
     ) -> Result<(), String> {
-        self.update_project(id, |project, repo| {
-            if project.active_workspace != workspace {
-                return Err("Select this workspace before navigating.".into());
-            }
+        let repo = self.checkout(id, workspace)?;
+        self.update_project(id, |project| {
             if !Workspace::valid_location(folder, file) {
                 return Err("Choose an item in this folder.".into());
             }
@@ -390,7 +396,7 @@ impl Library {
                 "workspaces": workspaces
             }));
             if self.selected() == Some(&project.id) {
-                self.repo = repo;
+                self.repo = repo.map(Arc::new);
             }
         }
         json!({"selected":self.selected(),"projects":projects,"settings":self.saved.settings})

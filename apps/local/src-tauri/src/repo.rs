@@ -10,6 +10,7 @@ use std::{
     io::Read,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 const MAX_TEXT: u64 = 1024 * 1024;
@@ -35,7 +36,14 @@ pub struct Repo {
     path: PathBuf,
     root: File,
     git: File,
+    linked: Option<Linked>,
     id: (u64, u64),
+}
+
+struct Linked {
+    source: Arc<Repo>,
+    admin: PathBuf,
+    head: String,
 }
 
 fn identity(file: &File) -> Result<(u64, u64), String> {
@@ -191,9 +199,36 @@ impl Repo {
             path: path.to_owned(),
             root,
             git,
+            linked: None,
             id,
         };
         repo.head().ok_or(INVALID)?;
+        Ok(repo)
+    }
+
+    // Only for a verified registration. Never resolve a path from a .git file.
+    pub(super) fn linked(
+        source: &Arc<Self>,
+        path: PathBuf,
+        id: (u64, u64),
+        branch: &str,
+    ) -> Result<Self, String> {
+        let admin = source
+            .path
+            .join(".git/worktrees")
+            .join(path.file_name().ok_or(MOVED)?);
+        let repo = Self {
+            root: root_dir(&path)?,
+            git: root_dir(&admin)?,
+            linked: Some(Linked {
+                source: Arc::clone(source),
+                admin,
+                head: format!("ref: refs/heads/{branch}"),
+            }),
+            path,
+            id,
+        };
+        repo.verify()?;
         Ok(repo)
     }
 
@@ -316,9 +351,22 @@ impl Repo {
     }
 
     fn verify(&self) -> Result<(), String> {
-        if identity(&root_dir(&self.path)?)? != self.id
-            || identity(&subdir(&self.root, ".git")?)? != identity(&self.git)?
-        {
+        if identity(&root_dir(&self.path)?)? != self.id || identity(&self.root)? != self.id {
+            return Err(MOVED.into());
+        }
+        if let Some(link) = &self.linked {
+            link.source.verify()?;
+            if identity(&root_dir(&link.admin)?)? != identity(&self.git)?
+                || text(&self.root, ".git", 4096)?.trim_end_matches('\n')
+                    != format!("gitdir: {}", link.admin.display())
+                || text(&self.git, "gitdir", 4096)?.trim_end_matches('\n')
+                    != self.path.join(".git").to_string_lossy()
+                || text(&self.git, "commondir", 4096)?.trim_end_matches('\n') != "../.."
+                || text(&self.git, "HEAD", 4096)?.trim_end_matches('\n') != link.head
+            {
+                return Err(MOVED.into());
+            }
+        } else if identity(&subdir(&self.root, ".git")?)? != identity(&self.git)? {
             return Err(MOVED.into());
         }
         Ok(())

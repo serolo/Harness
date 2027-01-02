@@ -228,7 +228,18 @@ describe('Harness Local agent terminals', () => {
           ...project,
           workspaces: [
             workspace,
-            { id: 'other', name: 'Other', folder: '', file: '' },
+            {
+              id: 'other',
+              name: 'Other',
+              folder: '',
+              file: '',
+              worktree: {
+                path: '/trees/other',
+                branch: 'other',
+                base: 'main',
+                ready: true,
+              },
+            },
           ],
         },
       ],
@@ -242,7 +253,11 @@ describe('Harness Local agent terminals', () => {
     render(<App />);
     fireEvent.click(await screen.findByRole('button', { name: 'guides' }));
     await waitFor(() =>
-      expect(backend.list).toHaveBeenLastCalledWith(project.id, 'docs/guides'),
+      expect(backend.list).toHaveBeenLastCalledWith(
+        project.id,
+        workspace.id,
+        'docs/guides',
+      ),
     );
     await launch('Codex');
     await screen.findByText('Stop agents to switch workspaces');
@@ -252,7 +267,11 @@ describe('Harness Local agent terminals', () => {
     expect(backend.selectWorkspace).not.toHaveBeenCalled();
     click('Files');
     await waitFor(() => expect(backend.list).toHaveBeenCalledTimes(3));
-    expect(backend.list).toHaveBeenLastCalledWith(project.id, 'docs/guides');
+    expect(backend.list).toHaveBeenLastCalledWith(
+      project.id,
+      workspace.id,
+      'docs/guides',
+    );
     click('Codex');
     click('Stop Codex');
     await waitFor(() =>

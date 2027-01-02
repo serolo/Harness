@@ -141,3 +141,15 @@ it('binds CLI input to a session without accepting a command or root', async () 
     ['dev_shell_invoke', { request: { op: 'stopAgent', token: 'session' } }],
   ]);
 });
+
+it('identifies the workspace on folder and preview requests', async () => {
+  const send = vi.mocked(invoke).mockReset();
+  await api.list('repo', 'two', 'docs');
+  await api.read('repo', 'two', 'docs/note');
+  expect(send.mock.calls.map(([, args]) => args)).toEqual([
+    { request: { op: 'list', id: 'repo', workspace: 'two', path: 'docs' } },
+    {
+      request: { op: 'read', id: 'repo', workspace: 'two', path: 'docs/note' },
+    },
+  ]);
+});

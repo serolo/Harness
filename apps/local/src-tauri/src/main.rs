@@ -102,10 +102,12 @@ enum Request {
     },
     List {
         id: String,
+        workspace: String,
         path: String,
     },
     Read {
         id: String,
+        workspace: String,
         path: String,
     },
 }
@@ -167,8 +169,16 @@ async fn dev_shell_invoke(
                 return Ok(Value::Null);
             }
             // The explorer may refresh behind the editor after creating a file.
-            Request::List { id, path } => return Ok(json!(lib.active(&id)?.list(&path)?)),
-            Request::Read { id, path } => return Ok(Value::String(lib.active(&id)?.read(&path)?)),
+            Request::List {
+                id,
+                workspace,
+                path,
+            } => return Ok(json!(lib.checkout(&id, &workspace)?.list(&path)?)),
+            Request::Read {
+                id,
+                workspace,
+                path,
+            } => return Ok(Value::String(lib.checkout(&id, &workspace)?.read(&path)?)),
             _ if lib.is_editing() => return Err("Finish editing first.".into()),
             Request::StartAgent {
                 id,
@@ -382,6 +392,18 @@ mod request_tests {
             let mut extra = request.clone();
             extra[key] = json!("/bin/sh");
             assert!(serde_json::from_value::<Request>(extra).is_err());
+        }
+    }
+
+    #[test]
+    fn reads_require_a_workspace_and_cannot_supply_a_checkout() {
+        for op in ["list", "read"] {
+            let mut request = json!({"op":op,"id":"repo","path":"note"});
+            assert!(serde_json::from_value::<Request>(request.clone()).is_err());
+            request["workspace"] = json!("one");
+            assert!(serde_json::from_value::<Request>(request.clone()).is_ok());
+            request["root"] = json!("/other");
+            assert!(serde_json::from_value::<Request>(request).is_err());
         }
     }
 

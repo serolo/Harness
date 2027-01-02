@@ -15,7 +15,7 @@ pub enum Workspace {
     Create(Create),
     /// Navigate Desktop to this workspace
     Open(Target),
-    /// Ask Desktop to preview and confirm archival
+    /// Archive a clean, idle workspace with Desktop confirmation. Always keep the checkout.
     Archive(Target),
 }
 
@@ -70,7 +70,11 @@ impl Workspace {
             Self::List { project } => (Method::WorkspaceList, json!({"projectId":project})),
             Self::Get(t) => (Method::WorkspaceGet, target(t)),
             Self::Open(t) => (Method::WorkspaceOpen, target(t)),
-            Self::Archive(t) => (Method::WorkspaceArchive, target(t)),
+            Self::Archive(t) => {
+                let mut params = target(t);
+                params["keepCheckout"] = json!(true);
+                (Method::WorkspaceArchive, params)
+            }
             Self::Create(c) => {
                 let mut p = json!({"projectId":c.project});
                 for (key, value) in [

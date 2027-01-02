@@ -523,6 +523,7 @@
           "type": "object",
           "required": ["projectId", "workspaceId"],
           "properties": {
+            "keepCheckout": { "const": true },
             "projectId": {
               "$ref": "#/$defs/projectId"
             },

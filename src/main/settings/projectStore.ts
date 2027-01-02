@@ -26,12 +26,16 @@ export interface StoredProjectSettings {
 export async function previewProjectSettings(
   db: AppDatabase,
   project: Project,
+  strict = false,
 ) {
   const stored = await resolveProjectSettings(db, project, 'preview');
-  return new SettingsService().loadResult({
+  const result = new SettingsService().loadResult({
     projectDir: project.repoPath,
     projectSettings: stored.value,
-  }).settings;
+  });
+  if (strict && (stored.issues.length || result.issues.length))
+    throw new AppError('conflict', 'Cannot verify project settings.');
+  return result.settings;
 }
 
 export async function loadStoredProjectSettings(

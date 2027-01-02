@@ -4,6 +4,7 @@
 // archivedAt) round-trip as `x | null`. The row↔DTO mapping is explicit
 // (`rowToWorkspace`) so schema drift surfaces here.
 
+import { AppError } from '@shared/errors';
 import { v7 as uuidv7 } from 'uuid';
 import type {
   Workspace,
@@ -186,6 +187,7 @@ export class WorkspacesRepo {
   async update(
     id: string,
     patch: UpdateWorkspaceInput,
+    expected?: Workspace,
   ): Promise<Workspace | null> {
     // Build the column set explicitly so we only touch provided fields and keep the
     // camelCase→snake_case mapping in one place.
@@ -219,11 +221,22 @@ export class WorkspacesRepo {
       return this.getById(id);
     }
 
-    await this.db
-      .updateTable('workspaces')
-      .set(set)
-      .where('id', '=', id)
-      .execute();
+    let query = this.db.updateTable('workspaces').set(set).where('id', '=', id);
+    if (expected) {
+      if (!expected.location || !expected.worktreePath)
+        throw new AppError('conflict', 'Checkout unavailable.');
+      query = query
+        .where('project_id', '=', expected.projectId)
+        .where('worktree_path', '=', expected.worktreePath)
+        .where('location', '=', expected.location)
+        .where('branch', '=', expected.branch)
+        .where('name', '=', expected.name)
+        .where('status', '=', 'idle')
+        .where('archived_at', 'is', null);
+    }
+    const result = await query.executeTakeFirst();
+    if (expected && result.numUpdatedRows !== 1n)
+      throw new AppError('conflict', 'Archive target changed.');
     return this.getById(id);
   }
 }

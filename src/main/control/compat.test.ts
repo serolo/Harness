@@ -1,5 +1,12 @@
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import {
+  readFileSync,
+  writeFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -84,7 +91,9 @@ describe.skipIf(process.platform === 'win32')(
         }
         return method === 'workspace.list'
           ? { workspaces: [workspace] }
-          : workspace;
+          : method === 'workspace.archive'
+            ? { ...workspace, status: 'archived' }
+            : workspace;
       },
     );
     const chats = vi.fn(
@@ -657,6 +666,64 @@ describe.skipIf(process.platform === 'win32')(
       ).toMatchObject({ ok: true, data: workspace });
     });
 
+    it.each(['receipt', 'reservation', 'collision', 'current'])(
+      'checks durable archive provenance for %s across restart',
+      async (mode) => {
+        const { token } = (
+          await request('pair', { ...pair, scopes: ['archive', 'observe'] })
+        ).data!;
+        const ids = { projectId: 'p1', workspaceId: 'w1' };
+        const archive = (guard: boolean) =>
+          request(
+            'workspace.archive',
+            guard ? { ...ids, keepCheckout: true } : ids,
+            token,
+            'same-id',
+          );
+        expect(await archive(false)).toMatchObject({ ok: true });
+        server.close();
+        const file = join(dir, 'default.electron.json');
+        const state = JSON.parse(readFileSync(file, 'utf8'));
+        const entry = state.ledger[0];
+        expect(entry.archiveTarget).toEqual(ids);
+        // Older Desktop used the same two-field fingerprint, even for destructive archive.
+        if (mode !== 'current') delete entry.archiveTarget;
+        if (mode === 'reservation') delete entry.result;
+        if (mode === 'collision')
+          state.ledger.push({
+            ...entry,
+            key: entry.key.replace('workspace.archive', 'workspace.create'),
+            creationProjectId: 'p1',
+            result: workspace,
+          });
+        writeFileSync(file, JSON.stringify(state));
+        server = host();
+        await server.enable();
+        const watch = await request(
+          'operation.watch',
+          { operationId: 'same-id' },
+          token,
+        );
+        const unknown = { ok: false, error: { code: 'outcome_unknown' } };
+        expect
+          .soft(watch)
+          .toMatchObject(
+            mode === 'current'
+              ? { ok: true, data: { events: [{ status: 'archived' }] } }
+              : unknown,
+          );
+        for (const guard of [true, false])
+          expect
+            .soft(await archive(guard))
+            .toMatchObject(
+              mode === 'current'
+                ? { ok: true, data: { status: 'archived' } }
+                : unknown,
+            );
+        expect(workspaces).toHaveBeenCalledOnce();
+      },
+    );
+
     it('retries an archive denial with the same request ID after restart', async () => {
       const { token } = (
         await request('pair', { ...pair, scopes: ['archive'] })
@@ -676,12 +743,15 @@ describe.skipIf(process.platform === 'win32')(
       server.close();
       server = host();
       await server.enable();
-      expect(await archive()).toMatchObject({ ok: true, data: workspace });
+      expect(await archive()).toMatchObject({
+        ok: true,
+        data: { ...workspace, status: 'archived' },
+      });
       expect(workspaces).toHaveBeenCalledTimes(2);
     });
     it('retries a changed archive preview but retains uncertainty after mutation starts', async () => {
       const { token } = (
-        await request('pair', { ...pair, scopes: ['archive'] })
+        await request('pair', { ...pair, scopes: ['archive', 'observe'] })
       ).data!;
       const archive = () =>
         request(
@@ -716,7 +786,7 @@ describe.skipIf(process.platform === 'win32')(
       );
       expect(await archive()).toMatchObject({
         ok: false,
-        error: { code: 'execution_failed' },
+        error: { code: 'outcome_unknown' },
       });
       server.close();
       server = host();
@@ -724,6 +794,19 @@ describe.skipIf(process.platform === 'win32')(
       expect(await archive()).toMatchObject({
         ok: false,
         error: { code: 'outcome_unknown' },
+      });
+      expect(
+        await request(
+          'operation.watch',
+          { operationId: 'archive-race' },
+          token,
+        ),
+      ).toMatchObject({
+        ok: true,
+        data: {
+          done: true,
+          events: [{ status: 'outcome_unknown', workspaceId: 'w1' }],
+        },
       });
       expect(workspaces).toHaveBeenCalledTimes(2);
     });
@@ -771,7 +854,10 @@ describe.skipIf(process.platform === 'win32')(
           'retire',
         );
       expect(await create(12)).toMatchObject({ ok: true, data: workspace });
-      expect(await archive()).toMatchObject({ ok: true, data: workspace });
+      expect(await archive()).toMatchObject({
+        ok: true,
+        data: { ...workspace, status: 'archived' },
+      });
       server.close();
       server = host();
       await server.enable();
@@ -780,7 +866,10 @@ describe.skipIf(process.platform === 'win32')(
         ok: false,
         error: { code: 'conflict' },
       });
-      expect(await archive()).toMatchObject({ ok: true, data: workspace });
+      expect(await archive()).toMatchObject({
+        ok: true,
+        data: { ...workspace, status: 'archived' },
+      });
       expect(workspaces).toHaveBeenCalledTimes(2);
     });
 

@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -13,10 +14,16 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { AppContext } from '../context';
+import { HarnessSupervisor } from '../harness/supervisor';
+import { MockHarness } from '../harness/mock';
+import { TurnRecorder } from '../harness/turns';
+import { TurnsRepo } from '../db/repos/turns';
+import { EventsRepo } from '../db/repos/events';
 import { openDb } from '../db';
 import { ProjectSettingsRepo } from '../db/repos/projectSettings';
 import { ProjectsRepo } from '../db/repos/projects';
 import { WorkspacesRepo } from '../db/repos/workspaces';
+import { ProcessRegistry, ProcessRunner } from '../process';
 import { GitService } from '../git';
 import { setUserDataRoot } from '../paths';
 import { SettingsService } from '../settings';
@@ -53,9 +60,11 @@ function fixtureSocket(credential: () => string) {
 }
 
 const cli = process.env.HARNESS_TEST_CLI;
-it.runIf(cli && process.platform !== 'win32')(
-  'uses project Setup once through CLI and stdio MCP',
-  async () => {
+it
+  .runIf(cli && process.platform !== 'win32')
+  .each(['setup', 'archive-cli', 'archive-mcp'])(
+  'uses project Setup once through CLI and stdio MCP (%s)',
+  async (scenario) => {
     const home = mkdtempSync('/tmp/harness-setup-');
     setUserDataRoot(home);
     const db = openDb(join(home, 'test.db'));
@@ -70,16 +79,41 @@ it.runIf(cli && process.platform !== 'win32')(
       stages.push('Setup finished');
       return result;
     });
+    const registry = new ProcessRegistry();
+    const runs = new ProcessRunner(registry, async () => {});
+    const stop = vi.fn();
+    const acknowledge = vi.fn();
+    const git = new GitService();
     const workspaces = new WorkspaceManager({
       repos: { projects, workspaces: new WorkspacesRepo(db) },
-      git: new GitService(),
+      git,
       naming,
       ports,
       settings: new SettingsService(),
       runSetup: runner,
-      stopWorkspaceProcesses: vi.fn(),
+      stopWorkspaceProcesses: stop,
       emit: vi.fn(),
     });
+    const harness = new HarnessSupervisor({
+      recorder: new TurnRecorder({
+        turns: new TurnsRepo(db),
+        events: new EventsRepo(db),
+      }),
+      getWorkspace: (id) => workspaces.get(id),
+      setStatus: (id, status) => workspaces.setStatus(id, status),
+      emit: vi.fn(),
+      notifications: {
+        turnDone: vi.fn(),
+      } as unknown as AppContext['notifications'],
+    });
+    harness.register(
+      new MockHarness({
+        defaultDelayMs: 0,
+        script: () => [
+          { event: { kind: 'text', delta: 'streaming' }, delayMs: 30000 },
+        ],
+      }),
+    );
     const server = createControlServer({
       dir: join(home, '.harness', 'control'),
       approve,
@@ -87,13 +121,27 @@ it.runIf(cli && process.platform !== 'win32')(
         if (message) stages.push(message);
       },
       projects: async () => ({ projects: [] }),
-      workspaces: controlWorkspaces({ db, workspaces } as AppContext, vi.fn()),
+      snapshot: async () => ({}),
+      workspaces: controlWorkspaces(
+        {
+          db,
+          workspaces,
+          git,
+          process: runs,
+          harness,
+          notifications: { acknowledge },
+          metaHarness: { assertWorkspaceAvailable: vi.fn() },
+        } as unknown as AppContext,
+        vi.fn(),
+      ),
     });
     let token: string;
     const { handle, spy } = fixtureSocket(() => token);
     try {
       const repo = join(home, 'repo');
       await execa('git', ['init', '-b', 'main', repo]);
+      writeFileSync(join(repo, 'tracked'), 'original');
+      await execa('git', ['-C', repo, 'add', 'tracked']);
       await execa('git', [
         '-C',
         repo,
@@ -144,7 +192,11 @@ it.runIf(cli && process.platform !== 'win32')(
       });
       expect(denied.isError).toBe(true);
       expect(await workspaces.list(projectId)).toEqual([]);
-      const clientId = await pair(['workspace', 'setup']);
+      const clientId = await pair(
+        scenario === 'setup'
+          ? ['workspace', 'setup']
+          : ['workspace', 'archive', 'observe', 'setup'],
+      );
       const submit = async (
         transport: string,
         requestId: string,
@@ -185,6 +237,252 @@ it.runIf(cli && process.platform !== 'win32')(
         expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
         return creation.parse(result.structuredContent);
       };
+
+      if (scenario !== 'setup') {
+        const transport = scenario === 'archive-cli' ? 'cli' : 'mcp';
+        const config = { scripts: { setup: 'echo prepared >> marker' } };
+        await stored.save(projectId, config);
+        writeFileSync(join(repo, '.git', 'info', 'exclude'), 'marker\n');
+        const { workspaceId } = await submit(transport, 'original');
+        const path = (await workspaces.get(workspaceId))!.worktreePath!;
+        let requestId = 'archive-original';
+        const command = async (...args: string[]) => {
+          const { stdout } = await execa(
+            cli!,
+            ['--no-start', '--json', '--request-id', requestId, ...args],
+            { env, extendEnv: false, reject: false },
+          );
+          return JSON.parse(stdout);
+        };
+        const archive = async (target = workspaceId) => {
+          if (transport === 'cli') {
+            const reply = await command(
+              'workspace',
+              'archive',
+              target,
+              '--project',
+              projectId,
+            );
+            return reply.ok ? reply.data : reply;
+          }
+          return (
+            await client.callTool({
+              name: 'archive_workspace',
+              arguments: { projectId, workspaceId: target, requestId },
+            })
+          ).structuredContent;
+        };
+        const conflict = { error: { code: 'conflict' } };
+        const poll = async (status: string, target = workspaceId) => {
+          const page =
+            transport === 'cli'
+              ? (await command('operation', 'watch', '--operation', requestId))
+                  .data
+              : (
+                  await client.callTool({
+                    name: 'get_operation',
+                    arguments: { operationId: requestId },
+                  })
+                ).structuredContent;
+          expect(page).toMatchObject({
+            done: true,
+            events: [{ workspaceId: target, operationId: requestId, status }],
+          });
+        };
+        approve.mockClear();
+        writeFileSync(join(path, 'tracked'), 'changed');
+        expect(await archive()).toMatchObject(conflict);
+        await poll('failed');
+        writeFileSync(join(path, 'tracked'), 'original');
+        const extra = join(path, 'extra');
+        writeFileSync(extra, 'untracked');
+        expect(await archive()).toMatchObject(conflict);
+        rmSync(extra);
+        let finish!: (code: number | null) => void;
+        const exited = new Promise<number | null>((resolve) => {
+          finish = resolve;
+        });
+        await runs.start(
+          { workspaceId, cwd: path, name: 'fixture', command: 'sleep 1' },
+          { onLog: vi.fn(), onExit: finish },
+        );
+        expect(await archive()).toMatchObject(conflict);
+        expect(runs.listRunning(workspaceId)).toHaveLength(1);
+        expect(await exited).toBe(0);
+        const startTurn = async () => {
+          let started!: () => void;
+          const streaming = new Promise<void>((resolve) => {
+            started = resolve;
+          });
+          await harness.startTurn(
+            workspaceId,
+            {
+              workspaceDir: path,
+              prompt: 'fixture',
+              attachments: [],
+              mcpConfig: [],
+              permissionPolicy: {},
+            },
+            {
+              push: (event) => {
+                if (event.kind === 'text') started();
+              },
+              end: vi.fn(),
+              error: vi.fn(),
+            },
+            'claude_code',
+          );
+          await streaming;
+          await workspaces.setStatus(workspaceId, 'idle');
+          expect(harness.isActive(workspaceId)).toBe(true);
+          expect((await workspaces.get(workspaceId))?.status).toBe('idle');
+        };
+        const finishTurn = async () => {
+          await harness.interrupt(workspaceId);
+          await vi.waitFor(async () =>
+            expect((await workspaces.get(workspaceId))?.status).toBe(
+              'needs_attention',
+            ),
+          );
+          await workspaces.setStatus(workspaceId, 'idle');
+        };
+        await startTurn();
+        try {
+          expect(await archive()).toMatchObject(conflict);
+          expect(harness.isActive(workspaceId)).toBe(true);
+        } finally {
+          await finishTurn();
+        }
+        const child = {
+          id: 'observed',
+          workspaceId,
+          kind: 'run' as const,
+          stop: vi.fn(async () => {}),
+        };
+        registry.register(child);
+        expect(await archive()).toMatchObject(conflict);
+        expect(child.stop).not.toHaveBeenCalled();
+        registry.unregister(child.id);
+        let release!: () => void;
+        registry.register({
+          ...child,
+          stop: () =>
+            new Promise<void>((resolve) => {
+              release = resolve;
+            }),
+        });
+        const stopping = registry.stop(child.id);
+        try {
+          expect(await archive()).toMatchObject(conflict);
+        } finally {
+          release();
+          await stopping;
+        }
+        expect(await archive()).toMatchObject(conflict);
+        registry.unregister(child.id);
+        await stored.save(projectId, {
+          scripts: { archive: 'echo unsafe >> marker' },
+        });
+        expect(await archive()).toMatchObject(conflict);
+        await stored.save(projectId, config);
+        expect(approve).not.toHaveBeenCalled();
+        approve.mockResolvedValueOnce(false);
+        expect(await archive()).toMatchObject({ error: { code: 'denied' } });
+        const preview = approve.mock.calls[0]![0];
+        for (const field of [
+          projectId,
+          workspaceId,
+          'Checkout: KEEP',
+          'Changed files: 0',
+          'Archive script: none',
+          'Observed running processes: 0',
+        ])
+          expect(preview).toContain(field);
+        approve.mockImplementationOnce(async () => {
+          writeFileSync(extra, 'stale');
+          return true;
+        });
+        expect(await archive()).toMatchObject(conflict);
+        rmSync(extra);
+        approve.mockImplementationOnce(async () => {
+          registry.register(child);
+          return true;
+        });
+        expect(await archive()).toMatchObject(conflict);
+        registry.unregister(child.id);
+        approve.mockImplementationOnce(async () => {
+          await startTurn();
+          return true;
+        });
+        try {
+          expect(await archive()).toMatchObject(conflict);
+          expect(harness.isActive(workspaceId)).toBe(true);
+        } finally {
+          await finishTurn();
+        }
+        expect((await workspaces.get(workspaceId))?.status).toBe('idle');
+        const now = Date.now();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+        try {
+          approve.mockImplementationOnce(async () => {
+            clock.mockReturnValue(now + 60000);
+            return true;
+          });
+          expect(await archive()).toMatchObject(conflict);
+        } finally {
+          clock.mockRestore();
+        }
+        // Same path, branch, HEAD and contents, but a different root inode.
+        approve.mockImplementationOnce(async () => {
+          renameSync(path, path + '-saved');
+          mkdirSync(path);
+          for (const file of ['tracked', '.git', 'marker'])
+            writeFileSync(
+              join(path, file),
+              readFileSync(join(path + '-saved', file)),
+            );
+          return true;
+        });
+        expect(await archive()).toMatchObject(conflict);
+        renameSync(path, path + '-substitute');
+        renameSync(path + '-saved', path);
+        const result = await archive();
+        expect(result).toMatchObject({ workspaceId, status: 'archived' });
+        await poll('archived');
+        approve.mockClear();
+        expect(await archive()).toEqual(result);
+        expect(await archive('different')).toMatchObject(conflict);
+        expect(approve).not.toHaveBeenCalled();
+        expect((await workspaces.get(workspaceId))?.worktreePath).toBe(path);
+        expect(stop).not.toHaveBeenCalled();
+        expect(child.stop).not.toHaveBeenCalled();
+        const replacement = await submit(transport, 'replacement');
+        const next = (await workspaces.get(replacement.workspaceId))!
+          .worktreePath!;
+        expect(next).not.toBe(path);
+        for (const dir of [path, next])
+          expect(readFileSync(join(dir, 'marker'), 'utf8')).toBe('prepared\n');
+        expect(runner).toHaveBeenCalledTimes(2);
+
+        // Lose confirmation after the real DB write. Neither client may retry it.
+        requestId = 'archive-uncertain';
+        acknowledge.mockImplementationOnce(() => {
+          throw new Error('lost completion');
+        });
+        expect(await archive(replacement.workspaceId)).toMatchObject({
+          error: { code: 'outcome_unknown' },
+        });
+        await poll('outcome_unknown', replacement.workspaceId);
+        expect(await archive(replacement.workspaceId)).toMatchObject({
+          error: { code: 'outcome_unknown' },
+        });
+        expect(acknowledge).toHaveBeenCalledTimes(2);
+        expect((await workspaces.get(replacement.workspaceId))?.status).toBe(
+          'archived',
+        );
+        expect(stop).not.toHaveBeenCalled();
+        return;
+      }
 
       // Only the disposable key may auto-approve this synthetic repository.
       server.updateGrant({

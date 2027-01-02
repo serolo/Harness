@@ -1,5 +1,5 @@
-import { lstat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { lstat, realpath, readdir } from 'node:fs/promises';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type {
   CreateWorkspaceReq,
@@ -9,10 +9,11 @@ import type {
 import { AppError } from '@shared/errors';
 import type { WorkspaceJiraIssue } from '@shared/jira';
 import type { AppContext } from '../context';
-import { assertNoGitFilters, gitExeca, withRestrictedGit } from '../git';
+import { assertNoGitFilters, gitExeca, withLocalGit } from '../git';
 import { previewProjectSettings } from '../settings/projectStore';
 import { ProjectsRepo } from '../db/repos/projects';
-import { resolveCliPullRequest, settingsForProject } from '../ipc/register';
+import { resolveCliPullRequest } from '../ipc/register';
+import { isAppManagedWorktreePath } from '../workspace';
 import { resolveSetupSteps, runSetupSteps } from '../workspace/setupSteps';
 
 function summary(ws: Workspace) {
@@ -259,84 +260,170 @@ async function create(
   }
 }
 
-async function archiveSnapshot(
-  ctx: AppContext,
-  ws: Workspace,
-  allowSetup: boolean,
-) {
+function requireSafe(condition: unknown): asserts condition {
+  if (!condition)
+    throw new AppError('conflict', 'Cannot verify a clean, idle checkout.');
+}
+
+function requireIdle(ctx: AppContext, id: string) {
+  const registry = ctx.process.registry;
+  requireSafe(
+    !ctx.harness.hasWorkspacePendingCompletion(id) &&
+      !registry.list(id).length &&
+      !registry.hasUnresolvedStop(id) &&
+      !ctx.process.listRunning(id).length,
+  );
+}
+
+async function archiveSnapshot(ctx: AppContext, ws: Workspace) {
+  const path = ws.worktreePath;
+  requireSafe(
+    path &&
+      isAbsolute(path) &&
+      resolve(path) === path &&
+      ws.status === 'idle' &&
+      ws.archivedAt === null,
+  );
+  const project = await new ProjectsRepo(ctx.db).getById(ws.projectId);
+  requireSafe(project && isAbsolute(project.repoPath));
+  const linked = ws.location === 'worktree';
+  requireSafe(
+    linked
+      ? isAppManagedWorktreePath(project, path)
+      : ws.location === 'project' && path === project.repoPath,
+  );
   await ctx.metaHarness.assertWorkspaceAvailable(ws.id);
-  const { scripts } = await settingsForProject(ctx, ws.projectId);
-  if (scripts.archive !== undefined && !allowSetup) throw new Error('denied');
-  if (ws.worktreePath) await assertNoGitFilters(ws.worktreePath);
-  const preview = await ctx.workspaces.archivePreview(ws.id);
-  const processes = ctx.process.registry
-    .list(ws.id)
-    .map(({ id, kind }) => ({ id, kind }));
-  const files = [];
-  let identity: string | undefined;
-  if (
-    ws.worktreePath &&
-    (preview.willDeleteWorktree || preview.hasUncommittedChanges)
-  ) {
-    const root = await lstat(ws.worktreePath);
-    if (!root.isDirectory()) throw new Error('conflict');
-    // Porcelain v2 includes HEAD, branch, staged blob ids and unquoted paths.
-    // Expand untracked directories and disable rename pairing to make every
-    // affected pathname independently verifiable.
-    const { stdout } = await gitExeca(
+  requireIdle(ctx, ws.id);
+  const root = await lstat(path, { bigint: true });
+  const pointer = await lstat(join(path, '.git'), { bigint: true });
+  requireSafe(
+    root.isDirectory() && (linked ? pointer.isFile() : pointer.isDirectory()),
+  );
+  const canonical = await realpath(path);
+  const common = await realpath(join(project.repoPath, '.git'));
+  requireSafe((await lstat(join(project.repoPath, '.git'))).isDirectory());
+  const git = async (...args: string[]) => {
+    const { stdout, stderr } = await gitExeca(
       [
         '-C',
-        ws.worktreePath,
-        'status',
-        '--porcelain=v2',
-        '--branch',
-        '-z',
-        '--no-renames',
-        '--untracked-files=all',
-      ],
-      { maxBuffer: 1024 * 1024 },
-    );
-    if (stdout.includes('\uFFFD')) throw new Error('conflict');
-    identity = JSON.stringify([root.dev, root.ino, stdout]);
-    for (const record of stdout.split('\0')) {
-      if (!record || record.startsWith('# ')) continue;
-      const path = record.startsWith('? ')
-        ? record.slice(2)
-        : /^1 (?:[^ ]+ ){7}([\s\S]+)$/.exec(record)?.[1];
-      if (
-        !path ||
-        files.length >= 1000 ||
-        path.startsWith('/') ||
-        path.split('/').includes('..')
-      )
-        throw new Error('conflict');
-      const info = await lstat(join(ws.worktreePath, path), {
-        bigint: true,
-      }).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== 'ENOENT' || record.startsWith('? ')) throw error;
-        return null;
-      });
-      if (info?.isDirectory()) throw new Error('conflict');
-      files.push({
         path,
-        ino: info?.ino.toString(),
-        ctime: info?.ctimeNs.toString(),
-        size: info?.size.toString(),
-      });
+        '--no-optional-locks',
+        '-c',
+        'core.untrackedCache=false',
+        ...args,
+      ],
+      { maxBuffer: 1024 * 1024, timeout: 10000 },
+    );
+    requireSafe(!stderr && !stdout.includes('\uFFFD'));
+    return stdout;
+  };
+  const gitDir = await realpath(await git('rev-parse', '--absolute-git-dir'));
+  requireSafe(
+    (linked
+      ? dirname(gitDir) === join(common, 'worktrees')
+      : gitDir === common) &&
+      (await realpath(await git('rev-parse', '--show-toplevel'))) ===
+        canonical &&
+      (await realpath(
+        resolve(path, await git('rev-parse', '--git-common-dir')),
+      )) === common,
+  );
+  // Git can report a clean index while a merge or rebase is paused.
+  const busy = new Set([
+    'MERGE_HEAD',
+    'REBASE_HEAD',
+    'CHERRY_PICK_HEAD',
+    'REVERT_HEAD',
+    'BISECT_START',
+    'rebase-apply',
+    'rebase-merge',
+    'sequencer',
+    'index.lock',
+    'HEAD.lock',
+  ]);
+  requireSafe(!(await readdir(gitDir)).some((name) => busy.has(name)));
+  const owners = (await ctx.git.worktreeList(project.repoPath)).filter(
+    (w) => w.path === canonical,
+  );
+  requireSafe(owners.length === 1 && owners[0]!.branch === ws.branch);
+  const siblings = await ctx.workspaces.list(ws.projectId, true);
+  for (const other of siblings) {
+    if (other.id === ws.id || !other.worktreePath) continue;
+    const otherPath = await realpath(other.worktreePath).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+        return other.worktreePath;
+      },
+    );
+    if (otherPath === canonical) {
+      requireSafe(!linked && other.status === 'archived');
+      requireIdle(ctx, other.id);
     }
-    if (Boolean(files.length) !== preview.hasUncommittedChanges)
-      throw new Error('conflict');
   }
+  const settings = await previewProjectSettings(ctx.db, project, true);
+  requireSafe(settings.scripts.archive === undefined);
+  await assertNoGitFilters(path);
+  // Reject opaque index entries, including skip-worktree, assume-unchanged and submodules.
+  const index = await git('ls-files', '-v', '--stage', '-z');
+  requireSafe(
+    index
+      .split('\0')
+      .every(
+        (record) =>
+          !record || /^H (100644|100755|120000) [a-f0-9]+ 0\t/.test(record),
+      ),
+  );
+  const status = await git(
+    'status',
+    '--porcelain=v2',
+    '--branch',
+    '-z',
+    '--no-renames',
+    '--untracked-files=all',
+    '--ignore-submodules=none',
+  );
+  const records = status.split('\0');
+  requireSafe(
+    records.includes('# branch.oid ' + owners[0]!.head) &&
+      records.includes('# branch.head ' + ws.branch) &&
+      records.every((record) => !record || record.startsWith('# branch.')),
+  );
+  const admin = await lstat(gitDir, { bigint: true });
+  const finalProject = await new ProjectsRepo(ctx.db).getById(ws.projectId);
+  requireSafe(isDeepStrictEqual(project, finalProject));
+  const latest = await previewProjectSettings(ctx.db, project, true);
+  requireSafe(
+    latest.scripts.archive === undefined &&
+      latest.git.deleteWorktreeOnArchive ===
+        settings.git.deleteWorktreeOnArchive,
+  );
+  const finalRoot = await lstat(path, { bigint: true });
+  requireSafe(
+    root.dev === finalRoot.dev &&
+      root.ino === finalRoot.ino &&
+      (await realpath(path)) === canonical,
+  );
+
+  requireSafe(isDeepStrictEqual(ws, await ctx.workspaces.get(ws.id)));
+  await ctx.metaHarness.assertWorkspaceAvailable(ws.id);
+  requireIdle(ctx, ws.id);
   return {
-    identity,
-    workspace: summary(ws),
-    path: ws.worktreePath,
-    location: ws.location,
-    branch: ws.branch,
-    preview,
-    files,
-    processes,
-    archiveScript: scripts.archive,
+    ws,
+    project,
+    canonical,
+    gitDir,
+    common,
+    index,
+    status,
+    deletionSetting: settings.git.deleteWorktreeOnArchive,
+    identity: [
+      root.dev,
+      root.ino,
+      pointer.ino,
+      pointer.ctimeNs,
+      admin.dev,
+      admin.ino,
+    ],
   };
 }
 
@@ -388,68 +475,46 @@ export function controlWorkspaces(ctx: AppContext, open: (id: string) => void) {
       return summary(ws);
     }
     if (method !== 'workspace.archive') throw new Error('invalid_input');
-    return withRestrictedGit(async () => {
-      const snapshot = await archiveSnapshot(ctx, ws, allowSetup);
-      const { preview, files, processes } = snapshot;
-      check();
-      const expires = Date.now() + 60_000;
-      await approve(
-        [
-          `Archive ${JSON.stringify(ws.name)} (${id})?`,
-          `Checkout: ${ws.location ?? 'worktree'} — ${preview.willDeleteWorktree ? 'DELETE' : 'keep'}`,
-          `Changed files: ${preview.changedFileCount}`,
-          ...files
-            .slice(0, 12)
-            .map((f) => JSON.stringify(f.path).slice(0, 120)),
-          `Processes to stop: ${processes.length}`,
-          `Run archive script: ${snapshot.archiveScript !== undefined ? 'yes' : 'no'}`,
-        ].join('\n'),
-        { archiveScript: snapshot.archiveScript !== undefined },
-      );
-      check();
-      const current = await ctx.workspaces.get(id);
-      if (
-        !current ||
-        current.projectId !== projectId ||
-        JSON.stringify(snapshot) !==
-          JSON.stringify(await archiveSnapshot(ctx, current, allowSetup)) ||
-        Date.now() >= expires
-      )
-        throw new Error('conflict');
-      check();
-      beginMutation();
-      progress('Archiving workspace');
-      await ctx.workspaces.archive(id, undefined, {
-        check,
-        archiveScript: snapshot.archiveScript,
-        deleteWorktree: preview.willDeleteWorktree,
-        // The archive script and process shutdown may change the checkout.
-        // Recheck file identity and ownership before destructive removal.
-        beforeDelete: async () => {
-          const final = await ctx.workspaces.get(id);
-          if (
-            !final ||
-            final.projectId !== projectId ||
-            final.status === 'archived' ||
-            Date.now() >= expires
-          )
-            throw new Error('conflict');
-          const next = await archiveSnapshot(ctx, final, allowSetup);
-          if (
-            next.processes.length ||
-            next.identity !== snapshot.identity ||
-            next.path !== snapshot.path ||
-            next.location !== snapshot.location ||
-            next.branch !== snapshot.branch ||
-            JSON.stringify(next.preview) !== JSON.stringify(preview) ||
-            JSON.stringify(next.files) !== JSON.stringify(files)
-          )
-            throw new Error('conflict');
-          check();
-        },
+    const inspect = (target: Workspace) =>
+      withLocalGit(() => archiveSnapshot(ctx, target)).catch(() => {
+        throw new AppError(
+          'conflict',
+          'Cannot verify a clean, idle checkout. Inspect in Desktop.',
+        );
       });
-      ctx.notifications.acknowledge(id);
-      return { ...summary(ws), status: 'archived' };
+    const snapshot = await inspect(ws);
+    check();
+    const expires = Date.now() + 60_000;
+    const checkCommit = () => {
+      check();
+      requireSafe(Date.now() < expires);
+      requireIdle(ctx, id);
+    };
+    await approve(
+      [
+        'Archive ' + JSON.stringify(ws.name) + ' (' + id + ')?',
+        'Project: ' + projectId,
+        'Checkout: KEEP ' + JSON.stringify(snapshot.canonical),
+        'Branch: ' + JSON.stringify(ws.branch),
+        'Changed files: 0 (including untracked)',
+        'Archive script: none',
+        'Observed running processes: 0. No processes will be stopped. Detached processes are not tracked.',
+      ].join('\n'),
+      { archiveScript: false },
+    );
+    checkCommit();
+    await ctx.workspaces.archive(id, undefined, {
+      revalidate: async (current) => {
+        requireSafe(isDeepStrictEqual(ws, current));
+        requireSafe(isDeepStrictEqual(snapshot, await inspect(current)));
+      },
+      commit: () => {
+        checkCommit();
+        beginMutation();
+        checkCommit();
+      },
     });
+    ctx.notifications.acknowledge(id);
+    return { ...summary(ws), status: 'archived' };
   };
 }

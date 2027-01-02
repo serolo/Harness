@@ -93,7 +93,9 @@ const workspaceMethods = {
   'workspace.list': z.object({ projectId }).strict(),
   'workspace.get': selected,
   'workspace.open': selected,
-  'workspace.archive': selected,
+  'workspace.archive': selected.extend({
+    keepCheckout: z.literal(true).optional(),
+  }),
   'workspace.create': z
     .object({
       projectId,
@@ -166,6 +168,7 @@ const stateSchema = z.object({
     z.object({
       key: z.string(),
       fingerprint: z.string(),
+      archiveTarget: selected.optional(),
       creationProjectId: projectId.optional(),
       creationFailed: z.boolean().optional(),
       chatProjectId: projectId.optional(),
@@ -302,6 +305,11 @@ export function createControlServer(options: Options) {
     string,
     { projectId: string; runId: string; stage?: string }
   >();
+  // Unreserved failures remain retryable. Keep only bounded, client-local metadata.
+  const archives = new Map<
+    string,
+    { projectId: string; workspaceId: string; status: 'running' | 'failed' }
+  >();
   let batches: ReturnType<typeof createBatches> | undefined;
   const features = [
     ...(options.batches ? batchMethods : []),
@@ -346,6 +354,7 @@ export function createControlServer(options: Options) {
     generation++;
     monitor.clear();
     creating.clear();
+    archives.clear();
     stop?.();
     stop = undefined;
     const engine = batches;
@@ -620,7 +629,7 @@ export function createControlServer(options: Options) {
         if (changesMembership && client.revision >= Number.MAX_SAFE_INTEGER)
           reject('conflict');
         if (
-          (!reserved && !active()) ||
+          ((!reserved || method === 'workspace.archive') && !active()) ||
           (target && !client.projectIds.includes(target))
         )
           reject('denied');
@@ -642,14 +651,33 @@ export function createControlServer(options: Options) {
             : 'workspaceId' in watch
               ? 'workspace'
               : 'operation';
+        const archiveKey =
+          'operationId' in watch
+            ? [client.clientId, 'workspace.archive', watch.operationId].join(
+                '/',
+              )
+            : '';
+        const archiveEntry = archiveKey
+          ? state.ledger.find((row) => row.key === archiveKey)
+          : undefined;
+        // A legacy reservation may describe destructive teardown and can share
+        // its ID with creation. Never select a creation cursor in that case.
+        if (archiveEntry && !archiveEntry.archiveTarget) {
+          if (!client.scopes.includes('archive')) reject('denied');
+          reject('outcome_unknown');
+        }
+        const archived = archiveEntry?.archiveTarget;
+        const archiveAttempt = archives.get(archiveKey);
         const key =
-          'turnId' in watch
-            ? watch.turnId
-            : 'workspaceId' in watch
-              ? watch.workspaceId
-              : [client.clientId, 'workspace.create', watch.operationId].join(
-                  '/',
-                );
+          archived || archiveAttempt
+            ? archiveKey
+            : 'turnId' in watch
+              ? watch.turnId
+              : 'workspaceId' in watch
+                ? watch.workspaceId
+                : [client.clientId, 'workspace.create', watch.operationId].join(
+                    '/',
+                  );
         const result = await monitor.page(
           instanceId,
           scope,
@@ -659,6 +687,21 @@ export function createControlServer(options: Options) {
             checkActive();
             if ('operationId' in watch) {
               const entry = state.ledger.find((row) => row.key === key);
+              const archive = archived ?? archiveAttempt;
+              if (archive) {
+                if (!client.scopes.includes('archive')) reject('denied');
+                checkOwner(archive.projectId);
+                return {
+                  operationId: watch.operationId,
+                  workspaceId: archive.workspaceId,
+                  status:
+                    entry?.result &&
+                    'status' in entry.result &&
+                    entry.result.status === 'archived'
+                      ? 'archived'
+                      : (archiveAttempt?.status ?? 'outcome_unknown'),
+                };
+              }
               const live = creating.get(key);
               const owner = entry?.creationProjectId ?? live?.projectId;
               if (!owner) reject('not_found');
@@ -699,6 +742,7 @@ export function createControlServer(options: Options) {
       const allowSetup = client.scopes.includes('setup');
       const create = method === 'workspace.create';
       const archive = method === 'workspace.archive';
+      const archiveTarget = archive ? selected.strip().parse(ws) : undefined;
       // Only an explicit skip can be approved without resolving project settings.
       const setup =
         ws && 'setup' in ws && Array.isArray(ws.setup) ? ws.setup : undefined;
@@ -710,8 +754,24 @@ export function createControlServer(options: Options) {
         if (create && !allowSetup && !skipSetup) reject('denied');
       }
       const workspaceEffects = { projectId: ws?.projectId, setup };
+      // operation.watch has no method selector. Never alias creation and archive cursors.
+      const checkOperationId = () => {
+        if (!create && !archive) return;
+        const other = [
+          client.clientId,
+          create ? 'workspace.archive' : 'workspace.create',
+          requestId,
+        ].join('/');
+        if (
+          creating.has(other) ||
+          archives.has(other) ||
+          state.ledger.some((row) => row.key === other)
+        )
+          reject('conflict');
+      };
       const startCreation = () => {
         if (!create || !ws) return;
+        checkOperationId();
         // Recheck after async confirmation. Another request can win this ID.
         if (creating.has(key) || state.ledger.some((row) => row.key === key))
           reject('conflict');
@@ -799,6 +859,7 @@ export function createControlServer(options: Options) {
         }
         const result = workspace.parse(rawResult);
         if (
+          (archive && result.status !== 'archived') ||
           result.projectId !== ws.projectId ||
           ('workspaceId' in ws && result.workspaceId !== ws.workspaceId)
         )
@@ -872,7 +933,7 @@ export function createControlServer(options: Options) {
         return ok(data);
       }
       const fingerprint = createHmac('sha256', request.token)
-        .update(JSON.stringify(chat ?? ws ?? params))
+        .update(JSON.stringify(archiveTarget ?? chat ?? ws ?? params))
         .digest('hex');
       state.ledger = state.ledger.filter(
         (entry) => start - entry.at < 7 * 86400000,
@@ -880,6 +941,14 @@ export function createControlServer(options: Options) {
       const previous = state.ledger.find((entry) => entry.key === key);
       if (previous) {
         if (previous.fingerprint !== fingerprint) reject('conflict');
+        // Both accepted request shapes normalize to the old fingerprint.
+        // Only the durable target marker establishes keep-only semantics.
+        if (
+          archiveTarget &&
+          (previous.archiveTarget?.projectId !== archiveTarget.projectId ||
+            previous.archiveTarget.workspaceId !== archiveTarget.workspaceId)
+        )
+          reject('outcome_unknown');
         if (!previous.result) reject('outcome_unknown');
         if (
           chat &&
@@ -889,6 +958,9 @@ export function createControlServer(options: Options) {
           reject('denied');
         return ok(previous.result);
       }
+      checkOperationId();
+      if (archive && archives.get(key)?.status === 'running')
+        reject('conflict');
       if (create && creating.has(key)) reject('conflict');
       if (target && !ids.includes(target)) reject('denied');
       if (state.ledger.length >= 1024) reject('unavailable');
@@ -920,6 +992,7 @@ export function createControlServer(options: Options) {
           if (creating.get(key)?.runId !== runId) reject('conflict');
           entry.creationProjectId = ws?.projectId;
         }
+        if (archiveTarget) entry.archiveTarget = archiveTarget;
         state.ledger.push(entry);
         save();
       };
@@ -948,6 +1021,20 @@ export function createControlServer(options: Options) {
       reserved = !needsPreview;
       let result: Project | z.infer<typeof workspace>;
       if (ws) {
+        const attempt = archiveTarget
+          ? { ...archiveTarget, status: 'running' as 'running' | 'failed' }
+          : undefined;
+        if (attempt) {
+          if (archives.size >= 256) {
+            const expired = [...archives].find(
+              ([, v]) => v.status === 'failed',
+            );
+            if (!expired) reject('unavailable');
+            archives.delete(expired[0]);
+          }
+          monitor.resetOperation(key);
+          archives.set(key, attempt);
+        }
         try {
           const value = await dispatchWorkspace(
             entry,
@@ -956,9 +1043,17 @@ export function createControlServer(options: Options) {
           if ('workspaces' in value) reject('invalid_request');
           result = value;
         } catch (error) {
+          if (attempt && reserved) reject('outcome_unknown');
+          if (attempt) attempt.status = 'failed';
           if (create && reserved) entry.creationFailed = true;
           throw error;
         } finally {
+          if (
+            attempt &&
+            archives.get(key) === attempt &&
+            attempt.status === 'running'
+          )
+            archives.delete(key);
           if (creating.get(key)?.runId === runId) creating.delete(key);
           if (create) options.onStage?.({ runId, message: null });
         }

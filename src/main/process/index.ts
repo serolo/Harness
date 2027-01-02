@@ -25,8 +25,8 @@ import { treeKillEscalate } from './kill';
 
 /**
  * One tracked child process. The registry only needs an id, its owning workspace, a
- * kind (for diagnostics/filtering), an optional pid, and a `stop()` that terminates it
- * and resolves once gone. Owners (`ProcessRunner`, `PtyService`) construct these.
+ * kind (for diagnostics/filtering), an optional pid and a best-effort stop callback.
+ * Owners report observed exit separately through unregister().
  */
 export interface ProcessHandle {
   /** Allocated id (runId / ptyId) — unique across the registry. */
@@ -37,7 +37,7 @@ export interface ProcessHandle {
   kind: 'pty' | 'run' | 'setup' | 'agent';
   /** OS pid, when known (root of the tree `treeKillEscalate` targets). */
   pid?: number;
-  /** Terminate this process (and its tree); resolves once it is gone. Best-effort. */
+  /** Request termination. A signal or deadline can resolve this before exit. */
   stop(): Promise<void>;
 }
 
@@ -88,6 +88,8 @@ interface LiveRun {
   /** Root pid of the child tree (undefined only if the spawn never got a pid). */
   pid: number | undefined;
   startedAt: number;
+  /** Confirmed by the child exit event, independently of the stop deadline. */
+  exited: boolean;
   /** Guards {@link ProcessRunner.finalize} so the terminal path runs exactly once. */
   finalized: boolean;
   onExit: RunHandlers['onExit'];
@@ -107,14 +109,32 @@ export interface RunningRunInfo {
 export class ProcessRegistry {
   private readonly handles = new Map<string, ProcessHandle>();
 
+  // A stop callback can resolve after signalling or reaching a deadline.
+  // Retain only IDs until the owner reports exit (or setup sequence completion).
+  private readonly awaitingExit = new Map<string, string>();
+  hasUnresolvedStop(workspaceId: string): boolean {
+    for (const owner of this.awaitingExit.values())
+      if (owner === workspaceId) return true;
+    return false;
+  }
+
+  /** Preserve uncertainty when Desktop finalizes a run before child exit. */
+  markAwaitingExit(id: string): void {
+    const handle = this.handles.get(id);
+    if (!handle) return;
+    this.handles.delete(id);
+    this.awaitingExit.set(id, handle.workspaceId);
+  }
+
   /** Record a started process. */
   register(handle: ProcessHandle): void {
     this.handles.set(handle.id, handle);
   }
 
-  /** Forget a process that has exited (or is being stopped individually). Idempotent. */
+  /** Owner confirmation of exit or sequence completion. Idempotent. */
   unregister(id: string): void {
     this.handles.delete(id);
+    this.awaitingExit.delete(id);
   }
 
   /** All currently-tracked processes (optionally filtered by workspace). */
@@ -132,7 +152,7 @@ export class ProcessRegistry {
   async stop(id: string): Promise<void> {
     const handle = this.handles.get(id);
     if (!handle) return;
-    this.handles.delete(id);
+    this.markAwaitingExit(id);
     await handle.stop();
   }
 
@@ -143,8 +163,10 @@ export class ProcessRegistry {
    */
   async stopWorkspace(workspaceId: string): Promise<void> {
     const targets = this.list(workspaceId);
-    for (const h of targets) this.handles.delete(h.id);
-    const results = await Promise.allSettled(targets.map((h) => h.stop()));
+    for (const h of targets) this.markAwaitingExit(h.id);
+    const results = await Promise.allSettled(
+      targets.map(async (h) => h.stop()),
+    );
     this.logRejections('stopWorkspace', results);
   }
 
@@ -154,8 +176,10 @@ export class ProcessRegistry {
    */
   async killAll(): Promise<void> {
     const targets = [...this.handles.values()];
-    this.handles.clear();
-    const results = await Promise.allSettled(targets.map((h) => h.stop()));
+    for (const h of targets) this.markAwaitingExit(h.id);
+    const results = await Promise.allSettled(
+      targets.map(async (h) => h.stop()),
+    );
     this.logRejections('killAll', results);
   }
 
@@ -243,6 +267,7 @@ export class ProcessRunner {
       scriptName: spec.name,
       pid: cp.pid,
       startedAt,
+      exited: false,
       finalized: false,
       onExit: handlers.onExit,
     };
@@ -253,6 +278,11 @@ export class ProcessRunner {
       kind: 'run',
       pid: cp.pid,
       stop: () => this.stop(runId),
+    });
+
+    cp.once('exit', () => {
+      live.exited = true;
+      if (live.finalized) this.registry.unregister(runId);
     });
 
     // Overlay: workspace's first run → `running`.
@@ -278,7 +308,7 @@ export class ProcessRunner {
 
   /**
    * Stop a running script by id — tree-kill (SIGTERM→SIGKILL) its whole process group,
-   * then finalize. Resolves once the tree has exited. No-op if the run is already gone.
+   * then finalize. The stop deadline may precede actual exit.
    */
   async stop(runId: string): Promise<void> {
     const live = this.runs.get(runId);
@@ -320,7 +350,8 @@ export class ProcessRunner {
     if (!live || live.finalized) return;
     live.finalized = true;
     this.runs.delete(runId);
-    this.registry.unregister(runId);
+    if (live.exited || live.pid === undefined) this.registry.unregister(runId);
+    else this.registry.markAwaitingExit(runId);
 
     const durationMs = Date.now() - live.startedAt;
     try {

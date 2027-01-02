@@ -83,7 +83,7 @@ describe('Desktop approval decisions', () => {
           { ...target, archiveScript: false },
           now,
         ),
-      ).toBe('allow');
+      ).toBe(unreviewed);
       expect(
         decideApproval(
           key,
@@ -91,7 +91,7 @@ describe('Desktop approval decisions', () => {
           { ...target, archiveScript: true },
           now,
         ),
-      ).toBe(unreviewed);
+      ).toBe('deny');
       expect(decideApproval(key, 'project.clone', {}, now)).toBe(unreviewed);
     },
   );
@@ -122,7 +122,7 @@ describe('Desktop approval decisions', () => {
         { ...target, archiveScript: true },
         now,
       ),
-    ).toBe('allow');
+    ).toBe('deny');
     expect(decideApproval(key, 'project.clone', {}, now)).toBe('allow');
     expect(decideApproval(key, 'project.add', {}, now)).toBe('deny');
   });

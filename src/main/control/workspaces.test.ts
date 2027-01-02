@@ -9,7 +9,7 @@ import type { AppContext } from '../context';
 import { ProjectsRepo } from '../db/repos/projects';
 import { AppError } from '@shared/errors';
 import { preflightBatchCheckout, batchCheckoutWarnings } from './batchCheckout';
-import { gitExeca, withLocalGit } from '../git';
+import { GitService, gitExeca, withLocalGit } from '../git';
 import { controlWorkspaces } from './workspaces';
 
 vi.mock('electron', () => ({
@@ -35,6 +35,7 @@ const projectSettings = vi.hoisted(() =>
       run: [{ name: 'api', command: 'private-start' }],
     },
     env: { MARK: 'private-env' },
+    git: { deleteWorktreeOnArchive: true },
   })),
 );
 vi.mock('../settings/projectStore', () => ({
@@ -55,17 +56,18 @@ describe('external workspace operations', () => {
     branch: 'topic',
     location: 'worktree',
     status: 'idle',
+    archivedAt: null,
     worktreePath: null as string | null,
   };
   const sha = 'a'.repeat(40);
-  function host() {
+  function host(repoPath = '/demo') {
     vi.spyOn(ProjectsRepo.prototype, 'getById').mockResolvedValue({
       id: projectId,
       name: 'demo',
       originUrl: 'https://github.com/team/demo.git',
       directoryName: 'demo',
       defaultBranch: 'main',
-      repoPath: '/demo',
+      repoPath,
       createdAt: 1,
     });
     const issue = { key: 'EX-3', summary: 'trusted' };
@@ -80,6 +82,7 @@ describe('external workspace operations', () => {
     };
     const request = vi.fn(async () => ({ data: pull }));
     const git = {
+      worktreeList: new GitService().worktreeList,
       open: vi.fn(async () => ({
         originUrl: 'https://github.com/team/demo.git',
       })),
@@ -98,6 +101,7 @@ describe('external workspace operations', () => {
         },
       ),
       get: vi.fn(async () => workspace),
+      list: vi.fn(async () => []),
       archive: vi.fn(),
       setStatus: vi.fn(),
       archivePreview: vi.fn(async () => ({
@@ -112,8 +116,10 @@ describe('external workspace operations', () => {
       integrations: { github: async () => ({ request }) },
       jira,
       notifications: { acknowledge: vi.fn() },
+      harness: { hasWorkspacePendingCompletion: () => false },
       process: {
-        registry: { list: () => [{ id: 'term1', kind: 'terminal' }] },
+        registry: { list: () => [], hasUnresolvedStop: () => false },
+        listRunning: () => [],
       },
       metaHarness: { assertWorkspaceAvailable: vi.fn() },
     };
@@ -339,10 +345,22 @@ describe('external workspace operations', () => {
     expect(open).toHaveBeenCalledWith('w1');
   });
   it('refuses worktree-local filters before probing status or displaying archive approval', async () => {
-    const { run, workspaces, approve } = host();
     const root = mkdtempSync(join(tmpdir(), 'harness-cli-filter-'));
+    const { run, workspaces, approve } = host(root);
     try {
-      await execa('git', ['init', '-b', 'main', root]);
+      await execa('git', ['init', '-b', 'topic', root]);
+      await execa('git', [
+        '-C',
+        root,
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.com',
+        'commit',
+        '--allow-empty',
+        '-m',
+        'test',
+      ]);
       await execa('git', [
         '-C',
         root,
@@ -358,49 +376,40 @@ describe('external workspace operations', () => {
         'filter.example.clean',
         'cat',
       ]);
-      workspaces.get.mockResolvedValue({ ...workspace, worktreePath: root });
+      workspaces.get.mockResolvedValue({
+        ...workspace,
+        worktreePath: root,
+        location: 'project',
+      });
       await expect(run('archive', ids, false)).rejects.toMatchObject({
         code: 'conflict',
       });
       expect(workspaces.archivePreview).not.toHaveBeenCalled();
       expect(approve).not.toHaveBeenCalled();
+      await execa('git', [
+        '-C',
+        root,
+        'config',
+        '--worktree',
+        '--unset',
+        'filter.example.clean',
+      ]);
+      await run('archive', ids, false);
+      expect(approve).toHaveBeenCalledWith(
+        expect.stringContaining('Checkout: KEEP'),
+        { archiveScript: false },
+      );
     } finally {
       removeTestDirectory(root);
     }
   });
-  it('binds approval to dirty checkout state even if file count stays unchanged', async () => {
+  it('never offers archive for an unresolved checkout', async () => {
     const { run, workspaces, approve } = host();
-    const root = mkdtempSync(join(tmpdir(), 'harness-cli-dirty-'));
-    try {
-      workspaces.get.mockResolvedValue({ ...workspace, worktreePath: root });
-      await execa('git', ['init', '-b', 'main', root]);
-      mkdirSync(join(root, 'nested'));
-      const path = join(root, 'nested', 'dirty.txt');
-      writeFileSync(path, 'dirty');
-      approve.mockImplementationOnce(async () => {
-        writeFileSync(path, 'different');
-      });
-      await expect(run('archive', ids)).rejects.toThrow('conflict');
-      expect(approve).toHaveBeenCalledWith(
-        expect.stringContaining('dirty.txt'),
-        { archiveScript: false },
-      );
-      expect(workspaces.archive).not.toHaveBeenCalled();
-      approve.mockImplementationOnce(async () => {
-        await execa('git', [
-          '-C',
-          root,
-          'symbolic-ref',
-          'HEAD',
-          'refs/heads/changed',
-        ]);
-      });
-      await expect(run('archive', ids)).rejects.toThrow('conflict');
-      await run('archive', ids);
-      expect(workspaces.archive).toHaveBeenCalledTimes(1);
-    } finally {
-      removeTestDirectory(root);
-    }
+    await expect(run('archive', ids)).rejects.toMatchObject({
+      code: 'conflict',
+    });
+    expect(approve).not.toHaveBeenCalled();
+    expect(workspaces.archive).not.toHaveBeenCalled();
   });
 });
 

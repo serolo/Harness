@@ -310,6 +310,9 @@ async fn exchange(
         | Method::WorkspaceArchive => {
             let w = checked::<harness_protocol::Workspace>(data)?;
             validate_workspace(&request, &w)?;
+            if request.method == Method::WorkspaceArchive && w["status"] != "archived" {
+                return Err(invalid());
+            }
             Ok(w)
         }
         Method::ChatList

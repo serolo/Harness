@@ -170,6 +170,7 @@ export function withinScopes(
 
 export function allowedActions(scopes: readonly string[]): Action[] {
   return action.options.filter((item) => {
+    if (item === 'workspace.archive') return false;
     if (!scopes.includes(actionScope[item])) return false;
     if (item === 'run.start' || item === 'run.resume' || item === 'run.retry')
       return withinScopes(scopes, [
@@ -202,13 +203,6 @@ export function rememberableAction(
     case 'workspace.create':
       if (
         effects.setup?.length !== 0 ||
-        policy.actions.includes('workspace.setup')
-      )
-        return;
-      return method;
-    case 'workspace.archive':
-      if (
-        effects.archiveScript !== false ||
         policy.actions.includes('workspace.setup')
       )
         return;
@@ -265,8 +259,7 @@ export function decideApproval(
   if (method === 'workspace.create' && effects.setup?.length !== 0)
     required.push('workspace.setup');
   if (method === 'workspace.archive') {
-    if (typeof effects.archiveScript !== 'boolean') return 'deny';
-    if (effects.archiveScript) required.push('workspace.setup');
+    if (effects.archiveScript !== false) return 'deny';
   }
   if (batch && method !== 'run.cancel')
     required.push('workspace.create', 'chat.create', 'chat.send');
@@ -277,6 +270,9 @@ export function decideApproval(
   if (!parsed.success || !withinScopes(grant.scopes, parsed.data.actions))
     return 'deny';
   const policy = parsed.data;
+  // Persisted v1 automatic permissions cannot waive a target-specific preview.
+  if (method === 'workspace.archive')
+    return policy.mode === 'unattended' ? 'deny' : 'ask';
   if (required.every((a) => policy.actions.includes(a))) return 'allow';
   return policy.mode === 'unattended' ? 'deny' : 'ask';
 }

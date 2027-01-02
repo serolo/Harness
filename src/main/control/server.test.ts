@@ -492,7 +492,7 @@ describe.skipIf(process.platform === 'win32')(
         ]);
         const actions = ['workspace.archive', 'workspace.create'];
         trust(clientId, actions);
-        const archive = () => call('workspace.archive', ids, token);
+        const archive = () => call('workspace.archive', ids, token, 'archive');
         const create = () =>
           call(
             'workspace.create',
@@ -503,11 +503,10 @@ describe.skipIf(process.platform === 'win32')(
         expect(await create()).toMatchObject(denied);
         expect(mutate).not.toHaveBeenCalled();
         trust(clientId, [...actions, 'workspace.setup'], 'unattended', 1);
-        for (const send of [archive, create]) {
-          expect(await send()).toMatchObject({ ok: true });
-          expect(await send()).toMatchObject({ ok: true });
-        }
-        expect(mutate).toHaveBeenCalledTimes(2);
+        expect(await archive()).toMatchObject(denied);
+        expect(await create()).toMatchObject({ ok: true });
+        expect(await create()).toMatchObject({ ok: true });
+        expect(mutate).toHaveBeenCalledTimes(1);
         expect(approve).toHaveBeenCalledTimes(1);
         const profile = readFileSync(
           join(dir, 'default.electron.json'),
@@ -515,6 +514,62 @@ describe.skipIf(process.platform === 'win32')(
         );
         expect(profile).not.toContain('secret-script');
         expect(profile).not.toContain('private preview');
+      });
+      it('rejects archive if the peer abandons a custom grant prompt', async () => {
+        const dialog = pendingDialog();
+        const mutate = vi.fn();
+        const approve = vi.fn(async () => true);
+        let finished!: () => void;
+        const done = new Promise<void>((resolve) => {
+          finished = resolve;
+        });
+        server = createControlServer({
+          dir,
+          projects,
+          approve,
+          workspaces: async (
+            _m,
+            _p,
+            check,
+            preview,
+            _progress,
+            _setup,
+            _save,
+            begin,
+          ) => {
+            try {
+              await preview('retained', { archiveScript: false });
+              begin?.();
+              check();
+              mutate();
+              return { ...workspace, status: 'archived' };
+            } finally {
+              finished();
+            }
+          },
+        });
+        await server.enable();
+        const { token, clientId } = await grant(['archive']);
+        trust(clientId, ['workspace.archive'], 'custom');
+        approve.mockImplementationOnce(dialog.wait);
+        const socket = createConnection(join(dir, 'default.sock'));
+        socket.write(
+          JSON.stringify({
+            version: 1,
+            requestId: 'lost',
+            method: 'workspace.archive',
+            params: ids,
+            token,
+          }) + '\n',
+        );
+        await dialog.shown;
+        await new Promise<void>((resolve) => {
+          socket.once('close', () => resolve());
+          socket.end();
+        });
+        dialog.release(true);
+        await done;
+        expect(mutate).not.toHaveBeenCalled();
       });
       it.each(['edit', 'expire', 'revoke', 'expand'])(
         'ignores late approval after %s during archive preview',

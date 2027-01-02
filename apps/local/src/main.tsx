@@ -492,6 +492,23 @@ export function App() {
     return () => document.removeEventListener('keydown', shortcut);
   }, [busy, action, state, running]);
   const open = () => void update(api.pick);
+  const welcome = (
+    <div className="empty welcome">
+      <div className="mark">
+        <FolderGit2 size={43} strokeWidth={1.5} />
+      </div>
+      <h2>{current ? 'Repository unavailable' : 'Open a local repository'}</h2>
+      <p>
+        {current
+          ? 'The folder may have moved or changed. Choose its location again to restore access.'
+          : 'Choose a Git repository to start Claude Code or Codex, browse files and edit code.'}
+      </p>
+      <button className="primary" disabled={locked} onClick={open}>
+        <FolderOpen size={16} />
+        {current ? 'Choose repository' : 'Choose folder'}
+      </button>
+    </div>
+  );
   return (
     <div className="shell" data-theme={useTheme(state?.settings.theme)}>
       <aside>
@@ -611,7 +628,7 @@ export function App() {
         {needsRefresh && !action && !error && (
           <Warning text="Workspace information may be out of date. Refresh before forgetting a repository." />
         )}
-        {current && workspace && state && (current.available || running) ? (
+        {current && workspace && state ? (
           <Agents
             key={current.id}
             project={current}
@@ -621,7 +638,9 @@ export function App() {
             onRunning={setRunning}
             onFiles={() => setFileRevision((n) => n + 1)}
           >
-            {!current.available || (tree && (!tree.ready || !tree.path)) ? (
+            {!current.available ? (
+              welcome
+            ) : tree && (!tree.ready || !tree.path) ? (
               <Warning text="Cannot verify this worktree. Check its location and branch, refresh or select another workspace." />
             ) : (
               <Explorer
@@ -644,23 +663,7 @@ export function App() {
               : 'Refresh to reload saved repositories.'}
           </div>
         ) : (
-          <div className="empty welcome">
-            <div className="mark">
-              <FolderGit2 size={43} strokeWidth={1.5} />
-            </div>
-            <h2>
-              {current ? 'Repository unavailable' : 'Open a local repository'}
-            </h2>
-            <p>
-              {current
-                ? 'The folder may have moved or changed. Choose its location again to restore access.'
-                : 'Choose a Git repository to start Claude Code or Codex, browse files and edit code.'}
-            </p>
-            <button className="primary" disabled={busy} onClick={open}>
-              <FolderOpen size={16} />
-              {current ? 'Choose repository' : 'Choose folder'}
-            </button>
-          </div>
+          welcome
         )}
       </main>
       {session && state && (

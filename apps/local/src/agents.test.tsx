@@ -33,6 +33,7 @@ const terminals = vi.hoisted(() => ({
   input: [] as Array<(data: string) => void>,
   resize: [] as Array<(size: { cols: number; rows: number }) => void>,
   output: vi.fn(),
+  dispose: vi.fn(),
 }));
 vi.mock('@xterm/addon-fit', () => ({
   FitAddon: class {
@@ -45,9 +46,14 @@ vi.mock('@xterm/xterm', () => ({
     rows = 24;
     parser = { registerOscHandler: () => ({ dispose() {} }) };
     loadAddon() {}
-    open() {}
+    opened = false;
+    open() {
+      this.opened = true;
+    }
     focus() {}
-    dispose() {}
+    dispose() {
+      if (this.opened) terminals.dispose();
+    }
     onData(send: (data: string) => void) {
       terminals.input.push(send);
       return { dispose() {} };
@@ -386,3 +392,91 @@ it('refreshes changes when a background agent exits', async () => {
   expect(await screen.findByText('agent.txt')).toBeTruthy();
   expect(backend.changes).toHaveBeenLastCalledWith(project.id, workspace.id);
 });
+
+it('retains the prior terminal and exit status on rejected restart', async () => {
+  backend.readAgent.mockResolvedValueOnce({ bytes: [65], exit: 7 });
+  mount();
+  click('Codex');
+  click('Start Codex');
+  await screen.findByText('Exit code 7');
+  backend.startAgent.mockRejectedValueOnce('Two sessions are already active.');
+  click('Start Codex');
+  await screen.findByText(/Two sessions/);
+  expect(screen.getByRole('status').textContent).toBe('Exit code 7');
+  expect(terminals.dispose).not.toHaveBeenCalled();
+  click('Start Codex');
+  await screen.findByRole('button', { name: 'Stop Codex' });
+  expect(terminals.dispose).toHaveBeenCalledTimes(1);
+});
+
+it('retains the last stopped session until the checkout is restored', async () => {
+  const snapshot = (available: boolean) => ({
+    projects: [{ ...project, available }],
+    selected: project.id,
+    settings: { theme: 'dark' as const, fontSize: 13, wrap: false },
+  });
+  backend.state
+    .mockResolvedValueOnce(snapshot(true))
+    .mockResolvedValueOnce(snapshot(false))
+    .mockResolvedValue(snapshot(true));
+  backend.list.mockResolvedValue([]);
+  render(<App />);
+  await screen.findByText('Codex');
+  await launch('Codex');
+  click('Refresh');
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Stop Codex in Docs' }),
+  );
+  await screen.findByText('Edits save to disk');
+  expect(screen.queryByRole('button', { name: 'Codex' })).toBeNull();
+  click('Refresh');
+  fireEvent.click(await screen.findByRole('button', { name: 'Codex' }));
+  expect(screen.getByRole('status').textContent).toBe('Stop requested');
+  expect(terminals.dispose).not.toHaveBeenCalled();
+});
+
+it.each([true, false])(
+  'refreshes Changes on another workspace exit only for a shared checkout (%s)',
+  async (shared) => {
+    const other = {
+      ...workspace,
+      id: 'other',
+      name: 'Other',
+      worktree: shared
+        ? undefined
+        : { branch: 'other', base: 'main', path: '/trees/other', ready: true },
+    };
+    const view = (item: typeof workspace) => (
+      <Agents
+        project={{
+          ...project,
+          activeWorkspace: item.id,
+          workspaces: [workspace, other],
+        }}
+        workspace={item}
+        busy={false}
+        onRunning={vi.fn()}
+        onFiles={vi.fn()}
+      >
+        files
+      </Agents>
+    );
+    let finish!: () => void;
+    backend.readAgent.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve({ bytes: [], exit: 0 });
+      }),
+    );
+    backend.changes.mockResolvedValue([]);
+    const { rerender } = render(view(workspace));
+    await launch('Codex');
+    rerender(view(other));
+    click('Changes');
+    await screen.findByText('No changes.');
+    finish();
+    await screen.findByText('Exit code 0');
+    expect(backend.changes.mock.calls).toEqual(
+      Array(shared ? 2 : 1).fill([project.id, other.id]),
+    );
+  },
+);

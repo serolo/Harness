@@ -62,6 +62,7 @@ function AgentPanel({
   }, [visible]);
   const host = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal>();
+  const [starting, setStarting] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState('');
   const [ended, setEnded] = useState('');
@@ -73,7 +74,7 @@ function AgentPanel({
     activity(key, true);
     setError('');
     setUnknown(false);
-    setEnded('');
+    setStarting(true);
     setAttempt((n) => n + 1);
   }
 
@@ -81,11 +82,15 @@ function AgentPanel({
     if (visible && !ended) terminal.current?.focus();
   }, [visible, ended]);
 
+  // An ended terminal outlives its launch effect, including failed retries.
+  useEffect(() => () => terminal.current?.dispose(), []);
+
   // Keep the same xterm and poller across view changes. Only an explicit
   // stop, terminal completion or native document/quit handling ends the PTY.
   useEffect(() => {
     if (!attempt) return;
     const element = host.current!;
+    const previous = terminal.current;
     let disposed = false;
     let session: AgentSession | undefined;
     let timer: number | undefined;
@@ -162,23 +167,25 @@ function AgentPanel({
           },
           linkHandler: { activate: () => {} },
         });
-        terminal.current = term;
         // Never delegate clipboard access or URL activation to CLI output.
         term.parser.registerOscHandler(52, () => true);
         term.parser.registerOscHandler(8, () => true);
         const fit = new FitAddon();
         term.loadAddon(fit);
-        term.open(element);
+
         const layout = () => {
           if (element.clientWidth && element.clientHeight) fit.fit();
         };
-        layout();
+        if (!previous) {
+          term.open(element);
+          layout();
+        }
         const started = await api.startAgent(
           id,
           workspace,
           provider,
-          term.cols,
-          term.rows,
+          previous?.cols ?? term.cols,
+          previous?.rows ?? term.rows,
         );
         if (disposed) return;
         if (
@@ -192,6 +199,13 @@ function AgentPanel({
           );
         }
         session = started;
+        setStarting(false);
+        setEnded('');
+        if (previous) {
+          previous.dispose();
+          term.open(element);
+        }
+        terminal.current = term;
         // Preserve input ordering for large pastes. A 16K UTF-16 slice
         // stays below the broker's 64 KiB UTF-8 request limit.
         let writes = Promise.resolve();
@@ -215,6 +229,7 @@ function AgentPanel({
           if (session && !disposed)
             void api.resizeAgent(session, cols, rows).catch(report);
         });
+        if (previous) layout();
         observer = new ResizeObserver(layout);
         observer.observe(element);
         setStop(() => () => void stopSession());
@@ -222,11 +237,14 @@ function AgentPanel({
         void poll();
       } catch (reason) {
         if (disposed) return;
+        setStarting(false);
         setError(message(reason));
         if (session) await stopSession();
         else {
-          finish('');
-          setAttempt(0);
+          term?.dispose();
+          term = undefined;
+          activity(key, false);
+          if (!previous) setAttempt(0);
         }
       }
     }
@@ -235,8 +253,7 @@ function AgentPanel({
       disposed = true;
       window.clearTimeout(timer);
       observer?.disconnect();
-      terminal.current = undefined;
-      term?.dispose();
+      if (term !== terminal.current) term?.dispose();
     };
   }, [attempt, id, workspace, provider, activity, key]);
 
@@ -292,7 +309,11 @@ function AgentPanel({
                       : 'Starting…')}
             </span>
             {ended ? (
-              <button className="right" disabled={busy} onClick={launch}>
+              <button
+                className="right"
+                disabled={busy || starting}
+                onClick={launch}
+              >
                 <Play size={14} /> Start {name}
               </button>
             ) : stop ? (
@@ -397,8 +418,17 @@ export function Agents({
   }
   const [sessions, setSessions] = useState<Record<string, boolean>>({});
   const [closing, setClosing] = useState(false);
-  const active = (provider: Provider) =>
-    sessions[workspace.id + ':' + provider];
+  const active = (item: Workspace, provider: Provider) =>
+    sessions[item.id + ':' + provider];
+  // Browsing workspaces share the project's verified root. Each linked
+  // worktree has its own checkout, even when branches have identical content.
+  const checkoutAgents = project.workspaces.reduce((count, item) => {
+    if (item.id !== workspace.id && (item.worktree || workspace.worktree))
+      return count;
+    return (
+      count + providers.filter((provider) => active(item, provider)).length
+    );
+  }, 0);
   const running = Object.values(sessions).some(Boolean);
   const activity = useCallback((key: string, live: boolean) => {
     setSessions((previous) => ({ ...previous, [key]: live }));
@@ -442,7 +472,7 @@ export function Agents({
               onClick={() => setTab(provider)}
             >
               <TerminalSquare size={15} /> {names[provider]}
-              {active(provider) && (
+              {active(workspace, provider) && (
                 <span className="agent-dot" title="Active session" />
               )}
             </button>
@@ -463,7 +493,7 @@ export function Agents({
           id={context.project.id}
           workspace={context.workspace.id}
           revision={revision}
-          agents={providers.filter(active).length}
+          agents={checkoutAgents}
         />
       )}
       <div className="agent-files" hidden={!!ready && tab !== 'files'}>

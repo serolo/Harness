@@ -27,6 +27,7 @@ export function desktopControl(
   getApprovalWindow: () => BrowserWindow | undefined,
   workspaceOptions: Pick<
     Parameters<typeof createControlServer>[0],
+    | 'setup'
     | 'workspaces'
     | 'onStage'
     | 'chats'

@@ -13,6 +13,20 @@ pub enum Workspace {
     Get(Target),
     /// Create a workspace and wait for checkout and selected setup steps
     Create(Create),
+    /// Run configured Setup in an existing workspace with Desktop approval
+    #[command(alias = "run-setup")]
+    Setup {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long, conflicts_with = "setup")]
+        default: bool,
+        /// Saved startup names in order after project Setup
+        #[arg(long)]
+        setup: Vec<String>,
+        /// Wait for the last named step on IPv4 loopback
+        #[arg(long, requires="setup", value_parser=clap::value_parser!(u16).range(1024..))]
+        ready_port: Option<u16>,
+    },
     /// Navigate Desktop to this workspace
     Open(Target),
     /// Ask Desktop to preview and confirm archival
@@ -71,6 +85,24 @@ impl Workspace {
             Self::Get(t) => (Method::WorkspaceGet, target(t)),
             Self::Open(t) => (Method::WorkspaceOpen, target(t)),
             Self::Archive(t) => (Method::WorkspaceArchive, target(t)),
+            Self::Setup {
+                target: t,
+                default,
+                setup,
+                ready_port,
+            } => {
+                let mut p = target(t);
+                if default {
+                    p["default"] = json!(true);
+                }
+                if !setup.is_empty() {
+                    p["setup"] = json!(setup);
+                }
+                if let Some(port) = ready_port {
+                    p["readyPort"] = json!(port);
+                }
+                (Method::WorkspaceSetup, p)
+            }
             Self::Create(c) => {
                 let mut p = json!({"projectId":c.project});
                 for (key, value) in [

@@ -31,6 +31,28 @@ const custom = {
 const unattended = { ...custom, mode: 'unattended' } as const;
 
 describe('Desktop approval decisions', () => {
+  it('never auto-approves existing checkout Setup', () => {
+    const trusted = { ...custom, actions: ['workspace.setup'] as const };
+    expect(
+      decideApproval(
+        { ...grant, policy: trusted },
+        'workspace.setup',
+        target,
+        now,
+      ),
+    ).toBe('ask');
+    expect(
+      decideApproval(
+        { ...grant, policy: { ...trusted, mode: 'unattended' } },
+        'workspace.setup',
+        target,
+        now,
+      ),
+    ).toBe('deny');
+    expect(
+      decideApproval(grant, 'workspace.setup', { projectId: 'other' }, now),
+    ).toBe('deny');
+  });
   it('keeps legacy and explicit ask keys interactive for writes only', () => {
     for (const key of [
       grant,

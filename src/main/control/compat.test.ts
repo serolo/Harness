@@ -1,3 +1,4 @@
+import type * as CryptoModule from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { createConnection } from 'node:net';
@@ -14,12 +15,19 @@ type Reply = {
   data?: {
     token: string;
     clientId: string;
+    operationId: string;
     paired: boolean;
     host: string;
     scopes?: string[];
   };
   error?: { code: string };
 };
+
+const forcedId = vi.hoisted(() => ({ value: '' }));
+vi.mock('node:crypto', async (importOriginal) => {
+  const crypto = await importOriginal<typeof CryptoModule>();
+  return { ...crypto, randomUUID: () => forcedId.value || crypto.randomUUID() };
+});
 
 const project = { projectId: 'p1', name: 'Demo' };
 const pair = {
@@ -156,6 +164,127 @@ describe.skipIf(process.platform === 'win32')(
         },
       });
     }
+    it('prevents creation from shadowing a setup operation for the same grant', async () => {
+      server.close();
+      server = createControlServer({
+        dir,
+        projects,
+        approve,
+        workspaces,
+        snapshot: async () => ({}),
+        setup: async (_input, _check, confirm, admit) => {
+          await confirm('fixture');
+          admit([])('succeeded', []);
+          return { completion: Promise.resolve() };
+        },
+      });
+      await server.enable();
+      const grant = { ...pair, scopes: ['setup', 'observe', 'workspace'] };
+      const token = (await request('pair', grant)).data!.token;
+      const peer = (await request('pair', grant)).data!.token;
+      const setup = () =>
+        request(
+          'workspace.setup',
+          { projectId: 'p1', workspaceId: 'w2' },
+          token,
+          'prepare',
+        );
+      const first = await setup();
+      const operationId = first.data!.operationId;
+      const create = (key: string) =>
+        request(
+          'workspace.create',
+          { projectId: 'p1', base: 'main', setup: [] },
+          key,
+          operationId,
+        );
+      await expect(create(token)).resolves.toMatchObject({
+        error: { code: 'conflict' },
+      });
+      expect(workspaces).not.toHaveBeenCalled();
+      expect(await setup()).toEqual(first);
+      expect(await create(peer)).toMatchObject({ ok: true });
+      expect(await create(peer)).toMatchObject({ ok: true });
+      expect(workspaces).toHaveBeenCalledOnce();
+      for (const [key, workspaceId] of [
+        [token, 'w2'],
+        [peer, 'w1'],
+      ])
+        expect(
+          await request('operation.watch', { operationId }, key),
+        ).toMatchObject({ data: { events: [{ workspaceId }] } });
+    });
+    it('reserves creation IDs during preview and after durable admission against generated setup IDs', async () => {
+      server.close();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const live = vi.fn();
+      server = createControlServer({
+        dir,
+        projects,
+        approve,
+        snapshot: async () => ({}),
+        workspaces: async (
+          _method,
+          _params,
+          _check,
+          confirm,
+          _progress,
+          _allow,
+          _save,
+          begin,
+        ) => {
+          await confirm('preview');
+          live();
+          await gate;
+          begin!();
+          return workspace;
+        },
+        setup: async (_input, _check, confirm, admit) => {
+          await confirm('fixture');
+          admit([])('succeeded', []);
+          return { completion: Promise.resolve() };
+        },
+      });
+      await server.enable();
+      const token = (
+        await request('pair', {
+          ...pair,
+          scopes: ['workspace', 'setup', 'observe'],
+        })
+      ).data!.token;
+      const id = '57da17e9-8156-4ed0-b5bb-94e3755931bf';
+      const creation = request(
+        'workspace.create',
+        { projectId: 'p1', base: 'main' },
+        token,
+        id,
+      );
+      const setup = () =>
+        request(
+          'workspace.setup',
+          { projectId: 'p1', workspaceId: 'w2' },
+          token,
+          'prepare',
+        );
+      try {
+        await vi.waitFor(() => expect(live).toHaveBeenCalledOnce());
+        forcedId.value = id;
+        expect(await setup()).toMatchObject({ error: { code: 'conflict' } });
+        release();
+        expect(await creation).toMatchObject({ ok: true });
+        expect(await setup()).toMatchObject({ error: { code: 'conflict' } });
+        expect(
+          await request('operation.watch', { operationId: id }, token),
+        ).toMatchObject({ data: { events: [{ workspaceId: 'w1' }] } });
+      } finally {
+        forcedId.value = '';
+        release();
+        await creation;
+      }
+    });
     it('keeps creation observation private to the paired creator', async () => {
       const grants = { ...pair, scopes: ['workspace', 'observe'] };
       const { token } = (await request('pair', grants)).data!;

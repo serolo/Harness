@@ -246,6 +246,33 @@
           "minLength": 1,
           "maxLength": 128
         },
+        "steps": {
+          "type": "array",
+          "maxItems": 13,
+          "items": {
+            "type": "object",
+            "required": ["status"],
+            "properties": {
+              "status": {
+                "enum": [
+                  "pending",
+                  "running",
+                  "succeeded",
+                  "failed",
+                  "skipped",
+                  "unknown"
+                ]
+              },
+              "exitCode": { "type": ["integer", "null"] },
+              "portOpen": {
+                "type": "integer",
+                "minimum": 1024,
+                "maximum": 65535
+              }
+            },
+            "additionalProperties": false
+          }
+        },
         "stage": {
           "type": "string",
           "minLength": 1,
@@ -426,6 +453,17 @@
         },
         "data": {
           "oneOf": [
+            {
+              "type": "object",
+              "required": ["operationId"],
+              "properties": {
+                "operationId": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+                }
+              },
+              "additionalProperties": false
+            },
             {
               "type": "object",
               "required": [

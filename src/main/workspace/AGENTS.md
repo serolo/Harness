@@ -73,3 +73,11 @@ itself and reject symlink mode `120000` even when the nested configuration path
 is absent. Git does not traverse symlinks during tree inspection.
 The checked-out filesystem and its ancestors
 must still pass the Codex policy before creating a chat or running the provider.
+
+For existing-workspace control Setup, reserve the grant's request ID only after live approval and revalidation. Hold the main-only setup claim across lifecycle work and named steps. Only the owning sequence can start scripts during that claim. Recheck the approved settings and Git identity before each launch. Report ordered outcomes only. A loopback connection cannot establish ownership. After a restart report unfinished work as unknown and never resume automatically.
+
+Check live checkout ownership across projects at preview and immediately before admission. Use directory identity as well as the workspace ID for lifecycle claims. Restore must check ownership even when the archived checkout was retained. Keep Setup IDs and creation request IDs unique within the granting client's operation watch namespace, including approved creations still awaiting durable admission.
+
+A registered project may itself be a linked worktree. Compare canonical Git common directories returned by bounded local Git queries for the project and selected checkout. Keep the worktree registration, root and HEAD checks independent of that comparison.
+
+Reserve the creation destination and check live ownership before Git populates it, including when an existing workspace directory has disappeared. Add the new directory identity to the reservation after checkout. Recheck ownership inside the persistence cleanup boundary. Signal termination has no numeric exit code and marks a newly created workspace as needing attention.

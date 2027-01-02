@@ -239,8 +239,7 @@ export function decideApproval(
   if (
     !isGrantActive(grant, now) ||
     !Object.hasOwn(methodScope, method) ||
-    method === 'project.expand' ||
-    method === 'workspace.setup'
+    method === 'project.expand'
   )
     return 'deny';
   const scope = methodScope[method as keyof typeof methodScope];
@@ -277,6 +276,9 @@ export function decideApproval(
   if (!parsed.success || !withinScopes(grant.scopes, parsed.data.actions))
     return 'deny';
   const policy = parsed.data;
+  // Existing-checkout Setup always needs a fresh target-specific decision.
+  if (method === 'workspace.setup')
+    return policy.mode === 'unattended' ? 'deny' : 'ask';
   if (required.every((a) => policy.actions.includes(a))) return 'allow';
   return policy.mode === 'unattended' ? 'deny' : 'ask';
 }

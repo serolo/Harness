@@ -32,12 +32,30 @@ export const watchMethods = {
   'operation.watch': z.object({ operationId: id, cursor }).strict(),
 };
 const count = z.number().int().nonnegative();
+export const setupStatus = z.enum([
+  'pending',
+  'running',
+  'succeeded',
+  'failed',
+  'skipped',
+  'unknown',
+]);
+export const setupSteps = z
+  .array(
+    z.object({
+      status: setupStatus,
+      exitCode: z.number().int().nullable().optional(),
+      portOpen: z.number().int().min(1024).max(65535).optional(),
+    }),
+  )
+  .max(13);
 const payload = z.object({
   workspaceId: id.optional(),
   turnId: id.optional(),
   chatId: id.optional(),
   operationId: id.optional(),
   status: id.optional(),
+  steps: setupSteps.optional(),
   stage: z.string().max(160).optional(),
   questionId: z.string().max(180).optional(),
   usage: z
@@ -111,11 +129,15 @@ export class Monitor {
     // Concurrent readers can finish out of order. A stale running read
     // cannot supersede a durable terminal result.
     const snapshot =
-      fresh.status === 'running' && stream.terminal ? stream.terminal : fresh;
+      (fresh.status === 'running' || fresh.status === 'pending') &&
+      stream.terminal
+        ? stream.terminal
+        : fresh;
     const pos = (n: number) => stream.epoch + ':' + n;
     const seq = Number(after?.split(':')[1]);
     const done =
       scope !== 'workspace' &&
+      snapshot.status !== 'pending' &&
       snapshot.status !== 'running' &&
       snapshot.status !== 'accepted';
     const fingerprint = JSON.stringify(snapshot);

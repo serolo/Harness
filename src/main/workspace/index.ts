@@ -37,12 +37,13 @@ import type {
 } from '@shared/ipc';
 
 import { legacyWorktreePath, worktreesDir } from '../paths';
+import { acquireSetupClaim, withSetupClaim } from './setupClaim';
 import { buildEnv } from '../process/env';
 import { withLoginPath } from '../process/withLoginPath';
 import { prepareFolderReuse, saveDependencySnapshot } from './folderReuse';
 import type { GitService, GitStatus } from '../git';
 import { assertNoGitFilters, gitExeca, withRestrictedGit } from '../git';
-import type { ProjectsRepo } from '../db/repos/projects';
+import type { ProjectsRepo, StoredProject } from '../db/repos/projects';
 import type { WorkspacesRepo } from '../db/repos/workspaces';
 import type { SettingsService } from '../settings';
 
@@ -117,7 +118,7 @@ async function countDirectoryFiles(root: string): Promise<number> {
   return count;
 }
 
-function isAppManagedWorktreePath(
+export function isAppManagedWorktreePath(
   project: { id: string; directoryName: string },
   worktreePath: string,
 ): boolean {
@@ -216,7 +217,7 @@ export interface WorkspaceManagerDeps {
     command: string,
     opts: { cwd: string; env?: Record<string, string> },
     onLog?: (chunk: string) => void,
-  ) => Promise<{ exitCode: number }>;
+  ) => Promise<{ exitCode: number | null }>;
   /**
    * Stops any long-running processes attached to a workspace before its
    * worktree is force-removed. A no-op hook in Phase 1.
@@ -234,6 +235,25 @@ export interface WorkspaceManagerDeps {
  */
 export class WorkspaceManager {
   constructor(private readonly deps: WorkspaceManagerDeps) {}
+
+  runExistingSetup(
+    workspace: Workspace,
+    command: string,
+    settingsEnv: Record<string, string>,
+  ) {
+    const cwd = workspace.worktreePath;
+    if (!cwd) throw new AppError('conflict', 'Missing checkout.');
+    const env = buildEnv({
+      worktreePath: cwd,
+      name: workspace.name,
+      port: workspace.port ?? undefined,
+      settingsEnv,
+    });
+    return this.deps.runSetup(command, {
+      cwd,
+      env: { ...env, HARNESS_REUSED_FOLDERS: '[]' },
+    });
+  }
 
   private async isRegisteredWorktree(
     repoPath: string,
@@ -504,202 +524,243 @@ export class WorkspaceManager {
         );
       }
       worktreePath = project.repoPath;
-    } else if (isPr) {
-      const parsed = Number.parseInt(req.sourceRef ?? '', 10);
-      if (!Number.isInteger(parsed) || parsed <= 0) {
-        throw new AppError(
-          'invalid_input',
-          `create-from-PR requires a positive PR number in sourceRef, got: ${req.sourceRef ?? '(none)'}`,
-        );
-      }
-      prNumber = parsed;
-
-      // SAME-REPO-FIRST (v1): fetch the origin `pull/<n>/head` ref into the
-      // app-derived local `branch` (already `<prefix>/<name>` — confined, never raw
-      // user input), then create the worktree by checking THAT branch out (no `-b`,
-      // no base ref). A PR opened from a fork lives in the fork's repo and is out of
-      // scope for v1 — we assume origin exposes `pull/<n>/head`.
-      if (!reuseManagedWorktree) {
-        control?.check();
-        // Fetch into FETCH_HEAD for external requests. Only create the branch
-        // after verifying the reviewed SHA so a moved head cannot block retries.
-        await this.deps.git.fetchPullRequestHead(
-          project.repoPath,
-          prNumber,
-          control ? null : branch,
-        );
-        const ref = control ? 'FETCH_HEAD' : `refs/heads/${branch}`;
-        if (control) {
-          const head = await gitExeca([
-            '-C',
-            project.repoPath,
-            'rev-parse',
-            '--verify',
-            ref,
-          ]);
-          if (
-            !control.expectedSha ||
-            head.stdout.trim() !== control.expectedSha
-          )
-            throw new AppError('conflict', 'Pull request head changed.');
-        }
-        await this.deps.git.ensureCheckoutObjects(
-          project.repoPath,
-          control?.expectedSha ?? ref,
-          onGitRepair,
-        );
-        control?.check();
-        // PR execution stays pinned to the SHA confirmed by Desktop.
-        if (control?.beforeCheckout && control.expectedSha) {
-          await control.beforeCheckout(project.repoPath, control.expectedSha);
-          control.check();
-        }
-        await this.deps.git.addWorktree(
-          project.repoPath,
-          worktreePath,
-          branch,
-          control?.expectedSha ?? baseRef,
-          Boolean(control),
-        );
-        createdManagedWorktree = true;
-      }
-    } else if (!reuseManagedWorktree) {
-      // Pick `-b` (create) vs plain checkout so we never clobber an existing branch.
-      const createBranch = !(await this.deps.git.branchExists(
-        project.repoPath,
-        branch,
-      ));
-      if (control && !createBranch)
-        throw new AppError('conflict', 'Branch already exists.');
-      control?.check();
-      await this.deps.git.ensureCheckoutObjects(
-        project.repoPath,
-        createBranch ? baseRef : `refs/heads/${branch}`,
-        onGitRepair,
-      );
-      control?.check();
-      const checkoutRef = control?.beforeCheckout
-        ? await control.beforeCheckout(project.repoPath, baseRef)
-        : baseRef;
-      control?.check();
-      await this.deps.git.addWorktree(
-        project.repoPath,
-        worktreePath,
-        branch,
-        checkoutRef,
-        createBranch,
-      );
-      createdManagedWorktree = true;
     }
 
-    // RECONCILED: port allocated pre-setup so PORT is in the setup env (phase doc §3.3 vs §3.4)
-    const taken = live.map((w) => w.port).filter((p): p is number => p != null);
-    const port = await this.deps.ports.allocate({ taken });
-
-    let workspace: Workspace;
+    const destination = acquireSetupClaim(null, worktreePath);
     try {
-      control?.check();
-      if (
-        control?.expectedSha &&
-        (await this.deps.git.headInfo(worktreePath)).sha !== control.expectedSha
-      )
-        throw new AppError('conflict', 'Pull request checkout changed.');
-      workspace = await this.deps.repos.workspaces.create({
-        projectId: req.projectId,
-        name,
-        branch,
-        baseBranch: baseRef,
-        harness: req.harness ?? settings.agent.defaultHarness,
-        status: 'idle',
-        worktreePath,
-        // INTEGRATION(phase-5): pendingPrompt composer prefill
-        sourceKind: req.sourceKind ?? 'none',
-        sourceRef: req.sourceRef ?? null,
-        // Persist the PR number for a `pr` source (null for every other kind) so the
-        // workspace links back to its pull request (migration 0007 `pr_number`).
-        prNumber,
-        port,
-        location,
-        jiraIssue: trustedJiraIssue,
-      });
-    } catch (error) {
-      if (createdManagedWorktree) {
-        try {
-          await this.deps.git.removeWorktree(
+      let workspace: Workspace;
+      let port: number;
+      try {
+        await this.assertCheckoutAvailable(worktreePath);
+        if (isPr) {
+          const parsed = Number.parseInt(req.sourceRef ?? '', 10);
+          if (!Number.isInteger(parsed) || parsed <= 0) {
+            throw new AppError(
+              'invalid_input',
+              `create-from-PR requires a positive PR number in sourceRef, got: ${req.sourceRef ?? '(none)'}`,
+            );
+          }
+          prNumber = parsed;
+
+          // SAME-REPO-FIRST (v1): fetch the origin `pull/<n>/head` ref into the
+          // app-derived local `branch` (already `<prefix>/<name>` — confined, never raw
+          // user input), then create the worktree by checking THAT branch out (no `-b`,
+          // no base ref). A PR opened from a fork lives in the fork's repo and is out of
+          // scope for v1 — we assume origin exposes `pull/<n>/head`.
+          if (!reuseManagedWorktree) {
+            control?.check();
+            // Fetch into FETCH_HEAD for external requests. Only create the branch
+            // after verifying the reviewed SHA so a moved head cannot block retries.
+            await this.deps.git.fetchPullRequestHead(
+              project.repoPath,
+              prNumber,
+              control ? null : branch,
+            );
+            const ref = control ? 'FETCH_HEAD' : `refs/heads/${branch}`;
+            if (control) {
+              const head = await gitExeca([
+                '-C',
+                project.repoPath,
+                'rev-parse',
+                '--verify',
+                ref,
+              ]);
+              if (
+                !control.expectedSha ||
+                head.stdout.trim() !== control.expectedSha
+              )
+                throw new AppError('conflict', 'Pull request head changed.');
+            }
+            await this.deps.git.ensureCheckoutObjects(
+              project.repoPath,
+              control?.expectedSha ?? ref,
+              onGitRepair,
+            );
+            control?.check();
+            // PR execution stays pinned to the SHA confirmed by Desktop.
+            if (control?.beforeCheckout && control.expectedSha) {
+              await control.beforeCheckout(
+                project.repoPath,
+                control.expectedSha,
+              );
+              control.check();
+            }
+            await this.deps.git.addWorktree(
+              project.repoPath,
+              worktreePath,
+              branch,
+              control?.expectedSha ?? baseRef,
+              Boolean(control),
+            );
+            createdManagedWorktree = true;
+          }
+        } else if (location === 'worktree' && !reuseManagedWorktree) {
+          // Pick `-b` (create) vs plain checkout so we never clobber an existing branch.
+          const createBranch = !(await this.deps.git.branchExists(
+            project.repoPath,
+            branch,
+          ));
+          if (control && !createBranch)
+            throw new AppError('conflict', 'Branch already exists.');
+          control?.check();
+          await this.deps.git.ensureCheckoutObjects(
+            project.repoPath,
+            createBranch ? baseRef : `refs/heads/${branch}`,
+            onGitRepair,
+          );
+          control?.check();
+          const checkoutRef = control?.beforeCheckout
+            ? await control.beforeCheckout(project.repoPath, baseRef)
+            : baseRef;
+          control?.check();
+          await this.deps.git.addWorktree(
             project.repoPath,
             worktreePath,
-            true,
+            branch,
+            checkoutRef,
+            createBranch,
           );
-        } catch {
-          // Preserve the persistence error. A surviving exact-path worktree is safe
-          // to adopt on the next create attempt via the recovery path above.
+          createdManagedWorktree = true;
         }
+
+        // RECONCILED: port allocated pre-setup so PORT is in the setup env (phase doc §3.3 vs §3.4)
+        const taken = live
+          .map((w) => w.port)
+          .filter((p): p is number => p != null);
+        destination.refresh();
+        port = await this.deps.ports.allocate({ taken });
+        control?.check();
+        if (
+          control?.expectedSha &&
+          (await this.deps.git.headInfo(worktreePath)).sha !==
+            control.expectedSha
+        )
+          throw new AppError('conflict', 'Pull request checkout changed.');
+        await this.assertCheckoutAvailable(worktreePath);
+        control?.check();
+        workspace = await this.deps.repos.workspaces.create({
+          projectId: req.projectId,
+          name,
+          branch,
+          baseBranch: baseRef,
+          harness: req.harness ?? settings.agent.defaultHarness,
+          status: 'idle',
+          worktreePath,
+          // INTEGRATION(phase-5): pendingPrompt composer prefill
+          sourceKind: req.sourceKind ?? 'none',
+          sourceRef: req.sourceRef ?? null,
+          // Persist the PR number for a `pr` source (null for every other kind) so the
+          // workspace links back to its pull request (migration 0007 `pr_number`).
+          prNumber,
+          port,
+          location,
+          jiraIssue: trustedJiraIssue,
+        });
+      } catch (error) {
+        if (createdManagedWorktree) {
+          try {
+            await this.deps.git.removeWorktree(
+              project.repoPath,
+              worktreePath,
+              true,
+            );
+          } catch {
+            // Preserve the persistence error. A surviving exact-path worktree is safe
+            // to adopt on the next create attempt via the recovery path above.
+          }
+        }
+        throw error;
       }
-      throw error;
-    }
 
-    // Establish internal reservations before another entry point can observe the row.
-    onPersistedBeforeEmit?.(workspace);
-    // Emit AFTER the row commits/reservation, BEFORE setup runs (renderer renders the row now).
-    this.deps.emit('workspace:created', { workspace });
-    // The scoped create stream also needs the persisted row at this point so its
-    // dialog can select the workspace and close without waiting for setup.
-    onCreated?.(workspace);
+      return await withSetupClaim(workspace.id, null, async () => {
+        // Establish internal reservations before another entry point can observe the row.
+        onPersistedBeforeEmit?.(workspace);
+        // Emit AFTER the row commits/reservation, BEFORE setup runs (renderer renders the row now).
+        this.deps.emit('workspace:created', { workspace });
+        // The scoped create stream also needs the persisted row at this point so its
+        // dialog can select the workspace and close without waiting for setup.
+        onCreated?.(workspace);
 
-    if (control?.skipSetup) return workspace;
-    control?.check();
-    const setupCmd = settings.scripts.setup;
-    // Use a single PATH for dependency inspection, setup and snapshot validation.
-    const needsProbe =
-      location === 'worktree' &&
-      settings.workspace?.reuseFolders.some(
-        (folder) => folder.path === 'node_modules',
-      );
-    const settingsEnv =
-      setupCmd || needsProbe ? await withLoginPath(settings.env) : settings.env;
-    const reuseContext = {
-      repoPath: project.repoPath,
-      worktreePath,
-      directoryName: project.directoryName,
-      settings: { ...settings, env: settingsEnv },
-      onLog: onSetupLog,
-    };
-    const reuse =
-      location === 'worktree'
-        ? await prepareFolderReuse(reuseContext)
-        : { reused: [], dependencyKey: undefined };
+        if (control?.skipSetup) return workspace;
+        control?.check();
+        const setupCmd = settings.scripts.setup;
+        // Use a single PATH for dependency inspection, setup and snapshot validation.
+        const needsProbe =
+          location === 'worktree' &&
+          settings.workspace?.reuseFolders.some(
+            (folder) => folder.path === 'node_modules',
+          );
+        const settingsEnv =
+          setupCmd || needsProbe
+            ? await withLoginPath(settings.env)
+            : settings.env;
+        const reuseContext = {
+          repoPath: project.repoPath,
+          worktreePath,
+          directoryName: project.directoryName,
+          settings: { ...settings, env: settingsEnv },
+          onLog: onSetupLog,
+        };
+        const reuse =
+          location === 'worktree'
+            ? await prepareFolderReuse(reuseContext)
+            : { reused: [], dependencyKey: undefined };
 
-    // Run the optional setup script with the allocated port in the env. A
-    // non-zero exit flags the workspace for attention but does not throw.
-    if (setupCmd !== undefined) {
-      // Route setup env through the single `buildEnv` helper (shared with PTY + run
-      // scripts) so PORT/APP_PORT/WORKSPACE_* are derived in exactly one place (§3.4).
-      const env = buildEnv({
-        port,
-        worktreePath,
-        name: workspace.name,
-        settingsEnv,
+        // Run the optional setup script with the allocated port in the env. A
+        // non-zero exit flags the workspace for attention but does not throw.
+        if (setupCmd !== undefined) {
+          // Route setup env through the single `buildEnv` helper (shared with PTY + run
+          // scripts) so PORT/APP_PORT/WORKSPACE_* are derived in exactly one place (§3.4).
+          const env = buildEnv({
+            port,
+            worktreePath,
+            name: workspace.name,
+            settingsEnv,
+          });
+          control?.check();
+          const { exitCode } = await this.deps.runSetup(
+            setupCmd,
+            {
+              cwd: worktreePath,
+              env: {
+                ...env,
+                HARNESS_REUSED_FOLDERS: JSON.stringify(reuse.reused),
+              },
+            },
+            onSetupLog,
+          );
+          if (exitCode !== 0) {
+            await this.setStatus(workspace.id, 'needs_attention');
+          } else {
+            await saveDependencySnapshot(reuseContext, reuse.dependencyKey);
+          }
+        }
+
+        // Re-fetch so the returned DTO reflects any status downgrade above.
+        return (
+          (await this.deps.repos.workspaces.getById(workspace.id)) ?? workspace
+        );
       });
-      control?.check();
-      const { exitCode } = await this.deps.runSetup(
-        setupCmd,
-        {
-          cwd: worktreePath,
-          env: { ...env, HARNESS_REUSED_FOLDERS: JSON.stringify(reuse.reused) },
-        },
-        onSetupLog,
-      );
-      if (exitCode !== 0) {
-        await this.setStatus(workspace.id, 'needs_attention');
-      } else {
-        await saveDependencySnapshot(reuseContext, reuse.dependencyKey);
-      }
+    } finally {
+      destination.release();
     }
+  }
 
-    // Re-fetch so the returned DTO reflects any status downgrade above.
-    return (
-      (await this.deps.repos.workspaces.getById(workspace.id)) ?? workspace
-    );
+  // Check across projects as two registrations can resolve to the same directory.
+  async assertCheckoutAvailable(path: string, owner?: string) {
+    const rows = await this.deps.repos.workspaces.liveCheckouts();
+    if (
+      rows.some(
+        (row) =>
+          row.id !== owner &&
+          row.worktree_path &&
+          sameFilesystemPath(path, row.worktree_path),
+      )
+    )
+      throw new AppError(
+        'conflict',
+        'Checkout already belongs to another live workspace.',
+      );
   }
 
   /** Fetch a single workspace DTO by id, or `null` if it does not exist. */
@@ -979,11 +1040,19 @@ export class WorkspaceManager {
       beforeDelete: () => Promise<void>;
     },
   ): Promise<void> {
-    const ws = await this.deps.repos.workspaces.getById(id);
-    if (ws === null) {
-      throw new AppError('not_found', `workspace not found: ${id}`);
-    }
+    const ws = await this.get(id);
+    if (!ws) throw new AppError('not_found', 'Workspace not found.');
+    return withSetupClaim(id, ws.worktreePath, () =>
+      this.archiveClaimed(ws, onProgress, control),
+    );
+  }
 
+  private async archiveClaimed(
+    ws: Workspace,
+    onProgress: Parameters<WorkspaceManager['archive']>[1],
+    control: Parameters<WorkspaceManager['archive']>[2],
+  ) {
+    const id = ws.id;
     const project = await this.deps.repos.projects.getById(ws.projectId);
     const settings =
       project !== null && this.deps.settingsForProject
@@ -1108,6 +1177,19 @@ export class WorkspaceManager {
       throw new AppError('not_found', `project not found: ${ws.projectId}`);
     }
 
+    const target =
+      ws.worktreePath ??
+      (ws.location === 'project'
+        ? project.repoPath
+        : join(worktreesDir(project.directoryName), ws.name));
+    return withSetupClaim(id, target, async () => {
+      await this.assertCheckoutAvailable(target, id);
+      return this.restoreClaimed(ws, project);
+    });
+  }
+
+  private async restoreClaimed(ws: Workspace, project: StoredProject) {
+    const id = ws.id;
     // Restoring makes the archived row live again. Reject a reused display name before
     // clearing archive metadata or touching a retained/recreated worktree.
     const liveSiblings = (

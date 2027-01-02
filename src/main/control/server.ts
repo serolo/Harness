@@ -9,6 +9,7 @@ import { lstatSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { Events } from '@shared/ipc';
+import type { existingSetup } from './existingSetup';
 import { AppError } from '../error';
 import { cliControlDir } from '../paths';
 import { listen, privateDirectory } from './socket';
@@ -21,6 +22,8 @@ import {
 } from './chatProtocol';
 
 import {
+  setupStatus,
+  setupSteps,
   actionMethods,
   actionResponses,
   taskResult,
@@ -89,6 +92,18 @@ const methods = {
   'project.clone': z.object({ path: text, url: text }).strict(),
 };
 const selected = z.object({ projectId, workspaceId: projectId }).strict();
+const setupRequest = selected
+  .extend({
+    setup: z
+      .array(projectId)
+      .min(1)
+      .max(12)
+      .refine((names) => new Set(names).size === names.length)
+      .optional(),
+    readyPort: z.number().int().min(1024).max(65535).optional(),
+    default: z.literal(true).optional(),
+  })
+  .refine((p) => (!p.readyPort || !!p.setup) && !(p.default && p.setup));
 const workspaceMethods = {
   'workspace.list': z.object({ projectId }).strict(),
   'workspace.get': selected,
@@ -117,6 +132,7 @@ const workspaceMethods = {
 };
 // Newly exposed operations must explicitly declare a grant scope.
 type RestrictedMethod =
+  | 'workspace.setup'
   | keyof typeof methods
   | keyof typeof workspaceMethods
   | keyof typeof operations
@@ -166,6 +182,15 @@ const stateSchema = z.object({
     z.object({
       key: z.string(),
       fingerprint: z.string(),
+      setup: z
+        .object({
+          operationId: id,
+          projectId,
+          workspaceId: projectId,
+          status: setupStatus,
+          steps: setupSteps,
+        })
+        .optional(),
       creationProjectId: projectId.optional(),
       creationFailed: z.boolean().optional(),
       chatProjectId: projectId.optional(),
@@ -265,6 +290,7 @@ interface Options {
     ids: string[],
     check: (owner?: string) => void,
   ) => Promise<Snapshot>;
+  setup?: ReturnType<typeof existingSetup>;
   workspaces?: (
     method: string,
     params: Record<string, unknown>,
@@ -309,6 +335,7 @@ export function createControlServer(options: Options) {
     ...(options.actions ? Object.keys(actionMethods) : []),
     ...(options.questions ? Object.keys(questionMethods) : []),
     ...(options.snapshot ? Object.keys(watchMethods) : []),
+    ...(options.setup ? ['workspace.setup'] : []),
     ...(options.workspaces ? Object.keys(workspaceMethods) : []),
     ...(options.chats ? Object.keys(chatMethods) : []),
   ];
@@ -331,6 +358,7 @@ export function createControlServer(options: Options) {
     }
     return { enabled: false, grants: [], ledger: [], audit: [] };
   }
+  const activeSetups = new Set<string>();
   let state: State;
   // Corrupt or unsafe profiles leave the optional listener offline. Explicit
   // enable retries validation before binding and never overwrites corrupt state.
@@ -346,6 +374,7 @@ export function createControlServer(options: Options) {
     generation++;
     monitor.clear();
     creating.clear();
+    activeSetups.clear();
     stop?.();
     stop = undefined;
     const engine = batches;
@@ -597,11 +626,13 @@ export function createControlServer(options: Options) {
           )
         : undefined;
       const ws =
-        !watch && method.startsWith('workspace.')
-          ? workspaceMethods[method as keyof typeof workspaceMethods].parse(
-              request.params,
-            )
-          : undefined;
+        method === 'workspace.setup'
+          ? setupRequest.parse(request.params)
+          : !watch && method.startsWith('workspace.')
+            ? workspaceMethods[method as keyof typeof workspaceMethods].parse(
+                request.params,
+              )
+            : undefined;
       const chatKey = method as keyof typeof operations;
       const chat = Object.hasOwn(operations, method)
         ? operations[chatKey].parse(request.params)
@@ -633,9 +664,30 @@ export function createControlServer(options: Options) {
         }
         checkActive();
       };
+      // Both public operation IDs share the same per-grant watch namespace.
+      const setupOperation = (operationId: string) =>
+        state.ledger.find(
+          (row) =>
+            row.key.startsWith(client.clientId + '/workspace.setup/') &&
+            row.setup?.operationId === operationId,
+        );
+      const creationKey = (operationId: string) =>
+        [client.clientId, 'workspace.create', operationId].join('/');
+      const creationTaken = (operationId: string) => {
+        const key = creationKey(operationId);
+        return creating.has(key) || state.ledger.some((row) => row.key === key);
+      };
+      const operationTaken = (id: string) =>
+        creationTaken(id) || !!setupOperation(id);
       if (watch) {
         if (!client.scopes.includes('observe') || !options.snapshot)
           reject('denied');
+        const setupRow =
+          'operationId' in watch
+            ? setupOperation(watch.operationId)
+            : undefined;
+        if (setupRow?.setup && creationTaken(setupRow.setup.operationId))
+          reject('conflict');
         const scope =
           'turnId' in watch
             ? 'session'
@@ -647,9 +699,7 @@ export function createControlServer(options: Options) {
             ? watch.turnId
             : 'workspaceId' in watch
               ? watch.workspaceId
-              : [client.clientId, 'workspace.create', watch.operationId].join(
-                  '/',
-                );
+              : (setupRow?.key ?? creationKey(watch.operationId));
         const result = await monitor.page(
           instanceId,
           scope,
@@ -658,6 +708,22 @@ export function createControlServer(options: Options) {
           async () => {
             checkActive();
             if ('operationId' in watch) {
+              if (setupRow?.setup) {
+                const { operationId, workspaceId, projectId, status, steps } =
+                  setupRow.setup;
+                checkOwner(projectId);
+                const lost =
+                  !activeSetups.has(key) &&
+                  (status === 'pending' || status === 'running');
+                return {
+                  operationId,
+                  workspaceId,
+                  status: lost ? 'unknown' : status,
+                  steps: lost
+                    ? steps.map(() => ({ status: 'unknown' as const }))
+                    : steps,
+                };
+              }
               const entry = state.ledger.find((row) => row.key === key);
               const live = creating.get(key);
               const owner = entry?.creationProjectId ?? live?.projectId;
@@ -713,8 +779,7 @@ export function createControlServer(options: Options) {
       const startCreation = () => {
         if (!create || !ws) return;
         // Recheck after async confirmation. Another request can win this ID.
-        if (creating.has(key) || state.ledger.some((row) => row.key === key))
-          reject('conflict');
+        if (operationTaken(requestId)) reject('conflict');
         monitor.resetOperation(key);
         creating.set(key, { projectId: ws.projectId, runId });
       };
@@ -874,12 +939,18 @@ export function createControlServer(options: Options) {
       const fingerprint = createHmac('sha256', request.token)
         .update(JSON.stringify(chat ?? ws ?? params))
         .digest('hex');
-      state.ledger = state.ledger.filter(
-        (entry) => start - entry.at < 7 * 86400000,
+      state.ledger = state.ledger.filter((entry) =>
+        entry.setup
+          ? state.grants.some(
+              (g) => isGrantActive(g) && entry.key.startsWith(g.clientId + '/'),
+            )
+          : start - entry.at < 7 * 86400000,
       );
       const previous = state.ledger.find((entry) => entry.key === key);
       if (previous) {
         if (previous.fingerprint !== fingerprint) reject('conflict');
+        if (previous.setup)
+          return ok({ operationId: previous.setup.operationId });
         if (!previous.result) reject('outcome_unknown');
         if (
           chat &&
@@ -889,7 +960,7 @@ export function createControlServer(options: Options) {
           reject('denied');
         return ok(previous.result);
       }
-      if (create && creating.has(key)) reject('conflict');
+      if (create && operationTaken(requestId)) reject('conflict');
       if (target && !ids.includes(target)) reject('denied');
       if (state.ledger.length >= 1024) reject('unavailable');
       if (
@@ -897,6 +968,56 @@ export function createControlServer(options: Options) {
         !/^https:\/\/[a-zA-Z0-9.-]+\/[a-zA-Z0-9._/-]+$/.test(params.url)
       )
         reject('invalid_request');
+      if (method === 'workspace.setup' && options.setup) {
+        const input = setupRequest.parse(request.params);
+
+        const operationId = randomUUID();
+        let approved = false;
+        const { completion } = await options.setup(
+          input,
+          checkActive,
+          async (detail) => {
+            checkActive();
+            await approveMutation(
+              { projectId: input.projectId },
+              'Allow workspace.setup for ' + client.label + '?\n' + detail,
+            );
+            checkActive();
+            approved = true;
+          },
+          (steps) => {
+            checkActive();
+            if (!approved || reserved) reject('denied');
+            if (
+              operationTaken(operationId) ||
+              state.ledger.length >= 1024 ||
+              state.ledger.some((row) => row.key === key)
+            )
+              reject('conflict');
+            const setup = {
+              operationId,
+              workspaceId: input.workspaceId,
+              projectId: input.projectId,
+              status: setupStatus.parse('pending'),
+              steps: setupSteps.parse(steps),
+            };
+            state.ledger.push({ key, fingerprint, at: start, setup });
+            save();
+            reserved = true;
+            activeSetups.add(key);
+            return (status, evidence) => {
+              if (!activeSetups.has(key)) return;
+              setup.status = status;
+              setup.steps = setupSteps.parse(evidence);
+              if (status !== 'running' && status !== 'pending') save();
+            };
+          },
+        );
+        void completion.catch(() => {}).finally(() => activeSetups.delete(key));
+        if (!reserved) reject('denied');
+        audit('ok');
+        return ok({ operationId });
+      }
       if (!needsPreview && !chat) {
         checkActive();
         const expansion = create

@@ -21,6 +21,7 @@ import {
   renameSync,
   readFileSync,
   lstatSync,
+  symlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -32,11 +33,20 @@ import {
   preflightBatchCheckout,
 } from '../control/batchCheckout';
 import { openDb } from '../db/index';
+import {
+  MetaHarnessService,
+  type MetaHarnessServiceDeps,
+} from '../meta-harness';
+import { ProjectSettingsRepo } from '../db/repos/projectSettings';
 import { ProjectsRepo } from '../db/repos/projects';
 import { WorkspacesRepo } from '../db/repos/workspaces';
 import { GitService } from '../git/index';
 import { allocate as allocateName } from './naming';
 import { allocate as allocatePort } from './ports';
+import { checkSetupClaim, withSetupClaim } from './setupClaim';
+import { existingSetup } from '../control/existingSetup';
+import type { AppContext } from '../context';
+import { ProcessRegistry, ProcessRunner } from '../process';
 import { runSetup } from './setup';
 import { WorkspaceManager } from './index';
 import { setUserDataRoot, worktreesDir, workspaceReuseDir } from '../paths';
@@ -917,6 +927,281 @@ describe('WorkspaceManager.create', () => {
         (entry) => entry.branch === 'failed-insert',
       ),
     ).toBe(false);
+  });
+
+  it('rejects restore after another workspace acquired the retained project checkout', async () => {
+    const manager = buildManager('echo ok');
+    const old = await manager.create({
+      projectId,
+      name: 'old',
+      location: 'project',
+    });
+    await manager.archive(old.id);
+    const current = await manager.create({
+      projectId,
+      name: 'current',
+      location: 'project',
+    });
+    await expect(manager.restore(old.id)).rejects.toMatchObject({
+      code: 'conflict',
+    });
+    expect((await manager.get(old.id))?.status).toBe('archived');
+    expect((await manager.get(current.id))?.status).toBe('idle');
+    await manager.archive(current.id);
+    expect((await manager.restore(old.id)).status).toBe('idle');
+  });
+
+  async function setupFixture(id: string, command = 'echo ran > setup-marker') {
+    const manager = buildManager('true');
+    const metaHarness = new MetaHarnessService({
+      harness: { isActive: () => false },
+    } as unknown as MetaHarnessServiceDeps);
+    const run = existingSetup({
+      db,
+      workspaces: manager,
+      git: new GitService(),
+      process: new ProcessRunner(new ProcessRegistry(), async () => {}),
+      metaHarness,
+    } as unknown as AppContext);
+    await new ProjectSettingsRepo(db).save(id, {
+      scripts: { setup: command, run: [] },
+      env: { PATH: '/usr/bin:/bin' },
+    });
+    const approve = vi.fn(async () => {});
+    const update = vi.fn();
+    const start = (workspaceId: string) =>
+      run(
+        { projectId: id, workspaceId },
+        () => {},
+        approve,
+        () => update,
+      );
+    return { manager, metaHarness, start, approve, update };
+  }
+
+  it('rejects a missing live destination before Git can populate it for another branch', async () => {
+    const manager = buildManager('true');
+    const git = new GitService();
+    const worktreeName = 'reserved';
+    const original = await manager.create({
+      projectId,
+      name: 'original',
+      worktreeName,
+    });
+    await git.removeWorktree(sourceRepoPath, original.worktreePath!, true);
+    await expect(
+      manager.create({
+        projectId,
+        name: 'replacement',
+        branch: 'other',
+        worktreeName,
+      }),
+    ).rejects.toMatchObject({ code: 'conflict' });
+    expect(existsSync(original.worktreePath!)).toBe(false);
+    expect(await git.branchExists(sourceRepoPath, 'other')).toBe(false);
+    expect(await manager.get(original.id)).toEqual(original);
+  });
+
+  it('reserves the destination before Git population', async () => {
+    const manager = buildManager('true');
+    const add = GitService.prototype.addWorktree;
+    const spy = vi
+      .spyOn(GitService.prototype, 'addWorktree')
+      .mockImplementationOnce(async function (this: GitService, ...args) {
+        expect(() => checkSetupClaim(null, args[1])).toThrow();
+        return add.apply(this, args);
+      });
+    try {
+      const ws = await manager.create({ projectId, name: 'reserved' });
+      expect(spy).toHaveBeenCalledOnce();
+      expect(() => checkSetupClaim(null, ws.worktreePath)).not.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('cleans up newly populated worktrees on final ownership failure', async () => {
+    const manager = buildManager('true');
+    const check = vi
+      .spyOn(manager, 'assertCheckoutAvailable')
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('late conflict'));
+    await expect(manager.create({ projectId, name: 'late' })).rejects.toThrow(
+      'late conflict',
+    );
+    const path = check.mock.calls[1]![0];
+    expect(existsSync(path)).toBe(false);
+    expect(
+      (await new GitService().worktreeList(sourceRepoPath)).some(
+        (w) => w.branch === 'late',
+      ),
+    ).toBe(false);
+    expect(() => checkSetupClaim(null, path)).not.toThrow();
+  });
+
+  it.runIf(process.platform !== 'win32')(
+    'records signal termination on creation and fails existing Setup without inventing an exit code',
+    async () => {
+      const command = 'kill -TERM $$';
+      const manager = buildManager(command);
+      const ws = await manager.create({ projectId, name: 'terminated' });
+      expect(ws.status).toBe('needs_attention');
+      expect((await manager.get(ws.id))?.status).toBe('needs_attention');
+      const { start, update } = await setupFixture(projectId, command);
+      await (
+        await start(ws.id)
+      ).completion;
+      expect(update).toHaveBeenLastCalledWith('failed', [
+        { status: 'failed', exitCode: null },
+      ]);
+    },
+  );
+
+  it('runs Setup in a managed checkout of a registered linked project', async () => {
+    const repoPath = join(tmpRoot, 'linked');
+    await execa('git', [
+      '-C',
+      sourceRepoPath,
+      'worktree',
+      'add',
+      '-b',
+      'linked',
+      repoPath,
+    ]);
+    const info = await new GitService().open(repoPath, { localOnly: true });
+    const project = await projectsRepo.create({
+      name: 'linked',
+      repoPath,
+      originUrl: info.originUrl,
+      defaultBranch: info.defaultBranch,
+    });
+    const { manager, start } = await setupFixture(project.id);
+    const ws = await manager.create({ projectId: project.id, name: 'managed' });
+    await (
+      await start(ws.id)
+    ).completion;
+    expect(readFileSync(join(ws.worktreePath!, 'setup-marker'), 'utf8')).toBe(
+      'ran\n',
+    );
+    expect(existsSync(join(repoPath, 'setup-marker'))).toBe(false);
+  });
+
+  it('excludes a batch retry during default Setup by ID and checkout', async () => {
+    const { manager, metaHarness, start } = await setupFixture(projectId);
+    const ws = await manager.create({ projectId, name: 'retry' });
+    const other = await manager.create({ projectId, name: 'other' });
+    const alias = join(tmpRoot, 'alias');
+    symlinkSync(ws.worktreePath!, alias, 'junction');
+    const { completion } = await start(ws.id);
+    try {
+      expect(() =>
+        metaHarness.claimBatchChild(ws.id, 'retry', ws.worktreePath!),
+      ).toThrow();
+      expect(() =>
+        metaHarness.claimBatchChild('alias', 'retry', alias),
+      ).toThrow();
+      metaHarness.claimBatchChild(other.id, 'disjoint', other.worktreePath!)();
+    } finally {
+      await completion;
+    }
+    metaHarness.claimBatchChild(ws.id, 'retry', ws.worktreePath!)();
+  });
+
+  it('blocks Setup on a batch checkout at preview and after approval', async () => {
+    const { manager, metaHarness, start, approve } =
+      await setupFixture(projectId);
+    const ws = await manager.create({ projectId, name: 'retry' });
+    const other = await manager.create({ projectId, name: 'other' });
+    const claim = () =>
+      metaHarness.claimBatchChild('alias', 'retry', ws.worktreePath!);
+    let release = claim();
+    try {
+      await expect(start(ws.id)).rejects.toMatchObject({ code: 'conflict' });
+      expect(approve).not.toHaveBeenCalled();
+      await (
+        await start(other.id)
+      ).completion;
+      release();
+      approve.mockImplementationOnce(async () => {
+        release = claim();
+      });
+      await expect(start(ws.id)).rejects.toMatchObject({ code: 'conflict' });
+      expect(existsSync(join(ws.worktreePath!, 'setup-marker'))).toBe(false);
+    } finally {
+      release();
+    }
+    await (
+      await start(ws.id)
+    ).completion;
+  });
+
+  it('rejects ambiguous physical checkout ownership before approval and again before admission', async () => {
+    const manager = buildManager('echo ok');
+    const old = await manager.create({
+      projectId,
+      name: 'old',
+      location: 'project',
+    });
+    await manager.archive(old.id);
+    const current = await manager.create({
+      projectId,
+      name: 'current',
+      location: 'project',
+    });
+    const distinct = await manager.create({ projectId, name: 'distinct' });
+    const run = existingSetup({
+      db,
+      workspaces: manager,
+      git: new GitService(),
+      process: new ProcessRunner(new ProcessRegistry(), async () => {}),
+      metaHarness: { assertWorkspaceAvailable: async () => {} },
+    } as unknown as AppContext);
+    // Simulate a retained row reactivated by an earlier Desktop version.
+    const approve = vi.fn(async () => {
+      await workspacesRepo.update(old.id, { archivedAt: null, status: 'idle' });
+    });
+    const admit = vi.fn(() => vi.fn());
+    const start = (workspaceId: string) =>
+      run({ projectId, workspaceId }, () => {}, approve, admit);
+    await expect(start(current.id)).rejects.toMatchObject({ code: 'conflict' });
+    await expect(start(old.id)).rejects.toMatchObject({ code: 'conflict' });
+    expect(approve).toHaveBeenCalledOnce();
+    expect(admit).not.toHaveBeenCalled();
+    await (
+      await start(distinct.id)
+    ).completion;
+    expect(admit).toHaveBeenCalledOnce();
+  });
+
+  it('excludes scripts and lifecycle operations across checkout aliases while allowing distinct worktrees', async () => {
+    const manager = buildManager('echo ok');
+    const current = await manager.create({ projectId, location: 'project' });
+    const distinct = await manager.create({ projectId, name: 'distinct' });
+    const runner = new ProcessRunner(new ProcessRegistry(), async () => {});
+    const start = (cwd: string) =>
+      runner.start(
+        {
+          workspaceId: 'another-row',
+          name: 'example',
+          command: 'true',
+          cwd,
+          mode: 'concurrent',
+          env: {},
+        },
+        { onLog: vi.fn(), onExit: vi.fn() },
+      );
+    const alias = join(tmpRoot, 'checkout-alias');
+    symlinkSync(sourceRepoPath, alias, 'junction');
+    await withSetupClaim('other-owner', alias, async () => {
+      await expect(start(current.worktreePath!)).rejects.toMatchObject({
+        code: 'conflict',
+      });
+      await expect(manager.archive(current.id)).rejects.toMatchObject({
+        code: 'conflict',
+      });
+      await expect(start(distinct.worktreePath!)).resolves.toBeTruthy();
+    });
+    await runner.registry.killAll();
   });
 
   it('allows only one live workspace on the project checkout', async () => {

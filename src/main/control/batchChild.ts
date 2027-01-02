@@ -50,7 +50,14 @@ export function createBatchChild(ctx: AppContext): BatchChild {
     };
     check();
     if (access !== 'read-only' && access !== 'workspace-write') conflict();
-    const release = ctx.metaHarness.claimBatchChild(workspaceId, attemptId);
+    const cwd = (await ctx.workspaces.get(workspaceId))?.worktreePath;
+    if (!cwd) conflict();
+    check();
+    const release = ctx.metaHarness.claimBatchChild(
+      workspaceId,
+      attemptId,
+      cwd,
+    );
     try {
       const ws = await ctx.workspaces.get(workspaceId);
       const project = await projects.getById(projectId);
@@ -62,7 +69,7 @@ export function createBatchChild(ctx: AppContext): BatchChild {
           !(input.chatId && ws.status === 'needs_attention')) ||
         ws.archivedAt != null ||
         ws.location === 'project' ||
-        !ws.worktreePath
+        ws.worktreePath !== cwd
       )
         conflict();
       const root = realpathSync(ws.worktreePath);

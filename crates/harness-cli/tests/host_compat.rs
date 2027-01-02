@@ -1019,3 +1019,43 @@ fn automation_doctor_negotiates_scopes_without_changing_default_doctor() {
     assert_eq!(data["automation"]["clientApproval"], "unknown");
     assert_eq!(data["automation"]["writeTools"], json!([]));
 }
+
+#[test]
+fn existing_setup_targets_one_workspace_and_returns_only_the_operation() {
+    let args = ["workspace", "setup", "w1", "--project", "p1"];
+    for (options, params) in [
+        (vec![], json!({"projectId":"p1","workspaceId":"w1"})),
+        (
+            vec!["--default"],
+            json!({"projectId":"p1","workspaceId":"w1","default":true}),
+        ),
+        (
+            vec!["--setup", "build", "--setup", "api", "--ready-port", "8080"],
+            json!({"projectId":"p1","workspaceId":"w1","setup":["build","api"],"readyPort":8080}),
+        ),
+    ] {
+        let command = [args.as_slice(), &options].concat();
+        let response =
+            json!({"version":1,"requestId":"req1","ok":true,"data":{"operationId":"op1"}});
+        let result = Profile::new().serve(&command, "workspace.setup", params, Some(response));
+        assert_eq!(
+            assert_output(&result, 0)["data"],
+            json!({"operationId":"op1"})
+        );
+    }
+    for options in [
+        vec!["--default", "--setup", "api"],
+        vec!["--ready-port", "8080"],
+        vec!["--setup", "api", "--ready-port", "80"],
+        vec!["--setup", "api", "--setup", "api"],
+        vec!["--command", "false"],
+        vec!["--env", "X=y"],
+    ] {
+        let command = [args.as_slice(), &options].concat();
+        assert_eq!(
+            Profile::new().cli(&command).status.code(),
+            Some(2),
+            "{command:?}"
+        );
+    }
+}

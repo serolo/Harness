@@ -300,6 +300,38 @@ describe('Saved workspaces and settings', () => {
     },
   );
 
+  it('requires an explicit local base for a detached HEAD', async () => {
+    const detached = {
+      ...project,
+      branch: null,
+      detachedCommit: 'abcdef123456',
+    };
+    const state = { ...saved, projects: [detached] };
+    backend.state.mockResolvedValue(state);
+    backend.list.mockResolvedValue([]);
+    backend.createWorktree.mockResolvedValue(state);
+    render(<App />);
+    expect(await screen.findByText(/Detached HEAD.*abcdef123456/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'New workspace' }));
+    const base = screen.getByLabelText('Base branch') as HTMLInputElement;
+    expect(base.value).toBe('');
+    expect(base.required).toBe(true);
+    fireEvent.change(screen.getByLabelText('Workspace name'), {
+      target: { value: 'Docs' },
+    });
+    fireEvent.change(screen.getByLabelText('New branch'), {
+      target: { value: 'topic' },
+    });
+    fireEvent.change(base, { target: { value: 'main' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    expect(backend.createWorktree).toHaveBeenCalledWith(
+      project.id,
+      'Docs',
+      'topic',
+      'main',
+    );
+  });
+
   it('creates an isolated branch without selecting it or moving the active checkout', async () => {
     const worktree = {
       branch: 'feature/docs',

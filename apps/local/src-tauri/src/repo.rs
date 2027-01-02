@@ -25,6 +25,12 @@ pub struct Entry {
     pub directory: bool,
 }
 
+#[derive(Debug, PartialEq)]
+pub(super) enum Head {
+    Branch(String),
+    Detached(String),
+}
+
 pub struct Repo {
     path: PathBuf,
     root: File,
@@ -187,7 +193,7 @@ impl Repo {
             git,
             id,
         };
-        repo.branch().ok_or(INVALID)?;
+        repo.head().ok_or(INVALID)?;
         Ok(repo)
     }
 
@@ -287,17 +293,17 @@ impl Repo {
         Ok(())
     }
 
-    pub fn branch(&self) -> Option<String> {
+    pub(super) fn head(&self) -> Option<Head> {
         self.verify().ok()?;
         let head = text(&self.git, "HEAD", 4096).ok()?;
         let head = head.trim_end();
         if let Some(name) = head.strip_prefix("ref: refs/heads/") {
             return (!name.is_empty()
                 && !name.chars().any(|c| c.is_control() || c.is_whitespace()))
-            .then(|| name.to_owned());
+            .then(|| Head::Branch(name.to_owned()));
         }
         (matches!(head.len(), 40 | 64) && head.bytes().all(|b| b.is_ascii_hexdigit()))
-            .then(|| head[..12].to_owned())
+            .then(|| Head::Detached(head[..12].to_owned()))
     }
 
     fn directory(&self, path: &str) -> Result<File, String> {

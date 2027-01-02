@@ -22,7 +22,10 @@ fn opens_an_unborn_branch_and_reads_current_working_files_without_writing() {
     let temp = tempdir().unwrap();
     let root = checkout(temp.path(), "project with spaces");
     let repo = Repo::open(&root).unwrap();
-    assert_eq!(repo.branch().as_deref(), Some("topic/test"));
+    assert_eq!(
+        repo.head(),
+        Some(crate::repo::Head::Branch("topic/test".into()))
+    );
     let entries = repo.list("").unwrap();
     assert_eq!(entries.len(), 1);
     assert!(entries[0].directory);

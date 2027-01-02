@@ -573,6 +573,11 @@ export function App() {
               </div>
             )}
           </div>
+          {current?.detachedCommit && (
+            <span className="branch">
+              Detached HEAD · {current.detachedCommit}
+            </span>
+          )}
           {current?.branch && (
             <span className="branch" title={current.branch}>
               <GitBranch size={15} />

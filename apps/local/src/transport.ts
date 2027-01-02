@@ -26,6 +26,7 @@ export type Project = {
   name: string;
   path: string;
   branch: string | null;
+  detachedCommit?: string | null;
   available: boolean;
   workspaces: Workspace[];
   activeWorkspace: string;

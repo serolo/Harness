@@ -30,7 +30,17 @@ pub(super) fn run(root: &File, command: Command, deadline: Instant) -> Result<St
 
 pub(super) fn stream(
     root: &File,
+    command: Command,
+    deadline: Instant,
+    consume: impl FnMut(&[u8]) -> Result<(), &'static str>,
+) -> Result<(), String> {
+    stream_with_input(root, command, Stdio::null(), deadline, consume)
+}
+
+pub(super) fn stream_with_input(
+    root: &File,
     mut command: Command,
+    input: Stdio,
     deadline: Instant,
     consume: impl FnMut(&[u8]) -> Result<(), &'static str>,
 ) -> Result<(), String> {
@@ -39,7 +49,7 @@ pub(super) fn stream(
     }
     let fd = root.as_raw_fd();
     command
-        .stdin(Stdio::null())
+        .stdin(input)
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
         .process_group(0);

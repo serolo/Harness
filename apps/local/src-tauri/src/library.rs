@@ -1,6 +1,6 @@
 //! Only native selections create registrations. A saved path alone cannot
 //! authorize a different checkout after a rename or replacement.
-use crate::repo::Repo;
+use crate::repo::{Head, Repo};
 mod agents;
 pub use agents::Provider;
 mod editor;
@@ -179,7 +179,7 @@ impl Library {
             .iter_mut()
             .find(|p| p.id == id)
             .ok_or(MISSING)?;
-        if repo.branch().is_none() {
+        if repo.head().is_none() {
             return Err(MISSING.into());
         }
         change(project, repo)?;
@@ -358,7 +358,11 @@ impl Library {
         let mut remaining: u32 = costs.iter().sum();
         for (i, (project, cost)) in self.saved.projects.iter().zip(costs).enumerate() {
             let repo = project.reopen().ok();
-            let branch = repo.as_ref().and_then(Repo::branch);
+            let (branch, detached) = match repo.as_ref().and_then(Repo::head) {
+                Some(Head::Branch(name)) => (Some(name), None),
+                Some(Head::Detached(commit)) => (None, Some(commit)),
+                None => (None, None),
+            };
             let now = std::time::Instant::now();
             let deadline = if cost > 0 {
                 let share = refresh_end.saturating_duration_since(now) * cost / remaining;
@@ -381,6 +385,7 @@ impl Library {
                 "path": project.path,
                 "available": repo.is_some(),
                 "branch": branch,
+                "detachedCommit": detached,
                 "activeWorkspace": project.active_workspace,
                 "workspaces": workspaces
             }));

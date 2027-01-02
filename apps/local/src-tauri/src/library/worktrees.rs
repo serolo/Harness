@@ -398,6 +398,92 @@ fn supported_checkout(repo: &Repo, deadline: Instant) -> Result<bool, String> {
     Ok(paths == format!("{}\n{}", root.display(), git_dir.display()))
 }
 
+// Git 2.39 cannot check attributes directly against a tree. Load the
+// resolved base into a private index, and ask Git to apply nested rules
+// and overrides there without consulting dirty files or invoking drivers.
+fn check_checkout_filters(repo: &Repo, commit: &str, deadline: Instant) -> Result<(), String> {
+    use std::io::{Seek, Write};
+    const FAILED: &str = "Cannot verify checkout filters for this base branch.";
+    const FILTERED: &str = "This base uses checkout filters such as Git LFS. Choose a branch without filters or use a shared workspace.";
+    const LIMIT: usize = 64 * 1024 * 1024;
+    let scratch = tempfile::tempdir().map_err(|_| FAILED)?;
+    let index = scratch.path().join("index");
+    let command = |args: &[&str]| {
+        let mut cmd = git_command(args);
+        cmd.env("GIT_INDEX_FILE", &index);
+        cmd
+    };
+    let git_dir = repo.git_directory()?;
+    process::run(
+        git_dir,
+        command(&["--git-dir=.", "read-tree", commit]),
+        deadline,
+    )?;
+    // NUL-delimited paths need no UTF-8 conversion or shell quoting. A
+    // temporary file keeps input bounded without a second pipe to drain.
+    let mut paths = tempfile::tempfile_in(scratch.path()).map_err(|_| FAILED)?;
+    let mut bytes = 0;
+    let mut count = 0;
+    process::stream(
+        git_dir,
+        command(&["--git-dir=.", "ls-files", "-z"]),
+        deadline,
+        |chunk| {
+            bytes += chunk.len();
+            if bytes > LIMIT {
+                return Err(FAILED);
+            }
+            count += chunk.iter().filter(|&&b| b == 0).count();
+            paths.write_all(chunk).map_err(|_| FAILED)
+        },
+    )?;
+    paths.rewind().map_err(|_| FAILED)?;
+    // check-attr -z returns path, attribute, value triples. Retain only
+    // the value and fail closed on missing, truncated or excessive output.
+    let mut fields = 0;
+    let mut value = Vec::new();
+    let mut terminated = true;
+    process::stream_with_input(
+        git_dir,
+        command(&[
+            "--git-dir=.",
+            "check-attr",
+            "--cached",
+            "-z",
+            "--stdin",
+            "filter",
+        ]),
+        paths.into(),
+        deadline,
+        |chunk| {
+            for part in chunk.split_inclusive(|&b| b == 0) {
+                terminated = part.ends_with(&[0]);
+                if fields % 3 == 2 {
+                    value.extend_from_slice(part);
+                    if value.len() > 12
+                        || (terminated
+                            && !matches!(value.as_slice(), b"unspecified\0" | b"unset\0"))
+                    {
+                        return Err(FILTERED);
+                    }
+                }
+                if terminated {
+                    fields += 1;
+                    value.clear();
+                    if fields > count * 3 {
+                        return Err(FAILED);
+                    }
+                }
+            }
+            Ok(())
+        },
+    )?;
+    if !terminated || fields != count * 3 {
+        return Err(FAILED.into());
+    }
+    Ok(())
+}
+
 fn preflight(repo: &Repo, branch: &str, base: &str, deadline: Instant) -> Result<String, String> {
     let root = repo.path();
     let pinned = repo.agent_root()?;
@@ -449,6 +535,7 @@ fn preflight(repo: &Repo, branch: &str, base: &str, deadline: Instant) -> Result
     if !oid(&commit) {
         return Err(UNSAFE.into());
     }
+    check_checkout_filters(repo, &commit, deadline)?;
     Ok(commit)
 }
 
@@ -1493,6 +1580,79 @@ mod tests {
         assert!(lib
             .remove_workspace(&id, ws[0]["id"].as_str().unwrap())
             .is_err());
+    }
+
+    #[test]
+    fn base_filters_are_rejected_without_running_global_lfs() {
+        let (_tmp, mut lib, root, id) = setup();
+        let global = root.with_file_name("fixture.gitconfig");
+        let sentinel = root.with_file_name("smudge-ran");
+        fs::write(
+            &global,
+            format!(
+                "[filter \"lfs\"]\n required = true\n smudge = touch '{}'\n",
+                sentinel.display()
+            ),
+        )
+        .unwrap();
+        let mut inspect = git_command(&["config", "--global", "--get", "filter.lfs.required"]);
+        inspect.env("GIT_CONFIG_GLOBAL", &global);
+        assert_eq!(
+            process::run(
+                &pin(&root).unwrap(),
+                inspect,
+                Instant::now() + Duration::from_secs(5)
+            )
+            .unwrap(),
+            "true"
+        );
+        git(&root, &["switch", "-c", "filtered"]).unwrap();
+        let nested = root.join("nested");
+        fs::create_dir(&nested).unwrap();
+        fs::write(nested.join(".gitattributes"), "*.bin filter=lfs\n").unwrap();
+        fs::write(nested.join("payload.bin"), "version https://git-lfs.github.com/spec/v1\noid sha256:0000000000000000000000000000000000000000000000000000000000000000\nsize 10\n").unwrap();
+        git(&root, &["add", "nested"]).unwrap();
+        git(
+            &root,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-m",
+                "pointer",
+            ],
+        )
+        .unwrap();
+        git(&root, &["switch", "main"]).unwrap();
+        let before = fs::read(root.join(".git/index")).unwrap();
+        let failure = lib
+            .create_worktree(&id, "Filtered", "topic", "filtered")
+            .unwrap_err();
+        assert!(failure.contains("checkout filters"));
+        assert!(!sentinel.exists());
+        assert_eq!(fs::read(root.join(".git/index")).unwrap(), before);
+        assert!(!lib.worktree_root().unwrap().exists());
+        assert_eq!(lib.saved.projects[0].workspaces.len(), 2);
+        assert!(!root.join(".git/refs/heads/topic").exists());
+        git(&root, &["switch", "filtered"]).unwrap();
+        lib.create_worktree(&id, "Plain", "topic", "main").unwrap();
+        assert!(!sentinel.exists());
+    }
+
+    #[test]
+    fn detached_head_has_no_default_base() {
+        let (_tmp, mut lib, root, id) = setup();
+        git(&root, &["switch", "--detach"]).unwrap();
+        let head = git(&root, &["rev-parse", "HEAD"]).unwrap();
+        let state = lib.state();
+        let p = &state["projects"][0];
+        assert!(p["branch"].is_null());
+        assert_eq!(p["detachedCommit"], &head[..12]);
+        lib.create_worktree(&id, "One", "topic", "main").unwrap();
+        assert!(git(&root, &["symbolic-ref", "HEAD"]).is_err());
+        assert_eq!(git(&root, &["rev-parse", "HEAD"]).unwrap(), head);
     }
 
     #[test]

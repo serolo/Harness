@@ -268,7 +268,8 @@ function requireSafe(condition: unknown): asserts condition {
 function requireIdle(ctx: AppContext, id: string) {
   const registry = ctx.process.registry;
   requireSafe(
-    !registry.list(id).length &&
+    !ctx.harness.hasWorkspacePendingCompletion(id) &&
+      !registry.list(id).length &&
       !registry.hasUnresolvedStop(id) &&
       !ctx.process.listRunning(id).length,
   );

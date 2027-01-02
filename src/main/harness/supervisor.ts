@@ -1230,9 +1230,10 @@ export class HarnessSupervisor {
     return false;
   }
 
-  private hasWorkspacePendingCompletion(workspaceId: string): boolean {
+  /** Archive must also wait for terminal writes after streaming stops. */
+  hasWorkspacePendingCompletion(workspaceId: string): boolean {
     return (
-      this.hasWorkspaceActivity(workspaceId) ||
+      this.isActive(workspaceId) ||
       (this.finalizingByWorkspace.get(workspaceId) ?? 0) > 0
     );
   }

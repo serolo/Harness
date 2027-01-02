@@ -116,6 +116,7 @@ describe('external workspace operations', () => {
       integrations: { github: async () => ({ request }) },
       jira,
       notifications: { acknowledge: vi.fn() },
+      harness: { hasWorkspacePendingCompletion: () => false },
       process: {
         registry: { list: () => [], hasUnresolvedStop: () => false },
         listRunning: () => [],

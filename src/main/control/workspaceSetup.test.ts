@@ -14,6 +14,11 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { AppContext } from '../context';
+import { HarnessSupervisor } from '../harness/supervisor';
+import { MockHarness } from '../harness/mock';
+import { TurnRecorder } from '../harness/turns';
+import { TurnsRepo } from '../db/repos/turns';
+import { EventsRepo } from '../db/repos/events';
 import { openDb } from '../db';
 import { ProjectSettingsRepo } from '../db/repos/projectSettings';
 import { ProjectsRepo } from '../db/repos/projects';
@@ -89,6 +94,26 @@ it
       stopWorkspaceProcesses: stop,
       emit: vi.fn(),
     });
+    const harness = new HarnessSupervisor({
+      recorder: new TurnRecorder({
+        turns: new TurnsRepo(db),
+        events: new EventsRepo(db),
+      }),
+      getWorkspace: (id) => workspaces.get(id),
+      setStatus: (id, status) => workspaces.setStatus(id, status),
+      emit: vi.fn(),
+      notifications: {
+        turnDone: vi.fn(),
+      } as unknown as AppContext['notifications'],
+    });
+    harness.register(
+      new MockHarness({
+        defaultDelayMs: 0,
+        script: () => [
+          { event: { kind: 'text', delta: 'streaming' }, delayMs: 30000 },
+        ],
+      }),
+    );
     const server = createControlServer({
       dir: join(home, '.harness', 'control'),
       approve,
@@ -103,6 +128,7 @@ it
           workspaces,
           git,
           process: runs,
+          harness,
           notifications: { acknowledge },
           metaHarness: { assertWorkspaceAvailable: vi.fn() },
         } as unknown as AppContext,
@@ -166,7 +192,11 @@ it
       });
       expect(denied.isError).toBe(true);
       expect(await workspaces.list(projectId)).toEqual([]);
-      const clientId = await pair(['workspace', 'setup']);
+      const clientId = await pair(
+        scenario === 'setup'
+          ? ['workspace', 'setup']
+          : ['workspace', 'archive', 'observe', 'setup'],
+      );
       const submit = async (
         transport: string,
         requestId: string,
@@ -210,7 +240,6 @@ it
 
       if (scenario !== 'setup') {
         const transport = scenario === 'archive-cli' ? 'cli' : 'mcp';
-        await pair(['workspace', 'archive', 'observe', 'setup']);
         const config = { scripts: { setup: 'echo prepared >> marker' } };
         await stored.save(projectId, config);
         writeFileSync(join(repo, '.git', 'info', 'exclude'), 'marker\n');
@@ -280,6 +309,50 @@ it
         expect(await archive()).toMatchObject(conflict);
         expect(runs.listRunning(workspaceId)).toHaveLength(1);
         expect(await exited).toBe(0);
+        const startTurn = async () => {
+          let started!: () => void;
+          const streaming = new Promise<void>((resolve) => {
+            started = resolve;
+          });
+          await harness.startTurn(
+            workspaceId,
+            {
+              workspaceDir: path,
+              prompt: 'fixture',
+              attachments: [],
+              mcpConfig: [],
+              permissionPolicy: {},
+            },
+            {
+              push: (event) => {
+                if (event.kind === 'text') started();
+              },
+              end: vi.fn(),
+              error: vi.fn(),
+            },
+            'claude_code',
+          );
+          await streaming;
+          await workspaces.setStatus(workspaceId, 'idle');
+          expect(harness.isActive(workspaceId)).toBe(true);
+          expect((await workspaces.get(workspaceId))?.status).toBe('idle');
+        };
+        const finishTurn = async () => {
+          await harness.interrupt(workspaceId);
+          await vi.waitFor(async () =>
+            expect((await workspaces.get(workspaceId))?.status).toBe(
+              'needs_attention',
+            ),
+          );
+          await workspaces.setStatus(workspaceId, 'idle');
+        };
+        await startTurn();
+        try {
+          expect(await archive()).toMatchObject(conflict);
+          expect(harness.isActive(workspaceId)).toBe(true);
+        } finally {
+          await finishTurn();
+        }
         const child = {
           id: 'observed',
           workspaceId,
@@ -305,6 +378,8 @@ it
           release();
           await stopping;
         }
+        expect(await archive()).toMatchObject(conflict);
+        registry.unregister(child.id);
         await stored.save(projectId, {
           scripts: { archive: 'echo unsafe >> marker' },
         });
@@ -335,6 +410,16 @@ it
         });
         expect(await archive()).toMatchObject(conflict);
         registry.unregister(child.id);
+        approve.mockImplementationOnce(async () => {
+          await startTurn();
+          return true;
+        });
+        try {
+          expect(await archive()).toMatchObject(conflict);
+          expect(harness.isActive(workspaceId)).toBe(true);
+        } finally {
+          await finishTurn();
+        }
         expect((await workspaces.get(workspaceId))?.status).toBe('idle');
         const now = Date.now();
         const clock = vi.spyOn(Date, 'now').mockReturnValue(now);

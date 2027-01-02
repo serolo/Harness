@@ -8,6 +8,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import * as kill from './kill';
 import type { WorkspaceStatus } from '@shared/models';
 import { ProcessRegistry, ProcessRunner, type RunHandlers } from './index';
 import { removeTestDirectory } from '../test-utils';
@@ -42,6 +43,30 @@ function makeHandlers(): {
 const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 
 describe('ProcessRunner', () => {
+  it('holds archive admission after a best-effort deadline until actual child exit', async () => {
+    const registry = new ProcessRegistry();
+    const runner = new ProcessRunner(registry, async () => {});
+    const { handlers } = makeHandlers();
+    const id = await runner.start(
+      { workspaceId: 'w', cwd, name: 'deadline', command: 'sleep 1' },
+      handlers,
+    );
+    const deadline = vi
+      .spyOn(kill, 'treeKillEscalate')
+      .mockResolvedValueOnce(undefined);
+    try {
+      await runner.stop(id);
+      expect(runner.listRunning('w')).toEqual([]);
+      expect(registry.hasUnresolvedStop('w')).toBe(true);
+      await vi.waitFor(
+        () => expect(registry.hasUnresolvedStop('w')).toBe(false),
+        { timeout: 3000 },
+      );
+    } finally {
+      deadline.mockRestore();
+    }
+  });
+
   it('streams logs, surfaces the exit code, and sets/clears the running overlay', async () => {
     const status: Array<[string, WorkspaceStatus]> = [];
     const setStatus = vi.fn(async (id: string, s: WorkspaceStatus) => {

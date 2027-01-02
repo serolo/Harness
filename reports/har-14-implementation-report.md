@@ -26,3 +26,15 @@ Node v22.24.0, npm 10.9.9, Cargo 1.100.0, Apple Git 2.39.5. Installed locked loc
 ## Release boundary
 
 Named human security review and CI remain with the parent. This local verification does not satisfy that review gate. No PR, push, signing, release or installed app change.
+
+## Scoped security follow-up on 948140d
+
+The first independent review identified two P1 gaps. On the reviewed code, the new CLI and stdio MCP cases both archived a manually idle workspace with a streaming turn. The registry and direct runner tests also observed false clearance after a fulfilled stop without exit. The initial regression run failed four tests across three files.
+
+- **Active turns** — Preview, revalidation and the final admission checks now consult the existing supervisor pending-completion predicate. It covers `isActive` (including startup reservations) and turn finalization. The compiled fixtures use the real supervisor, SQLite recorder and workspace status writer with a local MockHarness adapter. They wait for text, set the row to idle and verify a conflict both before and during approval. The turn stays active until the test interrupts it.
+- **Unconfirmed stops** — Registry stop removes the actionable handle as before and retains its ID and workspace until the owner reports exit or sequence completion. The runner keeps Desktop's synthetic finalization and observes the child exit independently. A simulated deadline resolves the kill helper without signalling a real one-second sleep child. Archive stays blocked until its exit event. Separate tests cover independent PTY-style callbacks, rejection, and a fulfilled stop with no exit through both compiled transports. No PID guessing, additional process supervision or remote teardown was introduced.
+- **Boundaries** — Unconfirmed stops are held in memory for this Desktop session. A missing exit callback can keep remote archive unavailable. The evidence covers observed root exits, with no claim about descendants, detached children or recovery of process state across Desktop restarts. Human security sign-off and CI remain pending.
+
+The locked Cargo tests (33 passed), debug build and compiled control suite (222 passed across 16 files) passed again using the commands above. The full gate runs the ordinary suite separately from the compiled fixture.
+
+Follow-up `bash ci/harness-gates.sh` exited 0 with 2,584 tests passed and 20 skipped across 244 passing and two skipped files. Build, dispatch isolation and dependency verification passed. The advisory audit still reported 49 vulnerabilities (23 moderate, 19 high, 7 critical).

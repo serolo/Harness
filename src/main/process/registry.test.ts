@@ -61,17 +61,32 @@ describe('ProcessRegistry', () => {
     expect(reg.list('w1').map((h) => h.id)).toEqual(['b']);
   });
 
-  it('stop(id) invokes the handle stop() then unregisters, and is idempotent', async () => {
+  it('stop(id) is idempotent and remains uncertain until owner confirmation', async () => {
     const reg = new ProcessRegistry();
     let stopped = false;
     reg.register(handle('x', 'w', () => (stopped = true)));
 
     await reg.stop('x');
     expect(stopped).toBe(true);
+    expect(reg.hasUnresolvedStop('w')).toBe(true);
+    reg.unregister('x');
     expect(reg.hasUnresolvedStop('w')).toBe(false);
     expect(reg.list()).toEqual([]);
     // stopping an unknown / already-stopped id is a no-op
     await expect(reg.stop('x')).resolves.toBeUndefined();
+  });
+
+  it('keeps each signalled PTY unresolved until its own exit callback', async () => {
+    const reg = new ProcessRegistry();
+    for (const id of ['one', 'two'])
+      reg.register({ ...handle(id, 'w'), kind: 'pty' });
+    await reg.stopWorkspace('w');
+    expect(reg.list('w')).toEqual([]);
+    reg.unregister('one');
+    reg.unregister('one');
+    expect(reg.hasUnresolvedStop('w')).toBe(true);
+    reg.unregister('two');
+    expect(reg.hasUnresolvedStop('w')).toBe(false);
   });
 
   it('stopWorkspace is best-effort: a throwing stop() does not abort siblings', async () => {

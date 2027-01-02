@@ -274,6 +274,7 @@ export class WorkspaceManager {
     control?: {
       check: () => void;
       skipSetup: boolean;
+      onSetup?: (state: 'running' | 'succeeded' | 'failed') => void;
       expectedSha?: string;
       beforeCheckout?: (repoPath: string, ref: string) => Promise<string>;
       approvedSettings?: EffectiveSettings;
@@ -681,6 +682,7 @@ export class WorkspaceManager {
         settingsEnv,
       });
       control?.check();
+      control?.onSetup?.('running');
       const { exitCode } = await this.deps.runSetup(
         setupCmd,
         {
@@ -689,6 +691,7 @@ export class WorkspaceManager {
         },
         onSetupLog,
       );
+      control?.onSetup?.(exitCode === 0 ? 'succeeded' : 'failed');
       if (exitCode !== 0) {
         await this.setStatus(workspace.id, 'needs_attention');
       } else {

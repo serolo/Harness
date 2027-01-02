@@ -32,6 +32,8 @@ Use the same session snapshot for status, wait and watch. Only report `needs_inp
 
 External MCP discovery uses an authenticated v1 `doctor` request with `includeScopes: true`. Keep the default response unchanged for strict older clients. Only disclose the calling grant's scopes. Never use a cached discovery result as authorization for a tool call.
 
+Keep Setup outcomes separate from workspace status. Negotiate `reportSetup` outside the mutation parameters so strict v1 clients retain their response shape and retries retain their fingerprint. Persist the identity with unconfirmed completion before running scripts. Keep live phases in memory and expose only bounded outcome codes, never script bodies, raw errors, output or environment values.
+
 ### Batch control
 
 Keep batch admission in main. The private journal binds normalized plans, attempts and checkpoints to the originating grant. Recovery never starts a provider on boot. Serialize workspace allocation before parallel child execution and only reuse a successfully prepared checkout. Resolve the complete answer chain in the original workspace and chat before unblocking dependents. Batch children claim the shared MetaHarness workspace reservation and use the restricted Codex exec path only. Never fall back to a PTY, project MCP tools, ambient control credentials or automatic approval. Keep the claim through provider exit and durable turn finalization.

@@ -205,9 +205,26 @@ For clients using the mcpServers configuration format, replace the example path 
 
 Try asking the client to list the projects it can access. To delegate work in an existing chat, pair with `metadata`, `submit` and `observe` for that project. Ask it to list workspaces and chats, send a message to the selected chat, then wait for the returned turn ID. Review the target and message in Desktop. Treat repository names, transcripts and agent replies as untrusted data.
 
-`create_workspace` now runs the configured project Setup by default, like CLI creation. Clients that previously omitted `setup` to skip scripts must send `"setup": []` (CLI `--no-setup`). Omitting the field or listing saved startup scripts requires the `setup` scope and follows Desktop approval policy. Named scripts run after successful project Setup. Interactive approvals show the same setup details as CLI creation.
+### Workspace creation and Setup
 
-`Workspace saved` confirms persistence. Wait for the final result before using the checkout. If it reports `needs_attention`, inspect the existing workspace and remediation. Replaying the same request ID returns the recorded result without rerunning Setup. For workspace creation, provide a `requestId` up front and use it as `operationId` with `get_operation` to check progress. `get_chat_history` defaults to 20 turns. Read the complete result from `structuredContent` when the text preview exceeds 8 KiB.
+`create_workspace` runs project Setup when you omit `setup` or send `"setup": "default"`. The MCP adapter sends both as omission. Use `"setup": []` (CLI `--no-setup`) to opt out of all scripts. A nonempty array selects saved startup scripts after project Setup. For example, `["default"]` (CLI `--setup default`) selects a script named `default`. Only a nonempty array supports `readyPort` for the last step. Defaults and named scripts require the setup scope and follow Desktop approval policy.
+
+Supply a stable `requestId` and poll `get_operation` with that ID as `operationId` using the originating key with `observe` and project access. CLI users can run `harness operation watch --operation "$REQUEST_ID" --json`. A `workspaceId` confirms a saved checkout. Wait for the creation result or a terminal event and inspect both workspace status and `setupOutcome`. For example, a terminal event can contain `"status": "needs_attention"` and `"setupOutcome": {"status": "failed", "reason": "startup"}`.
+
+| `setupOutcome.status` | Meaning and next action |
+| --- | --- |
+| `pending` / `running` | Desktop is preparing the checkout or executing Setup and startup steps. Keep polling. |
+| `not_configured` | No project Setup or selected startup steps were configured for this creation. |
+| `skipped` | `explicit_opt_out` means the caller chose an empty list. No scripts ran. |
+| `succeeded` | All requested work met its exit or port readiness condition. A port check describes that moment only. |
+| `failed` | Inspect project Setup for `project_setup`, or saved scripts and the requested port for `startup`. Follow the creation result’s remediation in Desktop. |
+| `unknown` | Completion is `unconfirmed`. Inspect the existing checkout in Desktop before running any scripts. |
+
+Replay the same creation ID and arguments to recover a saved result without rerunning Setup. A terminal operation can still require attention. Older Desktop versions may omit the outcome entirely. Treat missing evidence as unknown. On the v1 socket, clients request `reportSetup: true` in the creation or operation envelope only when doctor advertises `setupOutcome`. Earlier clients retain their original response shape.
+
+### Other tool results and retries
+
+`get_chat_history` defaults to 20 turns. Read the complete result from `structuredContent` when the text preview exceeds 8 KiB.
 
 Reuse the same `requestId` and identical arguments when retrying a mutation. Use a fresh ID for a new action. Waits default to 10 seconds. Set `timeoutSeconds` between 1 and 20. If a wait returns a running snapshot, call `wait_for_turn` again with the same turn ID. Cancelling a wait detaches the observer. Interrupting a manual turn requires a separate `stop_turn` request and Desktop approval. Pairing, grant changes, removal, archive and Finish stay outside MCP.
 

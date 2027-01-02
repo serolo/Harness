@@ -94,6 +94,7 @@ impl Profile {
                 name: "Review".into(),
                 status: "idle".into(),
                 remediation: None,
+                setup_outcome: None,
                 progress: None,
             }];
             let chats = [harness_protocol::Chat {

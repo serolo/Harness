@@ -32,7 +32,33 @@ export const watchMethods = {
   'operation.watch': z.object({ operationId: id, cursor }).strict(),
 };
 const count = z.number().int().nonnegative();
+// Only fixed metadata may enter the journal or observation ring.
+export const setupOutcome = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('pending') }),
+  z.object({ status: z.literal('running') }),
+  z.object({ status: z.literal('not_configured') }),
+  z.object({
+    status: z.literal('skipped'),
+    reason: z.literal('explicit_opt_out'),
+  }),
+  z.object({ status: z.literal('succeeded') }),
+  z.object({
+    status: z.literal('failed'),
+    reason: z.enum(['project_setup', 'startup']),
+  }),
+  z.object({ status: z.literal('unknown'), reason: z.literal('unconfirmed') }),
+]);
+export type SetupOutcome = z.infer<typeof setupOutcome>;
+export const unconfirmed = {
+  status: 'unknown',
+  reason: 'unconfirmed',
+} as const;
+export const optedOut = {
+  status: 'skipped',
+  reason: 'explicit_opt_out',
+} as const;
 const payload = z.object({
+  setupOutcome: setupOutcome.optional(),
   workspaceId: id.optional(),
   turnId: id.optional(),
   chatId: id.optional(),

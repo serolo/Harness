@@ -73,3 +73,5 @@ itself and reject symlink mode `120000` even when the nested configuration path
 is absent. Git does not traverse symlinks during tree inspection.
 The checked-out filesystem and its ancestors
 must still pass the Codex policy before creating a chat or running the provider.
+
+For control creation, report lifecycle start and completion from the actual Setup runner. Only exit zero confirms success. Keep named startup readiness separate until every selected step has completed its exit or port check. An idle workspace alone cannot prove Setup ran.

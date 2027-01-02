@@ -44,5 +44,6 @@ export async function runSetup(
 
   const result = await cp;
 
-  return { exitCode: result.exitCode ?? 0 };
+  // A signal or launch failure has no successful exit.
+  return { exitCode: result.exitCode ?? -1 };
 }

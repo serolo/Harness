@@ -43,6 +43,11 @@ impl Entry {
             Some(Value::String(id)) if !self.read_only => id,
             _ => return Err(INVALID),
         };
+        // Canonical omission also works with older Desktop hosts.
+        if self.method == Method::WorkspaceCreate && fields.get("setup") == Some(&json!("default"))
+        {
+            fields.remove("setup");
+        }
         let mut wait = None;
         match self.method {
             Method::SessionWait | Method::RunWait => {
@@ -139,9 +144,11 @@ fn params_schema(method: Method, read_only: bool) -> Value {
             schema["dependentSchemas"]["projectId"] = json!({"oneOf":sources});
             let setup = &mut schema["properties"]["setup"];
             setup["items"] = CONTRACT["$defs"]["projectId"].clone();
-            setup["description"] = json!(
-                "Omit for project Setup, pass [] to skip all scripts, or list saved startup script names to run after Setup. Defaults and named scripts require setup permission."
-            );
+            *setup = json!({
+                "oneOf": [setup.clone(), {"const":"default","type":"string"}],
+                "description":"Omit or pass default for project Setup, [] to skip all scripts, or saved startup names to run after Setup. Defaults and named scripts require setup permission."
+            });
+            schema["dependentSchemas"]["readyPort"]["properties"]["setup"]["type"] = json!("array");
             schema["properties"]["current"]["type"] = json!("boolean");
         }
         Method::ProjectAdd => {
@@ -293,14 +300,14 @@ pub(crate) fn tools() -> Vec<Entry> {
         ),
         entry(
             "create_workspace",
-            "Create a workspace with Desktop approval. Choose exactly one of base, jira, pr or current=true. Branch requires base. Project Setup runs by default. Pass setup: [] to skip. Supply a requestId to monitor creation with get_operation.",
+            "Create a workspace with Desktop approval. Choose exactly one of base, jira, pr or current=true. Branch requires base. Project Setup runs by default. Pass setup: [] to skip. Check setupOutcome separately from workspaceId. Missing outcome means unconfirmed. Supply a requestId to monitor creation with get_operation.",
             WorkspaceCreate,
             "workspace",
             Destructive,
         ),
         entry(
             "get_operation",
-            "Read one page of creation progress. Use your create_workspace requestId as operationId.",
+            "Read creation progress and setupOutcome. A saved workspace can still be running Setup. Use your create_workspace requestId as operationId.",
             OperationWatch,
             "observe",
             Read,

@@ -440,6 +440,14 @@ describe.runIf(cli && process.platform !== 'win32')(
         ['session.finish', { turnId: 'turn-1' }],
         ['get_turn', { turnId: 'turn-1', requestId: 'unexpected' }],
         ['create_workspace', { projectId: 'p1', current: true, base: 'main' }],
+        [
+          'create_workspace',
+          { projectId: 'p1', current: true, setup: 'default', readyPort: 8081 },
+        ],
+        [
+          'create_workspace',
+          { projectId: 'p1', current: true, setup: 'echo forbidden' },
+        ],
         ['wait_for_turn', { turnId: 'turn-1', cursor: 'epoch:1' }],
         ['wait_for_turn', { turnId: 'turn-1', timeoutSeconds: 0 }],
         ['wait_for_turn', { turnId: 'turn-1', timeoutSeconds: 21 }],
@@ -463,12 +471,13 @@ describe.runIf(cli && process.platform !== 'win32')(
         { ...base, setup: [] },
         { ...base, setup: ['server'] },
       ];
+      await call('create_workspace', { ...base, setup: 'default' });
       for (const args of cases) await call('create_workspace', args);
       expect(
         requests
           .filter((r) => r.method === 'workspace.create')
           .map((r) => r.params),
-      ).toEqual(cases);
+      ).toEqual([base, ...cases]);
     });
 
     it('bounds large history text in UTF-8 bytes while preserving the structured result', async () => {

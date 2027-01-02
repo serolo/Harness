@@ -554,6 +554,7 @@
         "method": {
           "const": "workspace.create"
         },
+        "reportSetup": { "const": true },
         "params": {
           "type": "object",
           "required": ["projectId"],
@@ -1107,6 +1108,7 @@
         "method": {
           "const": "operation.watch"
         },
+        "reportSetup": { "const": true },
         "params": {
           "type": "object",
           "required": ["operationId"],

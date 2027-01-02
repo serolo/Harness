@@ -27,6 +27,10 @@ import {
   watchMethods,
   Monitor,
   type Snapshot,
+  setupOutcome,
+  type SetupOutcome,
+  optedOut,
+  unconfirmed,
 } from './monitor';
 import { questionMethods, questionResponses } from './questionsProtocol';
 import { createBatches, type BatchOptions } from './batches';
@@ -132,14 +136,18 @@ const envelope = z
     version: z.literal(1),
     requestId: id,
     method: z.string(),
+    reportSetup: z.literal(true).optional(),
     params: z.unknown(),
     token: z.string().min(1).max(256).optional(),
   })
   .strict();
 const project = z.object({ projectId, name: z.string().max(4096) });
+const inspectSetup =
+  'Setup completion is unconfirmed. Inspect this workspace before running any scripts.';
 const workspace = project.extend({
   workspaceId: projectId,
   status: text,
+  setupOutcome: setupOutcome.optional(),
   remediation: text.optional(),
   progress: z.array(text).max(32).optional(),
 });
@@ -273,7 +281,7 @@ interface Options {
       detail: string,
       effects?: { archiveScript: boolean },
     ) => Promise<void>,
-    progress: (stage: string) => void,
+    progress: (stage: string, outcome?: SetupOutcome) => void,
     allowSetup: boolean,
     checkpoint?: (id: string, name: string) => void,
     beginMutation?: () => void,
@@ -300,7 +308,13 @@ export function createControlServer(options: Options) {
   // Approved lookups are observable before checkout is durably reserved.
   const creating = new Map<
     string,
-    { projectId: string; runId: string; stage?: string }
+    {
+      projectId: string;
+      runId: string;
+      stage?: string;
+      workspaceId?: string;
+      setupOutcome: SetupOutcome;
+    }
   >();
   let batches: ReturnType<typeof createBatches> | undefined;
   const features = [
@@ -426,7 +440,13 @@ export function createControlServer(options: Options) {
       if (!state.enabled || !stop) reject('unavailable');
       const request = parsed.data;
       method = request.method;
-      if (!features.includes(method)) reject('invalid_request');
+      if (
+        !features.includes(method) ||
+        (request.reportSetup &&
+          method !== 'workspace.create' &&
+          method !== 'operation.watch')
+      )
+        reject('invalid_request');
       grant = authorized(request.token);
       revision = grant?.revision ?? 0;
       if (method === 'doctor') {
@@ -440,7 +460,9 @@ export function createControlServer(options: Options) {
           version: '1',
           host: 'electron',
           instanceId,
-          features,
+          features: options.workspaces
+            ? [...features, 'setupOutcome']
+            : features,
           paired: Boolean(grant),
           ...(includeScopes && grant ? { scopes: grant.scopes } : {}),
         });
@@ -672,7 +694,9 @@ export function createControlServer(options: Options) {
               return {
                 operationId: watch.operationId,
                 workspaceId: saved?.workspaceId,
-                stage: entry ? undefined : live?.stage,
+                stage: live?.stage,
+                setupOutcome:
+                  live?.setupOutcome ?? saved?.setupOutcome ?? unconfirmed,
                 status: live
                   ? 'running'
                   : entry?.creationFailed
@@ -691,6 +715,9 @@ export function createControlServer(options: Options) {
         checkActive();
         if (!target) reject('denied');
         if (!watch.cursor) audit('ok');
+        // Keep shared cursor history intact for observers of either version.
+        if ('operationId' in watch && !request.reportSetup)
+          for (const event of result.events) delete event.setupOutcome;
         return ok(result);
       }
       const runId = randomUUID();
@@ -699,6 +726,18 @@ export function createControlServer(options: Options) {
       const allowSetup = client.scopes.includes('setup');
       const create = method === 'workspace.create';
       const archive = method === 'workspace.archive';
+      const mutationResponse = (
+        value: NonNullable<State['ledger'][number]['result']>,
+      ) => {
+        if (!create || !('projectId' in value && 'workspaceId' in value))
+          return ok(value);
+        const { setupOutcome: outcome, ...legacy } = value;
+        if (!request.reportSetup) return ok(legacy);
+        const current =
+          creating.get(key)?.setupOutcome ?? outcome ?? unconfirmed;
+        if (current.status === 'unknown') legacy.remediation ??= inspectSetup;
+        return ok({ ...legacy, setupOutcome: current });
+      };
       // Only an explicit skip can be approved without resolving project settings.
       const setup =
         ws && 'setup' in ws && Array.isArray(ws.setup) ? ws.setup : undefined;
@@ -716,7 +755,11 @@ export function createControlServer(options: Options) {
         if (creating.has(key) || state.ledger.some((row) => row.key === key))
           reject('conflict');
         monitor.resetOperation(key);
-        creating.set(key, { projectId: ws.projectId, runId });
+        creating.set(key, {
+          projectId: ws.projectId,
+          runId,
+          setupOutcome: skipSetup ? optedOut : { status: 'pending' },
+        });
       };
       const dispatchWorkspace = async (
         reservation?: State['ledger'][number],
@@ -740,7 +783,7 @@ export function createControlServer(options: Options) {
             startCreation();
             approved = true;
           },
-          (stage) => {
+          (stage, outcome) => {
             if (
               !create ||
               stages.length >= 32 ||
@@ -754,11 +797,14 @@ export function createControlServer(options: Options) {
             const live = creating.get(key);
             if (live?.runId === runId) {
               live.stage = message;
+              if (outcome) live.setupOutcome = setupOutcome.parse(outcome);
               monitor.publish('operation', key, {
                 type: 'progress',
                 operationId: requestId,
                 status: 'running',
                 stage: message,
+                workspaceId: live.workspaceId,
+                setupOutcome: live.setupOutcome,
               });
             }
             sendProgress({ ...base, progress: message });
@@ -768,14 +814,18 @@ export function createControlServer(options: Options) {
           (workspaceId, name) => {
             if (!reservation || !create || !reserved) reject('invalid_request');
             checkActive();
+            const live = creating.get(key);
+            if (live?.runId === runId) live.workspaceId = workspaceId;
             // Persist identity before setup. A lost completion must not run scripts twice.
             reservation.result = workspace.parse({
               workspaceId,
               projectId: ws.projectId,
               name,
               status: 'needs_attention',
-              remediation:
-                'Setup completion is unconfirmed. Inspect this workspace before running any scripts.',
+              setupOutcome: skipSetup ? optedOut : unconfirmed,
+              remediation: skipSetup
+                ? 'Setup was skipped. Inspect the saved checkout in Harness.'
+                : inspectSetup,
             });
             save();
           },
@@ -887,7 +937,7 @@ export function createControlServer(options: Options) {
             !client.projectIds.includes(previous.chatProjectId))
         )
           reject('denied');
-        return ok(previous.result);
+        return mutationResponse(previous.result);
       }
       if (create && creating.has(key)) reject('conflict');
       if (target && !ids.includes(target)) reject('denied');
@@ -983,7 +1033,7 @@ export function createControlServer(options: Options) {
       entry.result =
         'workspaceId' in result ? { ...result, progress: undefined } : result;
       audit('ok');
-      return ok(result);
+      return mutationResponse(result);
     } catch (error) {
       const code =
         error instanceof AppError &&

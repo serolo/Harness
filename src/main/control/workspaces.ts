@@ -14,6 +14,7 @@ import { previewProjectSettings } from '../settings/projectStore';
 import { ProjectsRepo } from '../db/repos/projects';
 import { resolveCliPullRequest, settingsForProject } from '../ipc/register';
 import { resolveSetupSteps, runSetupSteps } from '../workspace/setupSteps';
+import { optedOut, unconfirmed, type SetupOutcome } from './monitor';
 
 function summary(ws: Workspace) {
   return {
@@ -26,7 +27,7 @@ function summary(ws: Workspace) {
 
 type Check = () => void;
 type BeforeCheckout = (repoPath: string, ref: string) => Promise<string>;
-type Progress = (message: string) => void;
+type Progress = (message: string, outcome?: SetupOutcome) => void;
 type Checkpoint = (id: string, name: string) => void;
 
 async function create(
@@ -182,7 +183,16 @@ async function create(
   }
   check();
   if (pr !== undefined || !skipSetup) beginMutation();
-  progress('Preparing checkout');
+  const configured = settings?.scripts.setup !== undefined;
+  const initial: SetupOutcome = skipSetup
+    ? optedOut
+    : configured || steps.length
+      ? { status: 'pending' }
+      : { status: 'not_configured' };
+  progress('Preparing checkout', initial);
+  // Workspace status can change independently. Require the actual runner result.
+  const lifecycle: { state?: 'running' | 'succeeded' | 'failed' } = {};
+  let startup = false;
   let saved: Workspace | undefined;
   try {
     const ws = await ctx.workspaces.create(
@@ -199,20 +209,33 @@ async function create(
       {
         check,
         skipSetup,
+        onSetup: (state) => {
+          lifecycle.state = state;
+          if (state === 'running')
+            progress('Running project Setup', { status: 'running' });
+        },
         expectedSha,
         ...(beforeCheckout ? { beforeCheckout } : {}),
         ...(settings ? { approvedSettings: settings } : {}),
       },
     );
     saved = ws;
-    if (ws.status === 'needs_attention')
+    if (configured && lifecycle.state !== 'succeeded')
+      throw new Error('setup_incomplete');
+    if (ws.status === 'needs_attention' || ws.status === 'archived')
       return {
         ...summary(ws),
+        setupOutcome: steps.length
+          ? unconfirmed
+          : configured
+            ? { status: 'succeeded' }
+            : initial,
         remediation:
           'Review project setup and dependencies in Harness before retrying.',
       };
     if (steps.length && settings) {
       check();
+      startup = true;
       const registry = ctx.process.registry;
       const id = `workspace-startup:${ws.id}`;
       const controller = new AbortController();
@@ -234,7 +257,7 @@ async function create(
           (chunk) => {
             if (chunk.kind === 'step') {
               check();
-              progress('Running saved startup script');
+              progress('Running saved startup script', { status: 'running' });
             }
           },
         );
@@ -242,19 +265,36 @@ async function create(
         registry.unregister(id);
       }
     }
-    progress('Workspace ready');
-    return summary(ws);
+    const outcome: SetupOutcome =
+      configured || steps.length ? { status: 'succeeded' } : initial;
+    progress(
+      skipSetup ? 'Workspace created without Setup' : 'Workspace ready',
+      outcome,
+    );
+    return { ...summary(ws), setupOutcome: outcome };
   } catch (error) {
     // Once committed, return the durable identity even if setup cannot finish.
     if (!saved) throw error;
     const latest = await ctx.workspaces.get(saved.id);
-    if (latest && latest.status !== 'archived')
+    if (
+      latest &&
+      latest.status !== 'archived' &&
+      latest.status !== 'needs_attention'
+    )
       await ctx.workspaces.setStatus(saved.id, 'needs_attention');
     return {
       ...summary(saved),
+      setupOutcome: startup
+        ? { status: 'failed', reason: 'startup' }
+        : lifecycle.state === 'failed'
+          ? { status: 'failed', reason: 'project_setup' }
+          : initial.status === 'pending'
+            ? unconfirmed
+            : initial,
       status: latest?.status === 'archived' ? 'archived' : 'needs_attention',
-      remediation:
-        'Inspect the existing workspace and check scripts, PATH and dependencies before retrying.',
+      remediation: startup
+        ? 'Check the saved startup scripts and any requested readiness port in Harness before retrying.'
+        : 'Inspect the existing workspace, project Setup, PATH and dependencies in Harness before retrying.',
     };
   }
 }

@@ -288,9 +288,17 @@ describe.skipIf(process.platform === 'win32')(
       params: object = {},
       token?: string,
       requestId = 'req1',
+      reportSetup?: true,
     ) {
       return send(
-        JSON.stringify({ version: 1, requestId, method, params, token }),
+        JSON.stringify({
+          version: 1,
+          requestId,
+          method,
+          params,
+          token,
+          reportSetup,
+        }),
       );
     }
     beforeEach(async () => {
@@ -776,6 +784,23 @@ describe.skipIf(process.platform === 'win32')(
       server = host();
       await server.enable();
       expect(await create(12)).toMatchObject({ ok: true, data: workspace });
+      // A pre-outcome record cannot prove whether scripts ran.
+      expect(
+        await request(
+          'workspace.create',
+          { projectId: 'p1', pr: 12, setup: ['server'] },
+          token,
+          'create',
+          true,
+        ),
+      ).toMatchObject({
+        ok: true,
+        data: {
+          workspaceId: 'w1',
+          setupOutcome: { status: 'unknown', reason: 'unconfirmed' },
+          remediation: expect.any(String),
+        },
+      });
       expect(await create(13)).toMatchObject({
         ok: false,
         error: { code: 'conflict' },
@@ -811,7 +836,10 @@ describe.skipIf(process.platform === 'win32')(
 
     it('recovers a saved workspace checkpoint after setup interruption without reissuing creation', async () => {
       const { token } = (
-        await request('pair', { ...pair, scopes: ['workspace', 'setup'] })
+        await request('pair', {
+          ...pair,
+          scopes: ['workspace', 'setup', 'observe'],
+        })
       ).data!;
       workspaces.mockImplementationOnce(
         async (
@@ -830,12 +858,13 @@ describe.skipIf(process.platform === 'win32')(
           throw new Error('simulated interruption');
         },
       );
-      const create = () =>
+      const create = (reportSetup?: true) =>
         request(
           'workspace.create',
           { projectId: 'p1', base: 'main' },
           token,
           'interrupt',
+          reportSetup,
         );
       await create();
       server.close();
@@ -850,6 +879,23 @@ describe.skipIf(process.platform === 'win32')(
           remediation: expect.any(String),
         },
       });
+      const setupOutcome = { status: 'unknown', reason: 'unconfirmed' };
+      expect(await create(true)).toMatchObject({
+        data: { workspaceId: 'w1', setupOutcome },
+      });
+      expect(await create()).not.toHaveProperty('data.setupOutcome');
+      const watch = (reportSetup?: true) =>
+        request(
+          'operation.watch',
+          { operationId: 'interrupt' },
+          token,
+          'watch',
+          reportSetup,
+        );
+      expect(await watch(true)).toMatchObject({
+        data: { done: true, events: [{ workspaceId: 'w1', setupOutcome }] },
+      });
+      expect(await watch()).not.toHaveProperty('data.events.0.setupOutcome');
       expect(workspaces).toHaveBeenCalledTimes(1);
     });
 

@@ -321,6 +321,7 @@ describe('external workspace operations', () => {
     expect(result).toMatchObject({
       workspaceId: 'w1',
       status: 'needs_attention',
+      setupOutcome: { status: 'unknown', reason: 'unconfirmed' },
       remediation: expect.any(String),
     });
     expect(JSON.stringify([result, progress.mock.calls])).not.toContain(

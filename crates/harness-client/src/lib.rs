@@ -242,7 +242,7 @@ async fn exchange(
     let first = open(&path, start && profile == "default").await?;
     // A disposable peer receives no credentials. For a live profile, negotiate
     // without credentials and reject cutover between the two connections.
-    let (stream, account) = {
+    let (stream, account, report_setup) = {
         let pid = peer_pid(&first)?;
         if !fixture() {
             verify_peer(pid)?
@@ -254,8 +254,8 @@ async fn exchange(
             params: json!({}),
             token: None,
         };
-        let info: Doctor =
-            serde_json::from_value(send(first, &hello, |_| {}).await?).map_err(|_| invalid())?;
+        let info: Doctor = serde_json::from_value(send(first, &hello, false, |_| {}).await?)
+            .map_err(|_| invalid())?;
         if !matches!(info.host.as_str(), "electron" | "tauri")
             || info.version != "1"
             || info.instance_id.is_empty()
@@ -276,12 +276,19 @@ async fn exchange(
         if !fixture() {
             verify_peer(pid)?
         }
-        (stream, format!("{}:{profile}", info.host))
+        let report_setup = matches!(
+            request.method,
+            Method::WorkspaceCreate | Method::OperationWatch
+        ) && info
+            .features
+            .iter()
+            .any(|feature| feature == "setupOutcome");
+        (stream, format!("{}:{profile}", info.host), report_setup)
     };
     if request.method != Method::Pair {
         request.token = credentials::read(&account)?;
     }
-    let data = send(stream, &request, progress).await?;
+    let data = send(stream, &request, report_setup, progress).await?;
     match request.method {
         Method::Doctor => checked::<Doctor>(data),
         Method::Pair => {
@@ -442,9 +449,26 @@ fn validate_workspace(request: &Request, w: &Value) -> Result<(), Failure> {
 async fn send(
     mut stream: UnixStream,
     request: &Request,
+    report_setup: bool,
     progress: impl Fn(&str),
 ) -> Result<Value, Failure> {
-    let mut frame = serde_json::to_vec(&request).map_err(|_| invalid())?;
+    // Opt in outside mutation params so old hosts and replay fingerprints stay compatible.
+    #[derive(Serialize)]
+    struct SetupRequest<'a> {
+        #[serde(flatten)]
+        request: &'a Request,
+        #[serde(rename = "reportSetup")]
+        report_setup: bool,
+    }
+    let mut frame = if report_setup {
+        serde_json::to_vec(&SetupRequest {
+            request,
+            report_setup,
+        })
+    } else {
+        serde_json::to_vec(request)
+    }
+    .map_err(|_| invalid())?;
     if frame.len() > MAX_FRAME {
         return Err(failure("frame_too_large", "Request too large."));
     }

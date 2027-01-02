@@ -356,6 +356,35 @@ pub struct Projects {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetupOutcome {
+    pub status: SetupStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<SetupReason>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupStatus {
+    Pending,
+    Running,
+    Skipped,
+    NotConfigured,
+    Succeeded,
+    Failed,
+    Unknown,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupReason {
+    ExplicitOptOut,
+    ProjectSetup,
+    Startup,
+    Unconfirmed,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Workspace {
     pub project_id: String,
     pub workspace_id: String,
@@ -363,6 +392,8 @@ pub struct Workspace {
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remediation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup_outcome: Option<SetupOutcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<Vec<String>>,
 }
@@ -522,6 +553,8 @@ pub struct WatchEvent {
     pub turn_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup_outcome: Option<SetupOutcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

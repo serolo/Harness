@@ -25,6 +25,32 @@
       "maxLength": 4096,
       "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
     },
+    "setupOutcome": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": {
+          "enum": [
+            "pending",
+            "running",
+            "skipped",
+            "not_configured",
+            "succeeded",
+            "failed",
+            "unknown"
+          ]
+        },
+        "reason": {
+          "enum": [
+            "explicit_opt_out",
+            "project_setup",
+            "startup",
+            "unconfirmed"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "workspace": {
       "type": "object",
       "required": ["projectId", "name", "workspaceId", "status"],
@@ -48,6 +74,7 @@
         "status": {
           "$ref": "#/$defs/text"
         },
+        "setupOutcome": { "$ref": "#/$defs/setupOutcome" },
         "remediation": {
           "$ref": "#/$defs/text"
         },
@@ -236,6 +263,7 @@
           "minLength": 1,
           "maxLength": 128
         },
+        "setupOutcome": { "$ref": "#/$defs/setupOutcome" },
         "operationId": {
           "type": "string",
           "minLength": 1,

@@ -20,13 +20,13 @@ Keep the packaged macOS listener opt-in and separate from renderer IPC. Start it
 
 Treat approval preferences as a second check on an authenticated grant. They never confer scopes or project membership. Keep pairing interactive. Route authenticated confirmations through the server's policy decision before taking the dialog lock. Only interactive requests consume the prompt quota. Recheck identity, revision, expiry and target membership across waits. Keep audit records bounded and exclude credentials, user input and preview contents.
 
-Derive effects from resolved Desktop state. An omitted setup list can run defaults. Preview and revalidate using Desktop’s strict legacy import checks without persisting or deleting files. If validation fails, pass an explicit empty shared layer to the tolerant merge so it cannot reload rejected commands. Archive scripts require setup consent. Batch approvals cover every project in the manifest, including nested PR checks. Registration extends project membership and needs separate expansion consent for automatic approval. Preserve previews, idempotency reservations and provider isolation even when the dialog is skipped.
+Derive effects from resolved Desktop state. An omitted setup list can run defaults. Preview and revalidate using Desktop’s strict legacy import checks without persisting or deleting files. If validation fails, pass an explicit empty shared layer to the tolerant merge so it cannot reload rejected commands. Remote archive rejects configured archive scripts and always requires one-time consent. Never auto-approve it, including for legacy grants. Batch approvals cover every project in the manifest, including nested PR checks. Registration extends project membership and needs separate expansion consent for automatic approval. Preserve previews, idempotency reservations and provider isolation even when the dialog is skipped.
 
 Use the shared grant lifetime predicate everywhere, including batch recovery and status. Only explicit indefinite grants ignore the numeric expiry, which remains for older readers. Old profiles default to finite and interactive. Keep edits local, revision-checked and free of bearer credentials or digests in returned details. Never revive a revoked or expired key by editing it.
 
 ### Local control monitoring
 
-Keep observer data limited to validated metadata. Register the target before reading durable state, bind each cursor to its channel epoch, and recover evicted history with a fresh snapshot. Polling must recheck the paired client's project grant and must never acknowledge Desktop notifications or cancel work on disconnect. Creation watches use the originating client's request ID and current project access. Track approved lookups in memory until the durable checkout reservation. A failed preview must release its ID and a fresh attempt must start a new cursor epoch. Keep stop and finish scoped to the exact manual turn and route saved task runs through scheduler claims.
+Keep observer data limited to validated metadata. Register the target before reading durable state, bind each cursor to its channel epoch, and recover evicted history with a fresh snapshot. Polling must recheck the paired client's project grant and must never acknowledge Desktop notifications or cancel work on disconnect. Creation and archive watches use the originating client's request ID and current project access. Track approved lookups in memory until the durable checkout reservation. A failed preview must release its ID and a fresh attempt must start a new cursor epoch. Keep stop and finish scoped to the exact manual turn and route saved task runs through scheduler claims.
 
 Use the same session snapshot for status, wait and watch. Only report `needs_input` for the latest eligible, unclaimed structured question. Metadata responses omit usage. A contextless turn is observable only while a saved non-meta task in that workspace points to it. Verify the association again after finalization. Never use this exception for chat history, stop or finish.
 
@@ -55,3 +55,8 @@ Keep discovery responsive during approval and cancel pending pairing on disable 
 Registration consent covers new repositories only. Never return an existing project
 for a duplicate path unless its ID is already in the grant. The v1 pair request
 remains capped at 30 days. Only Desktop can extend it or remove the expiry.
+
+
+### Remote archive
+
+Keep CLI and MCP on workspace.archive. New clients send keepCheckout=true so older hosts reject the request. Keep the socket readable through approval, recheck grant and peer at reservation and commit, and bind polling to the same client, project and operation ID. Never reuse an ID across creation and archive. Keep failed previews retryable and preserve uncertainty after reservation. Use a disposable debug fixture for cross-runtime verification.

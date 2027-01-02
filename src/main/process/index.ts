@@ -107,6 +107,21 @@ export interface RunningRunInfo {
 export class ProcessRegistry {
   private readonly handles = new Map<string, ProcessHandle>();
 
+  // stop() removes handles before awaiting teardown. Keep uncertain exits
+  // visible to remote archive even after a rejected stop.
+  private readonly unresolved = new Map<string, number>();
+  hasUnresolvedStop(workspaceId: string): boolean {
+    return this.unresolved.has(workspaceId);
+  }
+  private async stopTracked(handle: ProcessHandle) {
+    const id = handle.workspaceId;
+    this.unresolved.set(id, (this.unresolved.get(id) ?? 0) + 1);
+    await handle.stop();
+    const remaining = this.unresolved.get(id)! - 1;
+    if (remaining) this.unresolved.set(id, remaining);
+    else this.unresolved.delete(id);
+  }
+
   /** Record a started process. */
   register(handle: ProcessHandle): void {
     this.handles.set(handle.id, handle);
@@ -133,7 +148,7 @@ export class ProcessRegistry {
     const handle = this.handles.get(id);
     if (!handle) return;
     this.handles.delete(id);
-    await handle.stop();
+    await this.stopTracked(handle);
   }
 
   /**
@@ -144,7 +159,9 @@ export class ProcessRegistry {
   async stopWorkspace(workspaceId: string): Promise<void> {
     const targets = this.list(workspaceId);
     for (const h of targets) this.handles.delete(h.id);
-    const results = await Promise.allSettled(targets.map((h) => h.stop()));
+    const results = await Promise.allSettled(
+      targets.map((h) => this.stopTracked(h)),
+    );
     this.logRejections('stopWorkspace', results);
   }
 
@@ -155,7 +172,9 @@ export class ProcessRegistry {
   async killAll(): Promise<void> {
     const targets = [...this.handles.values()];
     this.handles.clear();
-    const results = await Promise.allSettled(targets.map((h) => h.stop()));
+    const results = await Promise.allSettled(
+      targets.map((h) => this.stopTracked(h)),
+    );
     this.logRejections('killAll', results);
   }
 

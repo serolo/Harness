@@ -84,7 +84,9 @@ describe.skipIf(process.platform === 'win32')(
         }
         return method === 'workspace.list'
           ? { workspaces: [workspace] }
-          : workspace;
+          : method === 'workspace.archive'
+            ? { ...workspace, status: 'archived' }
+            : workspace;
       },
     );
     const chats = vi.fn(
@@ -676,12 +678,15 @@ describe.skipIf(process.platform === 'win32')(
       server.close();
       server = host();
       await server.enable();
-      expect(await archive()).toMatchObject({ ok: true, data: workspace });
+      expect(await archive()).toMatchObject({
+        ok: true,
+        data: { ...workspace, status: 'archived' },
+      });
       expect(workspaces).toHaveBeenCalledTimes(2);
     });
     it('retries a changed archive preview but retains uncertainty after mutation starts', async () => {
       const { token } = (
-        await request('pair', { ...pair, scopes: ['archive'] })
+        await request('pair', { ...pair, scopes: ['archive', 'observe'] })
       ).data!;
       const archive = () =>
         request(
@@ -716,7 +721,7 @@ describe.skipIf(process.platform === 'win32')(
       );
       expect(await archive()).toMatchObject({
         ok: false,
-        error: { code: 'execution_failed' },
+        error: { code: 'outcome_unknown' },
       });
       server.close();
       server = host();
@@ -724,6 +729,19 @@ describe.skipIf(process.platform === 'win32')(
       expect(await archive()).toMatchObject({
         ok: false,
         error: { code: 'outcome_unknown' },
+      });
+      expect(
+        await request(
+          'operation.watch',
+          { operationId: 'archive-race' },
+          token,
+        ),
+      ).toMatchObject({
+        ok: true,
+        data: {
+          done: true,
+          events: [{ status: 'outcome_unknown', workspaceId: 'w1' }],
+        },
       });
       expect(workspaces).toHaveBeenCalledTimes(2);
     });
@@ -771,7 +789,10 @@ describe.skipIf(process.platform === 'win32')(
           'retire',
         );
       expect(await create(12)).toMatchObject({ ok: true, data: workspace });
-      expect(await archive()).toMatchObject({ ok: true, data: workspace });
+      expect(await archive()).toMatchObject({
+        ok: true,
+        data: { ...workspace, status: 'archived' },
+      });
       server.close();
       server = host();
       await server.enable();
@@ -780,7 +801,10 @@ describe.skipIf(process.platform === 'win32')(
         ok: false,
         error: { code: 'conflict' },
       });
-      expect(await archive()).toMatchObject({ ok: true, data: workspace });
+      expect(await archive()).toMatchObject({
+        ok: true,
+        data: { ...workspace, status: 'archived' },
+      });
       expect(workspaces).toHaveBeenCalledTimes(2);
     });
 

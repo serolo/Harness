@@ -59,11 +59,11 @@
 
 Keep CLI mutations in the main process and route creation through the shared workspace manager. Resolve Jira before Git and pin PR checkout to the approved head. Persist the workspace ID before setup so interrupted requests can be reconciled without replaying repository code. Only explicit open requests should change selection.
 
-Keep restricted Git execution scoped to the operation. Check effective filters in the actual checkout before archive status, including worktree-local config. Recheck the approved snapshot after the dialog and validate removal again after script execution and process shutdown. Retain managed-root and orphan checks.
+Keep restricted Git execution scoped to the operation. Check effective filters in the actual checkout before archive status, including worktree-local config. Remote archive requires a registered clean checkout, an idle workspace, no archive script and no unresolved processes. Verify identity and status again after approval. Keep the checkout even when local Desktop settings request deletion. Never enter repair, teardown or removal from control. Detached processes cannot be ruled out. Fresh remote creation must skip retained folders and never force-clean on failure.
 
 For CLI and MCP creation, preview effective project Setup and named startup steps without exposing commands or environment values. Read settings without migrating legacy files. Ask before Jira lookup. Recheck project path and settings after approval, then pin the reviewed snapshot through checkout. Only an explicit empty list disables setup. PR creation also requires resolving the repository and commit before approval, rechecking the PR and verifying the fetched SHA.
 
-For setup-capable creation, all PR creation and archive, call the control server's mutation callback only after validating the approved preview, immediately before entering the workspace manager. That callback durably reserves the request ID. Denied or stale previews can safely retry with the same ID. After mutation begins, keep the reservation even if completion is uncertain.
+For setup-capable creation and all PR creation, call the control server's mutation callback only after validating the approved preview, immediately before entering the workspace manager. For archive, invoke it inside the manager after revalidation immediately before the guarded update. That callback durably reserves the request ID. Denied or stale previews can safely retry with the same ID. After mutation begins, keep the reservation even if completion is uncertain.
 
 For Codex batches, preview available local trees without network access. Recheck
 the resolved source after fetch and before adding a worktree. Use the inspected

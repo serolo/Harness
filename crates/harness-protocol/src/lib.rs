@@ -164,7 +164,13 @@ impl Request {
                 p.len() == 2 && valid_text(string("path")) && valid_text(string("url"))
             }
             Method::WorkspaceList => p.len() == 1 && project_id(string("projectId")),
-            Method::WorkspaceGet | Method::WorkspaceOpen | Method::WorkspaceArchive => {
+            Method::WorkspaceArchive => {
+                p.len() == 3
+                    && p.get("keepCheckout") == Some(&Value::Bool(true))
+                    && project_id(string("projectId"))
+                    && project_id(string("workspaceId"))
+            }
+            Method::WorkspaceGet | Method::WorkspaceOpen => {
                 p.len() == 2 && project_id(string("projectId")) && project_id(string("workspaceId"))
             }
             Method::WorkspaceCreate => {

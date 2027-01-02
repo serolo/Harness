@@ -68,6 +68,7 @@ describe('ProcessRegistry', () => {
 
     await reg.stop('x');
     expect(stopped).toBe(true);
+    expect(reg.hasUnresolvedStop('w')).toBe(false);
     expect(reg.list()).toEqual([]);
     // stopping an unknown / already-stopped id is a no-op
     await expect(reg.stop('x')).resolves.toBeUndefined();
@@ -89,6 +90,8 @@ describe('ProcessRegistry', () => {
     reg.register(handle('other', 'w2', () => stopped.push('other')));
 
     await expect(reg.stopWorkspace('w')).resolves.toBeUndefined();
+    expect(reg.hasUnresolvedStop('w')).toBe(true);
+    expect(reg.hasUnresolvedStop('w2')).toBe(false);
     expect(stopped.sort()).toEqual(['ok1', 'ok2']); // both non-throwing siblings ran
     expect(reg.list('w')).toEqual([]); // workspace cleared despite the throw
     expect(reg.list('w2').map((h) => h.id)).toEqual(['other']); // other ws untouched

@@ -15,7 +15,7 @@
 //   - Broadcast events are emitted ONLY AFTER the corresponding DB write commits.
 //   - Exactly one code path (`setStatus`) emits `workspace:status`.
 
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import {
   existsSync,
   readdirSync,
@@ -117,7 +117,7 @@ async function countDirectoryFiles(root: string): Promise<number> {
   return count;
 }
 
-function isAppManagedWorktreePath(
+export function isAppManagedWorktreePath(
   project: { id: string; directoryName: string },
   worktreePath: string,
 ): boolean {
@@ -233,6 +233,9 @@ export interface WorkspaceManagerDeps {
  * via {@link WorkspaceManagerDeps}.
  */
 export class WorkspaceManager {
+  private readonly preparing = new Set<string>();
+  private readonly archiving = new Set<string>();
+
   constructor(private readonly deps: WorkspaceManagerDeps) {}
 
   private async isRegisteredWorktree(
@@ -367,6 +370,14 @@ export class WorkspaceManager {
     }
 
     const existingNames = live.map((w) => w.name);
+    // Retained folders outlive editable names and branches. A fresh remote
+    // checkout must never adopt or overwrite a previous workspace.
+    if (control && location === 'worktree' && !requestedName) {
+      for (const row of all) {
+        if (row.worktreePath)
+          existingNames.push(basename(row.worktreePath), row.branch);
+      }
+    }
     const name =
       requestedName ??
       (location === 'project' && !existingNames.includes('current')
@@ -476,6 +487,7 @@ export class WorkspaceManager {
               sameFilesystemPath(workspace.worktreePath, branchWorktree.path),
           );
           if (
+            !control &&
             !ownedByWorkspace &&
             sameFilesystemPath(branchWorktree.path, legacyPath)
           ) {
@@ -623,7 +635,7 @@ export class WorkspaceManager {
         jiraIssue: trustedJiraIssue,
       });
     } catch (error) {
-      if (createdManagedWorktree) {
+      if (createdManagedWorktree && !control) {
         try {
           await this.deps.git.removeWorktree(
             project.repoPath,
@@ -638,68 +650,78 @@ export class WorkspaceManager {
       throw error;
     }
 
-    // Establish internal reservations before another entry point can observe the row.
-    onPersistedBeforeEmit?.(workspace);
-    // Emit AFTER the row commits/reservation, BEFORE setup runs (renderer renders the row now).
-    this.deps.emit('workspace:created', { workspace });
-    // The scoped create stream also needs the persisted row at this point so its
-    // dialog can select the workspace and close without waiting for setup.
-    onCreated?.(workspace);
+    this.preparing.add(workspace.id);
+    try {
+      // Establish internal reservations before another entry point can observe the row.
+      onPersistedBeforeEmit?.(workspace);
+      // Emit AFTER the row commits/reservation, BEFORE setup runs (renderer renders the row now).
+      this.deps.emit('workspace:created', { workspace });
+      // The scoped create stream also needs the persisted row at this point so its
+      // dialog can select the workspace and close without waiting for setup.
+      onCreated?.(workspace);
 
-    if (control?.skipSetup) return workspace;
-    control?.check();
-    const setupCmd = settings.scripts.setup;
-    // Use a single PATH for dependency inspection, setup and snapshot validation.
-    const needsProbe =
-      location === 'worktree' &&
-      settings.workspace?.reuseFolders.some(
-        (folder) => folder.path === 'node_modules',
-      );
-    const settingsEnv =
-      setupCmd || needsProbe ? await withLoginPath(settings.env) : settings.env;
-    const reuseContext = {
-      repoPath: project.repoPath,
-      worktreePath,
-      directoryName: project.directoryName,
-      settings: { ...settings, env: settingsEnv },
-      onLog: onSetupLog,
-    };
-    const reuse =
-      location === 'worktree'
-        ? await prepareFolderReuse(reuseContext)
-        : { reused: [], dependencyKey: undefined };
-
-    // Run the optional setup script with the allocated port in the env. A
-    // non-zero exit flags the workspace for attention but does not throw.
-    if (setupCmd !== undefined) {
-      // Route setup env through the single `buildEnv` helper (shared with PTY + run
-      // scripts) so PORT/APP_PORT/WORKSPACE_* are derived in exactly one place (§3.4).
-      const env = buildEnv({
-        port,
-        worktreePath,
-        name: workspace.name,
-        settingsEnv,
-      });
+      if (control?.skipSetup) return workspace;
       control?.check();
-      const { exitCode } = await this.deps.runSetup(
-        setupCmd,
-        {
-          cwd: worktreePath,
-          env: { ...env, HARNESS_REUSED_FOLDERS: JSON.stringify(reuse.reused) },
-        },
-        onSetupLog,
-      );
-      if (exitCode !== 0) {
-        await this.setStatus(workspace.id, 'needs_attention');
-      } else {
-        await saveDependencySnapshot(reuseContext, reuse.dependencyKey);
-      }
-    }
+      const setupCmd = settings.scripts.setup;
+      // Use a single PATH for dependency inspection, setup and snapshot validation.
+      const needsProbe =
+        location === 'worktree' &&
+        settings.workspace?.reuseFolders.some(
+          (folder) => folder.path === 'node_modules',
+        );
+      const settingsEnv =
+        setupCmd || needsProbe
+          ? await withLoginPath(settings.env)
+          : settings.env;
+      const reuseContext = {
+        repoPath: project.repoPath,
+        worktreePath,
+        directoryName: project.directoryName,
+        settings: { ...settings, env: settingsEnv },
+        onLog: onSetupLog,
+      };
+      const reuse =
+        location === 'worktree'
+          ? await prepareFolderReuse(reuseContext)
+          : { reused: [], dependencyKey: undefined };
 
-    // Re-fetch so the returned DTO reflects any status downgrade above.
-    return (
-      (await this.deps.repos.workspaces.getById(workspace.id)) ?? workspace
-    );
+      // Run the optional setup script with the allocated port in the env. A
+      // non-zero exit flags the workspace for attention but does not throw.
+      if (setupCmd !== undefined) {
+        // Route setup env through the single `buildEnv` helper (shared with PTY + run
+        // scripts) so PORT/APP_PORT/WORKSPACE_* are derived in exactly one place (§3.4).
+        const env = buildEnv({
+          port,
+          worktreePath,
+          name: workspace.name,
+          settingsEnv,
+        });
+        control?.check();
+        const { exitCode } = await this.deps.runSetup(
+          setupCmd,
+          {
+            cwd: worktreePath,
+            env: {
+              ...env,
+              HARNESS_REUSED_FOLDERS: JSON.stringify(reuse.reused),
+            },
+          },
+          onSetupLog,
+        );
+        if (exitCode !== 0) {
+          await this.setStatus(workspace.id, 'needs_attention');
+        } else {
+          await saveDependencySnapshot(reuseContext, reuse.dependencyKey);
+        }
+      }
+
+      // Re-fetch so the returned DTO reflects any status downgrade above.
+      return (
+        (await this.deps.repos.workspaces.getById(workspace.id)) ?? workspace
+      );
+    } finally {
+      this.preparing.delete(workspace.id);
+    }
   }
 
   /** Fetch a single workspace DTO by id, or `null` if it does not exist. */
@@ -973,17 +995,56 @@ export class WorkspaceManager {
     id: string,
     onProgress?: (event: WorkspaceArchiveEvent) => void,
     control?: {
-      check: () => void;
-      archiveScript?: string;
-      deleteWorktree: boolean;
-      beforeDelete: () => Promise<void>;
+      revalidate: (ws: Workspace) => Promise<void>;
+      commit: () => void;
     },
   ): Promise<void> {
-    const ws = await this.deps.repos.workspaces.getById(id);
-    if (ws === null) {
-      throw new AppError('not_found', `workspace not found: ${id}`);
-    }
+    if (this.archiving.has(id) || (control && this.preparing.has(id)))
+      throw new AppError('conflict', 'Workspace lifecycle busy.');
+    this.archiving.add(id);
+    try {
+      const ws = await this.deps.repos.workspaces.getById(id);
+      if (!ws) throw new AppError('not_found', 'Workspace unavailable.');
+      let deleteWorktree = false;
+      if (control) {
+        // Remote approval covers a metadata transition only. Never enter Desktop teardown.
+        await control.revalidate(ws);
+        control.commit();
+      } else {
+        deleteWorktree = await this.teardown(ws, onProgress);
+      }
+      const archivedWorktreePath = deleteWorktree ? null : ws.worktreePath;
+      // Keep the row and optionally retain its checkout for a fast, non-destructive restore.
+      await this.deps.repos.workspaces.update(
+        id,
+        {
+          worktreePath: archivedWorktreePath,
+          status: 'archived',
+          archivedAt: Date.now(),
+        },
+        control ? ws : undefined,
+      );
 
+      // Emit AFTER the DB write commits.
+      this.deps.emit('workspace:archived', {
+        workspaceId: id,
+        worktreePath: archivedWorktreePath,
+      });
+      onProgress?.({
+        kind: 'phase',
+        phase: 'complete',
+        message: 'Workspace archived',
+      });
+    } finally {
+      this.archiving.delete(id);
+    }
+  }
+
+  private async teardown(
+    ws: Workspace,
+    onProgress?: (event: WorkspaceArchiveEvent) => void,
+  ) {
+    const id = ws.id;
     const project = await this.deps.repos.projects.getById(ws.projectId);
     const settings =
       project !== null && this.deps.settingsForProject
@@ -991,16 +1052,6 @@ export class WorkspaceManager {
         : this.deps.settings.get();
     const worktreeExists =
       ws.worktreePath !== null && existsSync(ws.worktreePath);
-    if (control) {
-      control.check();
-      if (
-        settings.scripts.archive !== control.archiveScript ||
-        (settings.git.deleteWorktreeOnArchive &&
-          ws.worktreePath !== null &&
-          (ws.location ?? 'worktree') === 'worktree') !== control.deleteWorktree
-      )
-        throw new AppError('conflict', 'Archive settings changed.');
-    }
     if (settings.scripts.archive !== undefined && worktreeExists) {
       onProgress?.({
         kind: 'phase',
@@ -1027,9 +1078,7 @@ export class WorkspaceManager {
       phase: 'stopping',
       message: 'Stopping workspace processes…',
     });
-    control?.check();
     await this.deps.stopWorkspaceProcesses(id);
-    control?.check();
 
     const deleteWorktree =
       settings.git.deleteWorktreeOnArchive &&
@@ -1052,7 +1101,6 @@ export class WorkspaceManager {
         await this.deps.git
           .repairWorktrees(project.repoPath, [ws.worktreePath])
           .catch(() => {});
-        await control?.beforeDelete();
         await this.deps.git.removeWorktree(
           project.repoPath,
           ws.worktreePath,
@@ -1063,29 +1111,11 @@ export class WorkspaceManager {
         // kept its directory alive. Only clean those leftovers from an exact,
         // app-owned worktree child; never recurse through an arbitrary DB path.
         assertAppManagedWorktreePath(project, ws.worktreePath);
-        await control?.beforeDelete();
         await rm(ws.worktreePath, { recursive: true, force: true });
       }
     }
 
-    const archivedWorktreePath = deleteWorktree ? null : ws.worktreePath;
-    // Keep the row and optionally retain its checkout for a fast, non-destructive restore.
-    await this.deps.repos.workspaces.update(id, {
-      worktreePath: archivedWorktreePath,
-      status: 'archived',
-      archivedAt: Date.now(),
-    });
-
-    // Emit AFTER the DB write commits.
-    this.deps.emit('workspace:archived', {
-      workspaceId: id,
-      worktreePath: archivedWorktreePath,
-    });
-    onProgress?.({
-      kind: 'phase',
-      phase: 'complete',
-      message: 'Workspace archived',
-    });
+    return deleteWorktree;
   }
 
   /**
@@ -1098,6 +1128,17 @@ export class WorkspaceManager {
    * @returns the restored workspace DTO.
    */
   async restore(id: string): Promise<Workspace> {
+    if (this.preparing.has(id) || this.archiving.has(id))
+      throw new AppError('conflict', 'Workspace lifecycle busy.');
+    this.preparing.add(id);
+    try {
+      return await this.restoreCheckout(id);
+    } finally {
+      this.preparing.delete(id);
+    }
+  }
+
+  private async restoreCheckout(id: string): Promise<Workspace> {
     const ws = await this.deps.repos.workspaces.getById(id);
     if (ws === null) {
       throw new AppError('not_found', `workspace not found: ${id}`);

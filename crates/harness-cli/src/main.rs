@@ -210,15 +210,18 @@ async fn run(args: Args, id: &str) -> Result<Value, Failure> {
     let mut data = harness_client::call(
         &args.profile,
         !args.no_start,
-        Duration::from_secs(args.timeout.unwrap_or(
-            if matches!(method, Method::ProjectClone | Method::WorkspaceCreate) {
-                660
-            } else if method == Method::Pair {
-                300
-            } else {
-                30
-            },
-        )),
+        Duration::from_secs(
+            args.timeout
+                .unwrap_or(if method == Method::WorkspaceArchive {
+                    90
+                } else if matches!(method, Method::ProjectClone | Method::WorkspaceCreate) {
+                    660
+                } else if method == Method::Pair {
+                    300
+                } else {
+                    30
+                }),
+        ),
         request,
         |message| {
             if args.jsonl {

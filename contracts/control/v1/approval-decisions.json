@@ -253,7 +253,7 @@
     }
   },
   {
-    "name": "archive script needs setup",
+    "name": "archive scripts block remote archival",
     "grant": {
       "projectIds": ["p1"],
       "scopes": ["archive", "setup"],
@@ -270,7 +270,7 @@
       "archiveScript": true
     },
     "now": 2678400000,
-    "expected": "ask"
+    "expected": "deny"
   },
   {
     "name": "registration without expansion",

@@ -41,7 +41,7 @@ pub enum Session {
 }
 #[derive(Subcommand)]
 pub enum Operation {
-    /// Pass the workspace creation request ID
+    /// Pass the workspace creation or archive request ID
     Watch {
         #[arg(long, alias = "request")]
         operation: String,

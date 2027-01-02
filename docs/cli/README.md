@@ -25,12 +25,13 @@ Removal requires the remove scope and project ID grant. Run `harness project rem
 Pair again to add permissions. Request only the scopes you need. This example uses the project ID from `harness project list` and the workspace ID returned by creation.
 
 ```sh
-harness pair --label "Workspace automation" --project "$PROJECT_ID" --scope metadata --scope workspace --scope archive
+harness pair --label "Workspace automation" --project "$PROJECT_ID" --scope metadata --scope workspace --scope archive --scope observe
 harness workspace list --project "$PROJECT_ID" --json
 harness workspace create --project "$PROJECT_ID" --base main --branch fix-login --name "Login fix" --no-setup --request-id login-1 --json
 harness workspace get "$WORKSPACE_ID" --project "$PROJECT_ID"
 harness workspace open "$WORKSPACE_ID" --project "$PROJECT_ID"
-harness workspace archive "$WORKSPACE_ID" --project "$PROJECT_ID" --timeout 90
+harness workspace archive "$WORKSPACE_ID" --project "$PROJECT_ID" --request-id retire-1 --timeout 90 --json
+harness operation watch --operation retire-1 --json
 ```
 
 - Metadata permits list and get. Workspace access permits create and open. Only open selects the workspace in Desktop.
@@ -38,7 +39,15 @@ harness workspace archive "$WORKSPACE_ID" --project "$PROJECT_ID" --timeout 90
 - Add `--scope setup` when pairing to run project defaults or select up to 12 saved scripts with repeated `--setup NAME`. Use `--ready-port PORT` to wait for the last named script on loopback. Omitting setup uses defaults. Explicit `--no-setup` skips scripts and restricts Git hooks and helpers. Configured Git filters can block restricted operations.
 - When Desktop asks for approval, check whether project Setup will run and review any named startup scripts. This applies to the current checkout too. Script commands and environment values stay private. If settings change during approval, retry with the same request ID to review the new configuration. After checkout starts, creation uses the approved snapshot.
 - Creation waits by default with a 660-second timeout. Use `--jsonl` for bounded progress and the final result or `--json` for the final result alone. If setup stops after creation, inspect the returned workspace ID and remediation in Desktop. Reusing the request ID avoids replaying setup.
-- Archive requires separate archive access and setup access for configured archive scripts. Check the dirty paths, processes and removal target in Desktop before approving. Approval expires after 60 seconds. After a denial or a stale preview, retry with the same request ID to see a fresh preview. If the archive already started and returns `outcome_unknown`, inspect the workspace before taking any further action. The project checkout is retained.
+### Archive and retain the checkout
+
+Use the CLI example above or call MCP `archive_workspace` with `projectId`, `workspaceId` and a fresh `requestId`. Both use the existing `archive` scope and require **Allow once** in Desktop within 60 seconds. Unattended keys cannot archive. Even a previously trusted archive action requires a prompt. Updated clients send a keep-only field that older Desktop versions reject.
+
+Desktop shows the exact target and retained checkout, Git changes, archive script and observed process count. Only clean, idle, verified checkouts without a configured archive script or observed activity qualify for a prompt. Resolve dirty or untracked files, active work, conflicting ownership or uncertain shutdown in Desktop first. Git-ignored files stay in place. Remote archive never runs teardown, removes a checkout or stops processes. Detached processes may be invisible and can continue running.
+
+Use `observe` on the same key with `operation watch` or MCP `get_operation` and the request ID as `operationId`. Use distinct IDs for creation and archive. A pending request reports `running`. A refusal or stale preview reports `failed` while cached in Desktop and can be retried with the same ID. After reservation the seven-day ledger records `archived` or returns `outcome_unknown` if completion was lost. Inspect an unknown outcome in Desktop before taking further action. Replaying a completed request returns its original result.
+
+To start fresh, create a new workspace on a free branch with a new request ID. Leave the name unset to allocate a separate checkout. Normal project Setup applies. The retained branch and files remain available for Desktop restore.
 
 ## Desktop approval behavior
 
@@ -58,7 +67,7 @@ For a single eligible action, choose **Allow once** or **Always allow this actio
 | Custom | Desktop skips the prompt only when every required action is trusted. Otherwise it asks. |
 | Unattended | Desktop allows fully trusted operations and denies other writes without prompting. |
 
-Scopes and project restrictions always apply. A newly registered project inherits the key’s permissions. Adding the path of an existing project outside the key’s project list is rejected. Pair with that project explicitly. Automatic registration requires explicit permission to expand project access. Creating a workspace with default setup or archiving one with an archive script also requires setup permission. Answering a question can start a follow-up turn. A trusted operation can proceed while another key waits for approval. The agent and MCP host can still require their own approvals.
+Scopes and project restrictions always apply. A newly registered project inherits the key’s permissions. Adding the path of an existing project outside the key’s project list is rejected. Pair with that project explicitly. Automatic registration requires explicit permission to expand project access. Creating a workspace with default setup also requires setup permission. Archive always requires individual confirmation. Answering a question can start a follow-up turn. A trusted operation can proceed while another key waits for approval. The agent and MCP host can still require their own approvals.
 
 ## Chats and instructions
 
@@ -193,6 +202,7 @@ For clients using the mcpServers configuration format, replace the example path 
 | `metadata` | `list_projects`, `list_workspaces`, `list_chats`, `get_turn` |
 | `register` | `add_project` |
 | `workspace` | `create_workspace` (setup scripts also require `setup`) |
+| `archive` | `archive_workspace` (Desktop confirmation required) |
 | `chat` | `create_chat`, `rename_chat` |
 | `history` | `get_chat_history` |
 | `submit` | `send_message` |
@@ -209,7 +219,7 @@ Try asking the client to list the projects it can access. To delegate work in an
 
 `Workspace saved` confirms persistence. Wait for the final result before using the checkout. If it reports `needs_attention`, inspect the existing workspace and remediation. Replaying the same request ID returns the recorded result without rerunning Setup. For workspace creation, provide a `requestId` up front and use it as `operationId` with `get_operation` to check progress. `get_chat_history` defaults to 20 turns. Read the complete result from `structuredContent` when the text preview exceeds 8 KiB.
 
-Reuse the same `requestId` and identical arguments when retrying a mutation. Use a fresh ID for a new action. Waits default to 10 seconds. Set `timeoutSeconds` between 1 and 20. If a wait returns a running snapshot, call `wait_for_turn` again with the same turn ID. Cancelling a wait detaches the observer. Interrupting a manual turn requires a separate `stop_turn` request and Desktop approval. Pairing, grant changes, removal, archive and Finish stay outside MCP.
+Reuse the same `requestId` and identical arguments when retrying a mutation. Use a fresh ID for a new action. Waits default to 10 seconds. Set `timeoutSeconds` between 1 and 20. If a wait returns a running snapshot, call `wait_for_turn` again with the same turn ID. Cancelling a wait detaches the observer. Interrupting a manual turn requires a separate `stop_turn` request and Desktop approval. Pairing, grant changes, project removal and Finish stay outside MCP.
 
 ### Troubleshooting
 

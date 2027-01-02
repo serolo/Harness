@@ -29,14 +29,9 @@ const actions = [
   [
     'workspace.setup',
     'Run project scripts',
-    'Includes setup and archive scripts.',
+    'Includes Setup and named startup scripts.',
   ],
   ['workspace.open', 'Open workspaces'],
-  [
-    'workspace.archive',
-    'Archive workspaces',
-    'Can stop processes and delete worktrees.',
-  ],
   ['chat.create', 'Create chats'],
   ['chat.rename', 'Rename chats'],
   ['chat.fork', 'Fork chats'],

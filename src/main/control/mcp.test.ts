@@ -269,6 +269,7 @@ describe.runIf(cli && process.platform !== 'win32')(
           'add_project',
           'list_workspaces',
           'create_workspace',
+          'archive_workspace',
           'get_operation',
           'list_chats',
           'create_chat',

@@ -45,6 +45,10 @@ impl Entry {
         };
         let mut wait = None;
         match self.method {
+            Method::WorkspaceArchive => {
+                // Older Desktop versions reject this field before destructive teardown.
+                fields.insert("keepCheckout".into(), json!(true));
+            }
             Method::SessionWait | Method::RunWait => {
                 let seconds = match fields.remove("timeoutSeconds") {
                     Some(value) => value
@@ -116,6 +120,12 @@ fn params_schema(method: Method, read_only: bool) -> Value {
         );
     }
     match method {
+        Method::WorkspaceArchive => {
+            schema["properties"]
+                .as_object_mut()
+                .unwrap()
+                .remove("keepCheckout");
+        }
         Method::SessionWait | Method::RunWait => {
             // Wait polls the current state. A replay cursor could omit a terminal
             // result the caller already observed and lose the final snapshot.
@@ -199,6 +209,7 @@ fn entry(
     };
     let seconds = match method {
         Method::SessionWait | Method::RunWait => MAX_WAIT + 5,
+        Method::WorkspaceArchive => 90,
         _ if read_only => 10,
         _ => 45,
     };
@@ -299,8 +310,15 @@ pub(crate) fn tools() -> Vec<Entry> {
             Destructive,
         ),
         entry(
+            "archive_workspace",
+            "Archive one clean idle workspace with explicit Desktop approval. Keeps the checkout. Never runs archive scripts or stops processes. Use requestId for retries and get_operation.",
+            WorkspaceArchive,
+            "archive",
+            Destructive,
+        ),
+        entry(
             "get_operation",
-            "Read one page of creation progress. Use your create_workspace requestId as operationId.",
+            "Read creation or archive progress. Use the original requestId as operationId.",
             OperationWatch,
             "observe",
             Read,

@@ -40,6 +40,32 @@ harness workspace archive "$WORKSPACE_ID" --project "$PROJECT_ID" --timeout 90
 - Creation waits by default with a 660-second timeout. Use `--jsonl` for bounded progress and the final result or `--json` for the final result alone. If setup stops after creation, inspect the returned workspace ID and remediation in Desktop. Reusing the request ID avoids replaying setup.
 - Archive requires separate archive access and setup access for configured archive scripts. Check the dirty paths, processes and removal target in Desktop before approving. Approval expires after 60 seconds. After a denial or a stale preview, retry with the same request ID to see a fresh preview. If the archive already started and returns `outcome_unknown`, inspect the workspace before taking any further action. The project checkout is retained.
 
+### Discover Setup before selecting scripts
+
+Use a key with `metadata` access to the project. Run
+`harness workspace list-setup-scripts --project "$PROJECT_ID" --json` or call
+`list_setup_scripts({"projectId":"p1"})` over MCP. CLI `data` and MCP `structuredContent` have the same shape.
+
+```json
+{
+  "projectId": "p1",
+  "defaultSetup": "configured",
+  "scripts": [
+    { "name": "Build", "status": "available" },
+    { "name": "API dev", "status": "available" }
+  ]
+}
+```
+
+The unnamed project Setup runs first when configured. Omitting the selection runs only that default. The array preserves saved order. Each exact, case-sensitive name is its selection ID. Named scripts run in the order you request. For example, use `--setup Build --setup "API dev"` during creation with workspace and setup access. Readiness ports are per-request options. No readiness setting is saved in this version.
+
+- `defaultSetup: "none"` with an empty array means no scripts are configured. An out-of-grant project returns `denied`. A missing or archived project within the grant returns `not_found`.
+- Select only `available` entries. Fix `ambiguous` duplicates and `invalid` entries in Desktop. An unusable name appears as `null`. A blank effective default yields `defaultSetup: "invalid"`. Each named script’s availability is evaluated independently.
+- If Desktop skips a settings layer, `rejectedLayer: true` appears alongside the effective default and names that creation resolves from the remaining settings. Review those selections before running them. The warning omits file paths and error details.
+- Discovery never grants permission or reserves a command. Creation resolves the current settings again and applies its own scopes and approval checks.
+
+For an existing workspace, **`run_setup` depends on HAR-9 and is unavailable in this build**. Once the host advertises it, first call `list_setup_scripts({"projectId":"p1"})`. For the example above, select workspace `w1` in `p1` and pass `["Build", "API dev"]` to `run_setup` using its advertised input schema. Re-list if a name has changed.
+
 ## Desktop approval behavior
 
 CLI and MCP connections using the same key share one Desktop approval policy. Pairing always requires confirmation. Existing and newly paired keys default to asking for each write. Neither client can change its own permissions.
@@ -190,7 +216,7 @@ For clients using the mcpServers configuration format, replace the example path 
 
 | Grant | Tools |
 | --- | --- |
-| `metadata` | `list_projects`, `list_workspaces`, `list_chats`, `get_turn` |
+| `metadata` | `list_projects`, `list_workspaces`, `list_setup_scripts`, `list_chats`, `get_turn` |
 | `register` | `add_project` |
 | `workspace` | `create_workspace` (setup scripts also require `setup`) |
 | `chat` | `create_chat`, `rename_chat` |

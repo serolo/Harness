@@ -9,6 +9,11 @@ pub enum Workspace {
         #[arg(long)]
         project: String,
     },
+    /// List project Setup metadata and exact startup names without running scripts
+    ListSetupScripts {
+        #[arg(long)]
+        project: String,
+    },
     /// Inspect one workspace without changing Desktop selection
     Get(Target),
     /// Create a workspace and wait for checkout and selected setup steps
@@ -68,6 +73,9 @@ impl Workspace {
         let target = |t: Target| json!({"projectId":t.project,"workspaceId":t.workspace_id});
         match self {
             Self::List { project } => (Method::WorkspaceList, json!({"projectId":project})),
+            Self::ListSetupScripts { project } => {
+                (Method::WorkspaceSetupScripts, json!({"projectId":project}))
+            }
             Self::Get(t) => (Method::WorkspaceGet, target(t)),
             Self::Open(t) => (Method::WorkspaceOpen, target(t)),
             Self::Archive(t) => (Method::WorkspaceArchive, target(t)),

@@ -447,6 +447,38 @@
           "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
         },
         "method": {
+          "const": "workspace.setupScripts"
+        },
+        "params": {
+          "type": "object",
+          "required": ["projectId"],
+          "properties": {
+            "projectId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
           "const": "workspace.get"
         },
         "params": {

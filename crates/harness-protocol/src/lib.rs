@@ -22,6 +22,8 @@ pub enum Method {
     ProjectRemove,
     #[serde(rename = "workspace.list")]
     WorkspaceList,
+    #[serde(rename = "workspace.setupScripts")]
+    WorkspaceSetupScripts,
     #[serde(rename = "workspace.get")]
     WorkspaceGet,
     #[serde(rename = "workspace.create")]
@@ -163,7 +165,9 @@ impl Request {
             Method::ProjectClone => {
                 p.len() == 2 && valid_text(string("path")) && valid_text(string("url"))
             }
-            Method::WorkspaceList => p.len() == 1 && project_id(string("projectId")),
+            Method::WorkspaceList | Method::WorkspaceSetupScripts => {
+                p.len() == 1 && project_id(string("projectId"))
+            }
             Method::WorkspaceGet | Method::WorkspaceOpen | Method::WorkspaceArchive => {
                 p.len() == 2 && project_id(string("projectId")) && project_id(string("workspaceId"))
             }
@@ -371,6 +375,39 @@ pub struct Workspace {
 #[serde(deny_unknown_fields)]
 pub struct Workspaces {
     pub workspaces: Vec<Workspace>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetupScripts {
+    pub project_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rejected_layer: Option<bool>,
+    pub default_setup: DefaultSetup,
+    pub scripts: Vec<SetupScript>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DefaultSetup {
+    None,
+    Configured,
+    Invalid,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetupScript {
+    pub name: Option<String>,
+    pub status: SetupStatus,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SetupStatus {
+    Available,
+    Ambiguous,
+    Invalid,
 }
 
 #[derive(Deserialize)]

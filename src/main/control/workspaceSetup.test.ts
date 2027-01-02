@@ -19,6 +19,7 @@ import { ProjectsRepo } from '../db/repos/projects';
 import { WorkspacesRepo } from '../db/repos/workspaces';
 import { GitService } from '../git';
 import { setUserDataRoot } from '../paths';
+import { ProcessRegistry, ProcessRunner } from '../process';
 import { SettingsService } from '../settings';
 import { WorkspaceManager } from '../workspace';
 import * as naming from '../workspace/naming';
@@ -87,7 +88,14 @@ it.runIf(cli && process.platform !== 'win32')(
         if (message) stages.push(message);
       },
       projects: async () => ({ projects: [] }),
-      workspaces: controlWorkspaces({ db, workspaces } as AppContext, vi.fn()),
+      workspaces: controlWorkspaces(
+        {
+          db,
+          workspaces,
+          process: new ProcessRunner(new ProcessRegistry(), async () => {}),
+        } as AppContext,
+        vi.fn(),
+      ),
     });
     let token: string;
     const { handle, spy } = fixtureSocket(() => token);
@@ -148,7 +156,7 @@ it.runIf(cli && process.platform !== 'win32')(
       const submit = async (
         transport: string,
         requestId: string,
-        skip = false,
+        setup?: string[],
       ) => {
         if (transport === 'cli') {
           const { stdout } = await execa(
@@ -166,7 +174,9 @@ it.runIf(cli && process.platform !== 'win32')(
               'main',
               '--branch',
               requestId,
-              ...(skip ? ['--no-setup'] : []),
+              ...(setup?.length === 0
+                ? ['--no-setup']
+                : (setup?.flatMap((name) => ['--setup', name]) ?? [])),
             ],
             { env, extendEnv: false },
           );
@@ -179,7 +189,7 @@ it.runIf(cli && process.platform !== 'win32')(
             requestId,
             base: 'main',
             branch: requestId,
-            ...(skip ? { setup: [] } : {}),
+            ...(setup ? { setup } : {}),
           },
         });
         expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
@@ -223,11 +233,7 @@ it.runIf(cli && process.platform !== 'win32')(
       // A valid legacy script still needs to respect explicit opt-out.
       writeFileSync(join(dir, 'settings.local.toml'), '');
       for (const transport of ['cli', 'mcp']) {
-        const result = await submit(
-          transport,
-          transport + '-legacy-skip',
-          true,
-        );
+        const result = await submit(transport, transport + '-legacy-skip', []);
         expect(result.status).toBe('idle');
       }
       expect(runner).not.toHaveBeenCalled();
@@ -247,6 +253,25 @@ it.runIf(cli && process.platform !== 'win32')(
       expect(approve).not.toHaveBeenCalled();
       expect(await stored.get(projectId)).toBeNull();
       expect(existsSync(legacy)).toBe(true);
+      await stored.save(projectId, {
+        scripts: {
+          setup: ' ',
+          run: [{ name: 'Build', command: 'echo built >> build-marker' }],
+        },
+      });
+      for (const transport of ['cli', 'mcp']) {
+        runner.mockClear();
+        const result = await submit(transport, transport + '-blank-default', [
+          'Build',
+        ]);
+        expect(result.status).toBe('idle');
+        expect(runner).toHaveBeenCalledOnce();
+        expect(runner.mock.calls[0]![0]).toBe(' ');
+        const ws = await workspaces.get(result.workspaceId);
+        expect(
+          readFileSync(join(ws!.worktreePath!, 'build-marker'), 'utf8'),
+        ).toBe('built\n');
+      }
       server.updateGrant({
         clientId,
         expectedRevision: 1,
@@ -269,7 +294,8 @@ it.runIf(cli && process.platform !== 'win32')(
             env: { MARK: requestId, RESULT: failed ? '7' : '0' },
           };
           await stored.save(projectId, config);
-          const create = () => submit(transport, requestId, skip);
+          const create = () =>
+            submit(transport, requestId, skip ? [] : undefined);
           approve.mockClear();
           runner.mockClear();
           if (requestId === 'mcp-success') {
@@ -613,4 +639,290 @@ it.runIf(process.platform !== 'win32')(
       rmSync(home, { recursive: true, force: true });
     }
   },
+);
+
+it.runIf(cli && process.platform !== 'win32')(
+  'discovers only current, granted Setup metadata through the compiled CLI and stdio MCP',
+  async () => {
+    const home = mkdtempSync('/tmp/harness-list-');
+    setUserDataRoot(home);
+    const db = openDb(join(home, 'test.db'));
+    const client = new Client({ name: 'discovery-test', version: '1' });
+    const projects = new ProjectsRepo(db);
+    const stored = new ProjectSettingsRepo(db);
+    const create = vi.fn();
+    const approve = vi.fn(async () => true);
+    const server = createControlServer({
+      dir: join(home, '.harness', 'control'),
+      approve,
+      projects: async () => ({ projects: [] }),
+      workspaces: controlWorkspaces(
+        { db, workspaces: { create } } as unknown as AppContext,
+        vi.fn(),
+      ),
+    });
+    let token: string;
+    const { handle, spy } = fixtureSocket(() => token);
+    try {
+      const add = async (name: string) => {
+        const repoPath = join(home, name);
+        mkdirSync(repoPath);
+        return (
+          await projects.create({
+            name,
+            originUrl: '',
+            repoPath,
+            defaultBranch: 'main',
+          })
+        ).id;
+      };
+      const projectId = await add('repo');
+      const other = await add('other');
+      await stored.save(other, {
+        scripts: { run: [{ name: 'private-other', command: 'private-body' }] },
+      });
+      await server.enable();
+      const pair = async (scopes: string[]) => {
+        const result = await handle(
+          {
+            version: 1,
+            method: 'pair',
+            requestId: 'pair',
+            params: {
+              label: 'Fixture',
+              code: '123456',
+              scopes,
+              projectIds: [projectId, 'missing'],
+              expiresIn: 3600,
+            },
+          },
+          () => true,
+          vi.fn(),
+        );
+        token = z
+          .object({ data: z.object({ token: z.string() }) })
+          .parse(result).data.token;
+        approve.mockClear();
+      };
+      const env = { HOME: home, HARNESS_TEST_FIXTURE: '2' };
+      await pair(['setup']);
+      await client.connect(
+        new StdioClientTransport({ command: cli!, args: ['mcp'], env }),
+      );
+      const list = async (id: string, expected: object | number) => {
+        const result = await execa(
+          cli!,
+          [
+            '--no-start',
+            '--json',
+            'workspace',
+            'list-setup-scripts',
+            '--project',
+            id,
+          ],
+          { env, extendEnv: false, reject: false },
+        );
+        const mcp = await client.callTool({
+          name: 'list_setup_scripts',
+          arguments: { projectId: id },
+        });
+        const output = JSON.stringify([result.stdout, result.stderr, mcp]);
+        expect(output).not.toContain('private-');
+        expect(output).not.toContain(token);
+        expect(output).not.toContain(home);
+        expect(output).not.toContain('settings.local.toml');
+        if (typeof expected === 'number') {
+          expect(result.exitCode, output).toBe(expected);
+          expect(mcp.isError, output).toBe(true);
+          expect(mcp.structuredContent).toMatchObject({
+            error: { code: expected === 3 ? 'denied' : 'not_found' },
+          });
+          return;
+        }
+        expect(result.exitCode, output).toBe(0);
+        expect(JSON.parse(result.stdout).data).toEqual({
+          projectId,
+          ...expected,
+        });
+        expect(mcp.structuredContent).toEqual({ projectId, ...expected });
+      };
+      await list(projectId, 3);
+      await pair(['metadata']);
+      await list(other, 3);
+      await list('missing', 4);
+      await list(projectId, { defaultSetup: 'none', scripts: [] });
+      expect(await stored.get(projectId)).toBeNull();
+      const dir = join(home, 'repo', '.harness');
+      mkdirSync(dir);
+      const legacy = join(dir, 'settings.toml');
+      writeFileSync(legacy, '[scripts]\nsetup="private-default"');
+      await list(projectId, { defaultSetup: 'configured', scripts: [] });
+      expect(existsSync(legacy)).toBe(true);
+      expect(await stored.get(projectId)).toBeNull();
+      writeFileSync(legacy, '[scripts]\nsetup=["private-invalid"]');
+      await list(projectId, {
+        defaultSetup: 'none',
+        scripts: [],
+        rejectedLayer: true,
+      });
+      const api = {
+        name: 'API dev',
+        command: 'private-api',
+        label: 'private-label',
+      };
+      const build = { name: 'Build', command: 'private-build' };
+      await stored.save(projectId, {
+        env: { TEST: 'private-env' },
+        scripts: {
+          setup: 'private-default',
+          archive: 'private-archive',
+          run: [build, api],
+        },
+      });
+      await list(projectId, {
+        defaultSetup: 'configured',
+        scripts: [
+          { name: 'Build', status: 'available' },
+          { name: 'API dev', status: 'available' },
+        ],
+      });
+      expect(
+        (
+          await client.callTool({
+            name: 'create_workspace',
+            arguments: { projectId, current: true, setup: ['Build'] },
+          })
+        ).isError,
+      ).toBe(true);
+      expect(approve).not.toHaveBeenCalled();
+      const local = join(dir, 'settings.local.toml');
+      writeFileSync(
+        local,
+        '[scripts]\nsetup="private-override"\nrun = [private-secret',
+      );
+      await pair(['metadata', 'workspace', 'setup']);
+      // Stop at the workspace manager boundary, before any command can run.
+      create.mockResolvedValueOnce({
+        id: 'w1',
+        projectId,
+        name: 'fixture',
+        status: 'needs_attention',
+      });
+      const preview = await client.callTool({
+        name: 'create_workspace',
+        arguments: {
+          projectId,
+          current: true,
+          setup: ['Build', 'API dev'],
+          requestId: 'fallback',
+        },
+      });
+      expect(preview.isError).not.toBe(true);
+      expect(JSON.stringify(preview)).not.toContain('private-');
+      expect(create).toHaveBeenCalledOnce();
+      expect(create.mock.calls[0]![0]).toMatchObject({
+        setupSteps: [{ scriptName: 'Build' }, { scriptName: 'API dev' }],
+      });
+      expect(create.mock.calls[0]![6]).toMatchObject({
+        approvedSettings: {
+          scripts: { setup: 'private-default', run: [build, api] },
+        },
+      });
+      create.mockClear();
+      await pair(['metadata']);
+      await list(projectId, {
+        rejectedLayer: true,
+        defaultSetup: 'configured',
+        scripts: [
+          { name: 'Build', status: 'available' },
+          { name: 'API dev', status: 'available' },
+        ],
+      });
+      rmSync(local);
+      await stored.save(projectId, { scripts: { setup: ' ' } });
+      await list(projectId, { defaultSetup: 'invalid', scripts: [] });
+      for (const setup of [' ', '']) {
+        await stored.save(projectId, {
+          scripts: {
+            setup,
+            run: [build, api, api, { name: 'empty', command: ' ' }],
+          },
+        });
+        await list(projectId, {
+          defaultSetup: 'invalid',
+          scripts: [
+            { name: 'Build', status: 'available' },
+            { name: 'API dev', status: 'ambiguous' },
+            { name: 'API dev', status: 'ambiguous' },
+            { name: 'empty', status: 'invalid' },
+          ],
+        });
+      }
+      expect(approve).not.toHaveBeenCalled();
+      await stored.save(projectId, {
+        scripts: {
+          run: [
+            api,
+            { ...api, command: 'private-other' },
+            { name: 'empty', command: ' ' },
+            { name: 'private-\nunsafe', command: 'private-bad' },
+          ],
+        },
+      });
+      await list(projectId, {
+        defaultSetup: 'none',
+        scripts: [
+          { name: 'API dev', status: 'ambiguous' },
+          { name: 'API dev', status: 'ambiguous' },
+          { name: 'empty', status: 'invalid' },
+          { name: null, status: 'invalid' },
+        ],
+      });
+      expect(approve).not.toHaveBeenCalled();
+      await pair(['metadata', 'workspace', 'setup']);
+      for (const name of ['Build', 'API dev']) {
+        const response = await client.callTool({
+          name: 'create_workspace',
+          arguments: {
+            projectId,
+            current: true,
+            setup: [name],
+            requestId: name === 'Build' ? 'stale' : 'duplicate',
+          },
+        });
+        expect(response.isError).toBe(true);
+        expect(response.structuredContent).toMatchObject({
+          error: { code: name === 'Build' ? 'not_found' : 'invalid_request' },
+        });
+        const attempt = await execa(
+          cli!,
+          [
+            '--no-start',
+            '--json',
+            'workspace',
+            'create',
+            '--project',
+            projectId,
+            '--current',
+            '--setup',
+            name,
+          ],
+          { env, extendEnv: false, reject: false },
+        );
+        expect(attempt.exitCode).toBe(name === 'Build' ? 4 : 2);
+        expect(attempt.stdout + attempt.stderr).not.toContain('private-');
+        expect(JSON.stringify(response)).not.toContain('private-');
+      }
+      expect(approve).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+      server.close();
+      spy.mockRestore();
+      await db.destroy();
+      setUserDataRoot(undefined);
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+  30000,
 );

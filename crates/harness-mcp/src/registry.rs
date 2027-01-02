@@ -292,6 +292,13 @@ pub(crate) fn tools() -> Vec<Entry> {
             Read,
         ),
         entry(
+            "list_setup_scripts",
+            "Inspect default Setup and saved startup names in configured order. Only available names can be selected. Discovery grants no execution permission.",
+            WorkspaceSetupScripts,
+            "metadata",
+            Read,
+        ),
+        entry(
             "create_workspace",
             "Create a workspace with Desktop approval. Choose exactly one of base, jira, pr or current=true. Branch requires base. Project Setup runs by default. Pass setup: [] to skip. Supply a requestId to monitor creation with get_operation.",
             WorkspaceCreate,

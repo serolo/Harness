@@ -8,6 +8,7 @@ import {
 import { lstatSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { projectId, setupName, setupScripts, text } from './setupProtocol';
 import type { Events } from '@shared/ipc';
 import { AppError } from '../error';
 import { cliControlDir } from '../paths';
@@ -54,12 +55,6 @@ const responses = {
   ...actionResponses,
   ...questionResponses,
 };
-const text = z
-  .string()
-  .min(1)
-  .max(4096)
-  .refine((s) => s.trim() !== '' && !/[\p{Cc}\p{Cf}]/u.test(s));
-const projectId = text.refine((s) => s.length <= 128);
 const id = z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/);
 const scopes = z.array(grantScope).min(1).max(grantScope.options.length);
 export const grantEdit = z
@@ -90,6 +85,7 @@ const methods = {
 };
 const selected = z.object({ projectId, workspaceId: projectId }).strict();
 const workspaceMethods = {
+  'workspace.setupScripts': z.object({ projectId }).strict(),
   'workspace.list': z.object({ projectId }).strict(),
   'workspace.get': selected,
   'workspace.open': selected,
@@ -103,7 +99,7 @@ const workspaceMethods = {
       pr: z.number().int().positive().max(2147483647).optional(),
       current: z.literal(true).optional(),
       name: text.optional(),
-      setup: z.array(projectId).max(12).optional(),
+      setup: z.array(setupName).max(12).optional(),
       readyPort: z.number().int().min(1024).max(65535).optional(),
     })
     .strict()
@@ -787,6 +783,11 @@ export function createControlServer(options: Options) {
         );
         if (needsPreview && !reserved) reject('denied');
         checkActive();
+        if (method === 'workspace.setupScripts') {
+          const data = setupScripts.parse(rawResult);
+          if (data.projectId !== ws.projectId) reject('denied');
+          return data;
+        }
         if (method === 'workspace.list') {
           const data = z
             .object({ workspaces: z.array(workspace) })
@@ -953,7 +954,7 @@ export function createControlServer(options: Options) {
             entry,
             needsPreview ? reserve : undefined,
           );
-          if ('workspaces' in value) reject('invalid_request');
+          if (!('workspaceId' in value)) reject('invalid_request');
           result = value;
         } catch (error) {
           if (create && reserved) entry.creationFailed = true;

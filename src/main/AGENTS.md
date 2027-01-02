@@ -16,7 +16,7 @@ nav:workspaceVisible so a click that recreates the window survives renderer star
 
 Keep the packaged macOS listener opt-in and separate from renderer IPC. Start it after interrupted-chat recovery, close it before DB teardown and exclude E2E or alternate data roots. Keep bearer credentials out of renderer events, logs, persisted grant metadata and process arguments. Recheck grants after approval and before repository writes. Use local-only Git discovery for registration. Preserve existing checkout files on failure or archive. Keep the JSON schemas in contracts/control/v1 and Rust DTOs aligned with server validation. Run the cross-runtime commands in docs/cli/README.md.
 
-Setup discovery uses metadata scope and checks project membership before and after preview. Share the creation preview and script index. Return only exact valid names, availability and default state. Never serialize settings issues, commands, labels or environment values. Keep discovery independent of execution consent.
+Setup discovery uses metadata scope and checks project membership before and after preview. Share the creation preview and script index. Report effective names, availability and default state even when a layer is skipped. Signal a skipped layer only with `rejectedLayer: true`. Never serialize settings issues, commands, labels or environment values. Keep discovery independent of execution consent.
 
 ### Local control grants
 

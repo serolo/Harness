@@ -703,6 +703,8 @@ it.runIf(cli && process.platform !== 'win32')(
         const output = JSON.stringify([result.stdout, result.stderr, mcp]);
         expect(output).not.toContain('private-');
         expect(output).not.toContain(token);
+        expect(output).not.toContain(home);
+        expect(output).not.toContain('settings.local.toml');
         if (typeof expected === 'number') {
           expect(result.exitCode, output).toBe(expected);
           expect(mcp.isError, output).toBe(true);
@@ -732,7 +734,11 @@ it.runIf(cli && process.platform !== 'win32')(
       expect(existsSync(legacy)).toBe(true);
       expect(await stored.get(projectId)).toBeNull();
       writeFileSync(legacy, '[scripts]\nsetup=["private-invalid"]');
-      await list(projectId, { defaultSetup: 'invalid', scripts: [] });
+      await list(projectId, {
+        defaultSetup: 'none',
+        scripts: [],
+        rejectedLayer: true,
+      });
       const api = {
         name: 'API dev',
         command: 'private-api',
@@ -762,6 +768,53 @@ it.runIf(cli && process.platform !== 'win32')(
           })
         ).isError,
       ).toBe(true);
+      expect(approve).not.toHaveBeenCalled();
+      const local = join(dir, 'settings.local.toml');
+      writeFileSync(
+        local,
+        '[scripts]\nsetup="private-override"\nrun = [private-secret',
+      );
+      await pair(['metadata', 'workspace', 'setup']);
+      // Stop at the workspace manager boundary, before any command can run.
+      create.mockResolvedValueOnce({
+        id: 'w1',
+        projectId,
+        name: 'fixture',
+        status: 'needs_attention',
+      });
+      const preview = await client.callTool({
+        name: 'create_workspace',
+        arguments: {
+          projectId,
+          current: true,
+          setup: ['Build', 'API dev'],
+          requestId: 'fallback',
+        },
+      });
+      expect(preview.isError).not.toBe(true);
+      expect(JSON.stringify(preview)).not.toContain('private-');
+      expect(create).toHaveBeenCalledOnce();
+      expect(create.mock.calls[0]![0]).toMatchObject({
+        setupSteps: [{ scriptName: 'Build' }, { scriptName: 'API dev' }],
+      });
+      expect(create.mock.calls[0]![6]).toMatchObject({
+        approvedSettings: {
+          scripts: { setup: 'private-default', run: [build, api] },
+        },
+      });
+      create.mockClear();
+      await pair(['metadata']);
+      await list(projectId, {
+        rejectedLayer: true,
+        defaultSetup: 'configured',
+        scripts: [
+          { name: 'Build', status: 'available' },
+          { name: 'API dev', status: 'available' },
+        ],
+      });
+      rmSync(local);
+      await stored.save(projectId, { scripts: { setup: ' ' } });
+      await list(projectId, { defaultSetup: 'invalid', scripts: [] });
       expect(approve).not.toHaveBeenCalled();
       await stored.save(projectId, {
         scripts: {

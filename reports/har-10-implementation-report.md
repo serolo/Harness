@@ -28,4 +28,8 @@ HARNESS_TEST_CLI="$PWD/crates/target/debug/harness" node scripts/vitest-electron
 
 The test compares CLI data and MCP structured content against the same expected objects. A configured default with Build then API dev preserves that order. After replacement both API dev definitions become ambiguous. Build fails creation with `not_found` and API dev with `invalid_request` before approval. A separate metadata-only grant cannot create. Missing membership yields `denied`, a missing granted project yields `not_found`, and empty settings yield `none` and an empty array. The fixture checks legacy files remain unmigrated and private values stay out of output.
 
-The saved settings schema has no readiness fields. Discovery omits per-request readiness. Rejected settings layers conservatively invalidate discovery. No renderer, shared IPC, migration or packaging changes.
+The saved settings schema has no readiness fields. Discovery omits per-request readiness. Skipped layers set `rejectedLayer: true` while preserving the effective creation settings. No renderer, shared IPC, migration or packaging changes.
+
+## Rejected settings layer regression
+
+On `2b5a7e3`, the compiled fixture verified that creation received the SQLite default and both named steps after a malformed local override, then failed because discovery returned an invalid default with no names. After the fix, the same fixture passed through both compiled transports with the configured default, Build and API dev in order, and only a boolean warning. A rejected legacy layer without a fallback yields no effective default plus the warning. A blank effective default remains invalid. All 220 control tests passed.

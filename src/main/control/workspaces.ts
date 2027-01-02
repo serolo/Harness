@@ -351,11 +351,10 @@ async function archiveSnapshot(
 async function listSetupScripts(ctx: AppContext, projectId: string) {
   const project = await new ProjectsRepo(ctx.db).getById(projectId);
   if (!project) throw new Error('not_found');
-  const { settings, invalid } = await previewProjectSettingsResult(
+  const { settings, rejectedLayer } = await previewProjectSettingsResult(
     ctx.db,
     project,
   );
-  if (invalid) return { projectId, defaultSetup: 'invalid', scripts: [] };
   const { setup, run } = settings.scripts;
   const defaultSetup =
     setup === undefined ? 'none' : setup.trim() ? 'configured' : 'invalid';
@@ -370,7 +369,12 @@ async function listSetupScripts(ctx: AppContext, projectId: string) {
       status: script && defaultSetup !== 'invalid' ? 'available' : 'invalid',
     };
   });
-  return { projectId, defaultSetup, scripts };
+  return {
+    projectId,
+    defaultSetup,
+    scripts,
+    ...(rejectedLayer ? { rejectedLayer } : {}),
+  };
 }
 
 export function controlWorkspaces(ctx: AppContext, open: (id: string) => void) {

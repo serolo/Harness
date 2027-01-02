@@ -502,6 +502,7 @@
               "required": ["projectId", "defaultSetup", "scripts"],
               "properties": {
                 "projectId": { "$ref": "#/$defs/project/properties/projectId" },
+                "rejectedLayer": { "type": "boolean" },
                 "defaultSetup": { "enum": ["none", "configured", "invalid"] },
                 "scripts": {
                   "type": "array",

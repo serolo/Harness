@@ -381,6 +381,8 @@ pub struct Workspaces {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetupScripts {
     pub project_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rejected_layer: Option<bool>,
     pub default_setup: DefaultSetup,
     pub scripts: Vec<SetupScript>,
 }

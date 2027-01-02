@@ -41,7 +41,7 @@ export async function previewProjectSettingsResult(
   });
   return {
     settings: result.settings,
-    invalid: stored.issues.length > 0 || result.issues.length > 0,
+    rejectedLayer: stored.issues.length > 0 || result.issues.length > 0,
   };
 }
 

@@ -10,6 +10,7 @@ export const setupName = projectId;
 export const setupScripts = z
   .object({
     projectId,
+    rejectedLayer: z.boolean().optional(),
     defaultSetup: z.enum(['none', 'configured', 'invalid']),
     scripts: z.array(
       z

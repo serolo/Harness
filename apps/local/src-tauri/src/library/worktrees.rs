@@ -41,11 +41,13 @@ fn saved_branch_name(s: &str) -> bool {
         })
 }
 
+fn lock_target(component: &str) -> Option<&str> {
+    let (target, extension) = component.rsplit_once('.')?;
+    extension.eq_ignore_ascii_case("lock").then_some(target)
+}
+
 fn branch_name(s: &str) -> bool {
-    saved_branch_name(s)
-        && !s
-            .split('/')
-            .any(|part| part.to_ascii_lowercase().ends_with(".lock"))
+    saved_branch_name(s) && !s.split('/').any(|part| lock_target(part).is_some())
 }
 
 fn oid(s: &str) -> bool {
@@ -245,7 +247,10 @@ fn local_refs<'a>(
 fn branch_conflicts(existing: &str, requested: &str) -> bool {
     for (left, right) in existing.split('/').zip(requested.split('/')) {
         if left != right {
-            return left.eq_ignore_ascii_case(right);
+            // An existing ref or directory can occupy the lock path Git
+            // needs for this component on a case-insensitive volume.
+            return left.eq_ignore_ascii_case(right)
+                || lock_target(left).is_some_and(|target| target.eq_ignore_ascii_case(right));
         }
     }
     true
@@ -320,7 +325,8 @@ fn check_local_branches(
     base: &str,
     deadline: Instant,
 ) -> Result<(), String> {
-    let limit = branch.len().max(base.len()) + 1;
+    // Preserve the entire lock suffix plus one byte to distinguish .LOCKED.
+    let limit = (branch.len() + ".lock".len()).max(base.len()) + 1;
     let mut name = Vec::with_capacity(limit);
     let mut found_base = false;
     let command = git_command(&[
@@ -1294,6 +1300,58 @@ mod tests {
             true
         );
         assert!(state["projects"][0]["workspaces"][2]["worktree"]["ready"].is_null());
+    }
+
+    #[test]
+    fn existing_lock_refs_block_reservation_before_checkout() {
+        for (existing, requested) in [
+            ("topic.LOCK", "topic"),
+            ("team/Topic.Lock", "team/topic"),
+            ("team/topic.LoCk/child", "team/topic"),
+            ("team.LOCK/child", "team/topic"),
+        ] {
+            let (_tmp, mut lib, root, id) = setup();
+            git(&root, &["branch", existing]).unwrap();
+            let path = root.join(".git/refs/heads").join(existing);
+            let before = fs::read(&path).unwrap();
+            assert!(lib.create_worktree(&id, "One", requested, "main").is_err());
+            assert_eq!(lib.saved.projects[0].workspaces.len(), 2, "{existing}");
+            assert!(!lib.worktree_root().unwrap().exists());
+            assert_eq!(fs::read(path).unwrap(), before);
+        }
+        let (_tmp, mut lib, root, id) = setup();
+        git(&root, &["branch", "topic.LOCKED"]).unwrap();
+        lib.create_worktree(&id, "One", "topic", "main").unwrap();
+    }
+
+    #[test]
+    fn paused_rebase_update_refs_claims_intermediate_branch() {
+        let (_tmp, mut lib, root, id) = setup();
+        git(&root, &["config", "user.name", "Test"]).unwrap();
+        git(&root, &["config", "user.email", "test@example.invalid"]).unwrap();
+        git(&root, &["commit", "-am", "main edit"]).unwrap();
+        lib.create_worktree(&id, "One", "topic", "existing")
+            .unwrap();
+        let topic = lib
+            .worktree_root()
+            .unwrap()
+            .join(&lib.saved.projects[0].workspaces[2].id);
+        fs::write(topic.join("note"), "topic edit").unwrap();
+        git(&topic, &["commit", "-am", "topic edit"]).unwrap();
+        git(&topic, &["switch", "--detach"]).unwrap();
+        git(&root, &["switch", "-c", "stack", "topic"]).unwrap();
+        git(&root, &["commit", "--allow-empty", "-m", "stack tip"]).unwrap();
+        assert!(git(&root, &["rebase", "--update-refs", "main"]).is_err());
+        let pending = fs::read_to_string(root.join(".git/rebase-merge/update-refs")).unwrap();
+        assert!(pending.lines().any(|line| line == "refs/heads/topic"));
+        git(&topic, &["symbolic-ref", "HEAD", "refs/heads/topic"]).unwrap();
+        let mut restored = Library::load(lib.file).unwrap();
+        let ready = |lib: &mut Library| {
+            lib.state()["projects"][0]["workspaces"][2]["worktree"]["ready"].clone()
+        };
+        assert_eq!(ready(&mut restored), false);
+        git(&root, &["rebase", "--abort"]).unwrap();
+        assert_eq!(ready(&mut restored), true);
     }
 
     #[test]

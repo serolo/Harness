@@ -233,6 +233,25 @@ impl Repo {
             for backend in ["rebase-merge", "rebase-apply"] {
                 if exists(admin, backend)? {
                     let state = subdir(admin, backend)?;
+                    if backend == "rebase-merge" && exists(&state, "update-refs")? {
+                        // Git's merge sequencer records each pending update as
+                        // three lines: full ref, original OID, replacement OID.
+                        let updates = text(&state, "update-refs", MAX_TEXT)?;
+                        let mut lines = updates.lines();
+                        while let Some(reference) = lines.next() {
+                            for _ in 0..2 {
+                                let oid = lines.next().ok_or(UNAVAILABLE)?;
+                                if !matches!(oid.len(), 40 | 64)
+                                    || !oid.bytes().all(|b| b.is_ascii_hexdigit())
+                                {
+                                    return Err(UNAVAILABLE.into());
+                                }
+                            }
+                            if let Some(branch) = reference.strip_prefix("refs/heads/") {
+                                branches.push(branch.to_owned());
+                            }
+                        }
+                    }
                     if exists(&state, "head-name")? {
                         let head = text(&state, "head-name", 4096)?;
                         if let Some(branch) = head.trim_end().strip_prefix("refs/heads/") {

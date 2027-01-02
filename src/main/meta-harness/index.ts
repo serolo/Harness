@@ -24,6 +24,7 @@ import type { AgentRegistry } from '../agents/registry';
 import type { AgentRunsRepo } from '../db/repos/agentRuns';
 import type { AgentDispatchesRepo } from '../db/repos/agentDispatches';
 import type { HarnessSupervisor } from '../harness/supervisor';
+import { acquireSetupClaim } from '../workspace/setupClaim';
 import type { WorkspaceManager } from '../workspace';
 import type { DiffService } from '../diff';
 import type { TurnPreparationService } from '../harness/turnPreparation';
@@ -900,9 +901,22 @@ export class MetaHarnessService implements ControlBrokerHandler {
     return pending;
   }
   /** Batch attempts share the same admission barrier and scheduler release signal. */
-  claimBatchChild(workspaceId: string, attemptId: string): () => void {
-    this.claim(workspaceId, attemptId, 'child');
-    return () => this.releaseClaim(workspaceId, attemptId);
+  claimBatchChild(
+    workspaceId: string,
+    attemptId: string,
+    cwd: string,
+  ): () => void {
+    const checkout = acquireSetupClaim(workspaceId, cwd);
+    try {
+      this.claim(workspaceId, attemptId, 'child');
+    } catch (error) {
+      checkout.release();
+      throw error;
+    }
+    return () => {
+      checkout.release();
+      this.releaseClaim(workspaceId, attemptId);
+    };
   }
 
   private claim(

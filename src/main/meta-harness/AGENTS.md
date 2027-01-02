@@ -28,3 +28,5 @@
   `Skills consulted:` footer is only agent-reported usage, must match an offered full SHA-256, and
   must never be described as proof that the model cognitively followed the skill. Keep the footer in
   the transcript for auditability, but strip it from human-facing run summaries after validation.
+
+Batch children, including retries on retained idle workspaces, must reserve both the MetaHarness workspace and the Setup lifecycle claim for the checkout. Acquire both synchronously, recheck the workspace path under the reservation and release both after finalization. An idle status alone cannot rule out a running default Setup.

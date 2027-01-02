@@ -8,3 +8,8 @@ The local review covered grant and socket authorization, Git checkout identity, 
 - Renderer sandboxing, preload and shared IPC contracts are unchanged. The optional control ledger field needs no SQLite migration. No remote stop or new supervisor was introduced.
 
 The standalone Electron fixture used scripted approval decisions. It does not validate the appearance of the native dialog or release signing.
+
+### Local review of the two findings on b47a617
+
+- Git identity. The registered project's common directory now comes from a local Git query bounded to five seconds and 16 KiB. Its canonical path participates in approval revalidation. The selected checkout still requires matching registration, top level, branch presence and HEAD.
+- Batch admission. The existing batch reservation also holds Setup's workspace and physical directory keys. Failed admission releases those keys, a stale release cannot clear a newer checkout claim, and the child checks its path again under the reservation. The batch finalization path retains both claims until provider cleanup completes.

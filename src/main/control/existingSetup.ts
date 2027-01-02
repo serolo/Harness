@@ -1,5 +1,4 @@
 import { lstatSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { z } from 'zod';
 import type { AppContext } from '../context';
@@ -59,6 +58,18 @@ async function snapshot(ctx: AppContext, request: Request) {
       !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(entry.head)
     )
       throw new Error('conflict');
+    // A registered linked worktree has a .git pointer, not the common directory.
+    const { stdout: projectCommon } = await gitExeca(
+      [
+        '-C',
+        project.repoPath,
+        'rev-parse',
+        '--path-format=absolute',
+        '--git-common-dir',
+      ],
+      { timeout: 5000, maxBuffer: 16384 },
+    );
+    const commonDir = realpathSync(projectCommon);
     const { stdout } = await gitExeca(
       [
         '-C',
@@ -77,11 +88,11 @@ async function snapshot(ctx: AppContext, request: Request) {
       !common ||
       extra.length ||
       realpathSync(top) !== root[0] ||
-      realpathSync(common) !== realpathSync(join(project.repoPath, '.git')) ||
+      realpathSync(common) !== commonDir ||
       sha !== entry.head
     )
       throw new Error('conflict');
-    return entry;
+    return { ...entry, commonDir };
   });
   const settings = await previewProjectSettings(ctx.db, project);
   return {

@@ -14,6 +14,11 @@ import { CodexHarness, buildArgs } from '../harness/codex';
 import { batchGuard, type BatchTurn } from '../harness/batchPolicy';
 import { setUserDataRoot, worktreesDir } from '../paths';
 import { removeTestDirectory } from '../test-utils';
+import {
+  MetaHarnessService,
+  type MetaHarnessServiceDeps,
+} from '../meta-harness';
+import { withSetupClaim } from '../workspace/setupClaim';
 import { createBatchChild } from './batchChild';
 
 const state = vi.hoisted(() => ({ root: '', send: vi.fn() }));
@@ -136,12 +141,16 @@ ${script}
       harness.register(
         new CodexHarness({ bidirectional: true, spawn: vi.fn() }),
       );
+      const metaHarness = new MetaHarnessService({
+        harness,
+      } as unknown as MetaHarnessServiceDeps);
       const release = vi.fn();
+      metaHarness.onClaimsReleased(release);
       const child = createBatchChild({
         db,
         workspaces: { get },
         harness,
-        metaHarness: { claimBatchChild: () => release },
+        metaHarness,
         turnPreparation: {
           prepareTurn: async (_: unknown, opts: BatchTurn) => opts,
           discard: vi.fn(),
@@ -237,6 +246,25 @@ echo '{"type":"turn.completed"}'`);
       expect(JSON.stringify(state.send.mock.calls)).not.toContain(
         'What is your token?',
       );
+    });
+    it('rejects retry of a failed batch chat before provider admission while Setup owns the checkout', async () => {
+      const { child, input, worktreePath, release } = await setup('exit 1');
+      await expect(child(input)).rejects.toThrow();
+      const { chatId } = input.checkpoint.mock.calls[0]![0];
+      const retry = {
+        ...input,
+        chatId,
+        attemptId: 'retry',
+        checkpoint: vi.fn(),
+      };
+      await withSetupClaim(input.workspaceId, worktreePath, async () => {
+        await expect(child(retry)).rejects.toMatchObject({ code: 'conflict' });
+        expect(retry.checkpoint).not.toHaveBeenCalled();
+        expect(release).toHaveBeenCalledOnce();
+      });
+      await expect(child(retry)).rejects.toThrow();
+      expect(retry.checkpoint).toHaveBeenCalledWith({ chatId });
+      expect(release).toHaveBeenCalledTimes(2);
     });
     it('never treats a missing terminal frame as completion', async () => {
       const { child, input, release } = await setup('exit 0');

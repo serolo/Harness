@@ -465,14 +465,14 @@ describe('MetaHarnessService lifecycle', () => {
     const wake = vi.fn();
     service.onClaimsReleased(wake);
     activeWorkspaces.add('source');
-    expect(() => service.claimBatchChild('source', 'a')).toThrow();
+    expect(() => service.claimBatchChild('source', 'a', '/source')).toThrow();
     activeWorkspaces.clear();
-    const release = service.claimBatchChild('source', 'a');
+    const release = service.claimBatchChild('source', 'a', '/source');
     expect(() => service.authorizeWorkspaceStart('source')).toThrow();
     expect(() => service.authorizeWorkspaceStart('source', 'a')).not.toThrow();
-    expect(() => service.claimBatchChild('source', 'b')).toThrow();
+    expect(() => service.claimBatchChild('source', 'b', '/source')).toThrow();
     release();
-    const next = service.claimBatchChild('source', 'b');
+    const next = service.claimBatchChild('source', 'b', '/source');
     release();
     expect(service.isWorkspaceClaimed('source')).toBe(true);
     expect(wake).toHaveBeenCalledExactlyOnceWith(['source']);

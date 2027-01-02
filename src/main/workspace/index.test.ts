@@ -33,6 +33,11 @@ import {
   preflightBatchCheckout,
 } from '../control/batchCheckout';
 import { openDb } from '../db/index';
+import {
+  MetaHarnessService,
+  type MetaHarnessServiceDeps,
+} from '../meta-harness';
+import { ProjectSettingsRepo } from '../db/repos/projectSettings';
 import { ProjectsRepo } from '../db/repos/projects';
 import { WorkspacesRepo } from '../db/repos/workspaces';
 import { GitService } from '../git/index';
@@ -944,6 +949,111 @@ describe('WorkspaceManager.create', () => {
     expect((await manager.get(current.id))?.status).toBe('idle');
     await manager.archive(current.id);
     expect((await manager.restore(old.id)).status).toBe('idle');
+  });
+
+  async function setupFixture(id: string) {
+    const manager = buildManager('true');
+    const metaHarness = new MetaHarnessService({
+      harness: { isActive: () => false },
+    } as unknown as MetaHarnessServiceDeps);
+    const run = existingSetup({
+      db,
+      workspaces: manager,
+      git: new GitService(),
+      process: new ProcessRunner(new ProcessRegistry(), async () => {}),
+      metaHarness,
+    } as unknown as AppContext);
+    await new ProjectSettingsRepo(db).save(id, {
+      scripts: { setup: 'echo ran > setup-marker', run: [] },
+      env: { PATH: '/usr/bin:/bin' },
+    });
+    const approve = vi.fn(async () => {});
+    const start = (workspaceId: string) =>
+      run(
+        { projectId: id, workspaceId },
+        () => {},
+        approve,
+        () => vi.fn(),
+      );
+    return { manager, metaHarness, start, approve };
+  }
+
+  it('runs Setup in a managed checkout of a registered linked project', async () => {
+    const repoPath = join(tmpRoot, 'linked');
+    await execa('git', [
+      '-C',
+      sourceRepoPath,
+      'worktree',
+      'add',
+      '-b',
+      'linked',
+      repoPath,
+    ]);
+    const info = await new GitService().open(repoPath, { localOnly: true });
+    const project = await projectsRepo.create({
+      name: 'linked',
+      repoPath,
+      originUrl: info.originUrl,
+      defaultBranch: info.defaultBranch,
+    });
+    const { manager, start } = await setupFixture(project.id);
+    const ws = await manager.create({ projectId: project.id, name: 'managed' });
+    await (
+      await start(ws.id)
+    ).completion;
+    expect(readFileSync(join(ws.worktreePath!, 'setup-marker'), 'utf8')).toBe(
+      'ran\n',
+    );
+    expect(existsSync(join(repoPath, 'setup-marker'))).toBe(false);
+  });
+
+  it('excludes a batch retry during default Setup by ID and checkout', async () => {
+    const { manager, metaHarness, start } = await setupFixture(projectId);
+    const ws = await manager.create({ projectId, name: 'retry' });
+    const other = await manager.create({ projectId, name: 'other' });
+    const alias = join(tmpRoot, 'alias');
+    symlinkSync(ws.worktreePath!, alias, 'junction');
+    const { completion } = await start(ws.id);
+    try {
+      expect(() =>
+        metaHarness.claimBatchChild(ws.id, 'retry', ws.worktreePath!),
+      ).toThrow();
+      expect(() =>
+        metaHarness.claimBatchChild('alias', 'retry', alias),
+      ).toThrow();
+      metaHarness.claimBatchChild(other.id, 'disjoint', other.worktreePath!)();
+    } finally {
+      await completion;
+    }
+    metaHarness.claimBatchChild(ws.id, 'retry', ws.worktreePath!)();
+  });
+
+  it('blocks Setup on a batch checkout at preview and after approval', async () => {
+    const { manager, metaHarness, start, approve } =
+      await setupFixture(projectId);
+    const ws = await manager.create({ projectId, name: 'retry' });
+    const other = await manager.create({ projectId, name: 'other' });
+    const claim = () =>
+      metaHarness.claimBatchChild('alias', 'retry', ws.worktreePath!);
+    let release = claim();
+    try {
+      await expect(start(ws.id)).rejects.toMatchObject({ code: 'conflict' });
+      expect(approve).not.toHaveBeenCalled();
+      await (
+        await start(other.id)
+      ).completion;
+      release();
+      approve.mockImplementationOnce(async () => {
+        release = claim();
+      });
+      await expect(start(ws.id)).rejects.toMatchObject({ code: 'conflict' });
+      expect(existsSync(join(ws.worktreePath!, 'setup-marker'))).toBe(false);
+    } finally {
+      release();
+    }
+    await (
+      await start(ws.id)
+    ).completion;
   });
 
   it('rejects ambiguous physical checkout ownership before approval and again before admission', async () => {

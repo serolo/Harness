@@ -30,17 +30,28 @@ export function checkSetupClaim(
   return targets;
 }
 
+export function acquireSetupClaim(id: string | null, cwd: string | null) {
+  const targets = checkSetupClaim(id, cwd);
+  const owner = Symbol();
+  for (const key of targets) claims.set(key, owner);
+  return {
+    owner,
+    release() {
+      for (const key of targets)
+        if (claims.get(key) === owner) claims.delete(key);
+    },
+  };
+}
+
 export async function withSetupClaim<T>(
   id: string | null,
   cwd: string | null,
   run: (owner: symbol) => Promise<T>,
 ) {
-  const targets = checkSetupClaim(id, cwd);
-  const owner = Symbol();
-  for (const key of targets) claims.set(key, owner);
+  const { owner, release } = acquireSetupClaim(id, cwd);
   try {
     return await run(owner);
   } finally {
-    for (const key of targets) claims.delete(key);
+    release();
   }
 }

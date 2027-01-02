@@ -21,6 +21,7 @@ import {
   renameSync,
   readFileSync,
   lstatSync,
+  symlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -37,6 +38,10 @@ import { WorkspacesRepo } from '../db/repos/workspaces';
 import { GitService } from '../git/index';
 import { allocate as allocateName } from './naming';
 import { allocate as allocatePort } from './ports';
+import { withSetupClaim } from './setupClaim';
+import { existingSetup } from '../control/existingSetup';
+import type { AppContext } from '../context';
+import { ProcessRegistry, ProcessRunner } from '../process';
 import { runSetup } from './setup';
 import { WorkspaceManager } from './index';
 import { setUserDataRoot, worktreesDir, workspaceReuseDir } from '../paths';
@@ -917,6 +922,97 @@ describe('WorkspaceManager.create', () => {
         (entry) => entry.branch === 'failed-insert',
       ),
     ).toBe(false);
+  });
+
+  it('rejects restore after another workspace acquired the retained project checkout', async () => {
+    const manager = buildManager('echo ok');
+    const old = await manager.create({
+      projectId,
+      name: 'old',
+      location: 'project',
+    });
+    await manager.archive(old.id);
+    const current = await manager.create({
+      projectId,
+      name: 'current',
+      location: 'project',
+    });
+    await expect(manager.restore(old.id)).rejects.toMatchObject({
+      code: 'conflict',
+    });
+    expect((await manager.get(old.id))?.status).toBe('archived');
+    expect((await manager.get(current.id))?.status).toBe('idle');
+    await manager.archive(current.id);
+    expect((await manager.restore(old.id)).status).toBe('idle');
+  });
+
+  it('rejects ambiguous physical checkout ownership before approval and again before admission', async () => {
+    const manager = buildManager('echo ok');
+    const old = await manager.create({
+      projectId,
+      name: 'old',
+      location: 'project',
+    });
+    await manager.archive(old.id);
+    const current = await manager.create({
+      projectId,
+      name: 'current',
+      location: 'project',
+    });
+    const distinct = await manager.create({ projectId, name: 'distinct' });
+    const run = existingSetup({
+      db,
+      workspaces: manager,
+      git: new GitService(),
+      process: new ProcessRunner(new ProcessRegistry(), async () => {}),
+      metaHarness: { assertWorkspaceAvailable: async () => {} },
+    } as unknown as AppContext);
+    // Simulate a retained row reactivated by an earlier Desktop version.
+    const approve = vi.fn(async () => {
+      await workspacesRepo.update(old.id, { archivedAt: null, status: 'idle' });
+    });
+    const admit = vi.fn(() => vi.fn());
+    const start = (workspaceId: string) =>
+      run({ projectId, workspaceId }, () => {}, approve, admit);
+    await expect(start(current.id)).rejects.toMatchObject({ code: 'conflict' });
+    await expect(start(old.id)).rejects.toMatchObject({ code: 'conflict' });
+    expect(approve).toHaveBeenCalledOnce();
+    expect(admit).not.toHaveBeenCalled();
+    await (
+      await start(distinct.id)
+    ).completion;
+    expect(admit).toHaveBeenCalledOnce();
+  });
+
+  it('excludes scripts and lifecycle operations across checkout aliases while allowing distinct worktrees', async () => {
+    const manager = buildManager('echo ok');
+    const current = await manager.create({ projectId, location: 'project' });
+    const distinct = await manager.create({ projectId, name: 'distinct' });
+    const runner = new ProcessRunner(new ProcessRegistry(), async () => {});
+    const start = (cwd: string) =>
+      runner.start(
+        {
+          workspaceId: 'another-row',
+          name: 'example',
+          command: 'true',
+          cwd,
+          mode: 'concurrent',
+          env: {},
+        },
+        { onLog: vi.fn(), onExit: vi.fn() },
+      );
+    const alias = join(tmpRoot, 'checkout-alias');
+    symlinkSync(sourceRepoPath, alias, 'junction');
+    await withSetupClaim('other-owner', alias, async () => {
+      await expect(start(current.worktreePath!)).rejects.toMatchObject({
+        code: 'conflict',
+      });
+      await expect(manager.archive(current.id)).rejects.toMatchObject({
+        code: 'conflict',
+      });
+      await expect(start(distinct.worktreePath!)).resolves.toBeTruthy();
+    });
+    await runner.registry.killAll();
   });
 
   it('allows only one live workspace on the project checkout', async () => {

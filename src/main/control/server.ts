@@ -664,17 +664,30 @@ export function createControlServer(options: Options) {
         }
         checkActive();
       };
+      // Both public operation IDs share the same per-grant watch namespace.
+      const setupOperation = (operationId: string) =>
+        state.ledger.find(
+          (row) =>
+            row.key.startsWith(client.clientId + '/workspace.setup/') &&
+            row.setup?.operationId === operationId,
+        );
+      const creationKey = (operationId: string) =>
+        [client.clientId, 'workspace.create', operationId].join('/');
+      const creationTaken = (operationId: string) => {
+        const key = creationKey(operationId);
+        return creating.has(key) || state.ledger.some((row) => row.key === key);
+      };
+      const operationTaken = (id: string) =>
+        creationTaken(id) || !!setupOperation(id);
       if (watch) {
         if (!client.scopes.includes('observe') || !options.snapshot)
           reject('denied');
         const setupRow =
           'operationId' in watch
-            ? state.ledger.find(
-                (row) =>
-                  row.key.startsWith(client.clientId + '/workspace.setup/') &&
-                  row.setup?.operationId === watch.operationId,
-              )
+            ? setupOperation(watch.operationId)
             : undefined;
+        if (setupRow?.setup && creationTaken(setupRow.setup.operationId))
+          reject('conflict');
         const scope =
           'turnId' in watch
             ? 'session'
@@ -686,10 +699,7 @@ export function createControlServer(options: Options) {
             ? watch.turnId
             : 'workspaceId' in watch
               ? watch.workspaceId
-              : (setupRow?.key ??
-                [client.clientId, 'workspace.create', watch.operationId].join(
-                  '/',
-                ));
+              : (setupRow?.key ?? creationKey(watch.operationId));
         const result = await monitor.page(
           instanceId,
           scope,
@@ -703,7 +713,7 @@ export function createControlServer(options: Options) {
                   setupRow.setup;
                 checkOwner(projectId);
                 const lost =
-                  !activeSetups.has(operationId) &&
+                  !activeSetups.has(key) &&
                   (status === 'pending' || status === 'running');
                 return {
                   operationId,
@@ -769,8 +779,7 @@ export function createControlServer(options: Options) {
       const startCreation = () => {
         if (!create || !ws) return;
         // Recheck after async confirmation. Another request can win this ID.
-        if (creating.has(key) || state.ledger.some((row) => row.key === key))
-          reject('conflict');
+        if (operationTaken(requestId)) reject('conflict');
         monitor.resetOperation(key);
         creating.set(key, { projectId: ws.projectId, runId });
       };
@@ -951,7 +960,7 @@ export function createControlServer(options: Options) {
           reject('denied');
         return ok(previous.result);
       }
-      if (create && creating.has(key)) reject('conflict');
+      if (create && operationTaken(requestId)) reject('conflict');
       if (target && !ids.includes(target)) reject('denied');
       if (state.ledger.length >= 1024) reject('unavailable');
       if (
@@ -980,6 +989,7 @@ export function createControlServer(options: Options) {
             checkActive();
             if (!approved || reserved) reject('denied');
             if (
+              operationTaken(operationId) ||
               state.ledger.length >= 1024 ||
               state.ledger.some((row) => row.key === key)
             )
@@ -994,18 +1004,16 @@ export function createControlServer(options: Options) {
             state.ledger.push({ key, fingerprint, at: start, setup });
             save();
             reserved = true;
-            activeSetups.add(operationId);
+            activeSetups.add(key);
             return (status, evidence) => {
-              if (!activeSetups.has(operationId)) return;
+              if (!activeSetups.has(key)) return;
               setup.status = status;
               setup.steps = setupSteps.parse(evidence);
               if (status !== 'running' && status !== 'pending') save();
             };
           },
         );
-        void completion
-          .catch(() => {})
-          .finally(() => activeSetups.delete(operationId));
+        void completion.catch(() => {}).finally(() => activeSetups.delete(key));
         if (!reserved) reject('denied');
         audit('ok');
         return ok({ operationId });

@@ -32,3 +32,13 @@ SHA-256 of the tested artifacts
 - crates/target/debug/harness `6598071c4966f88a2eb85dea0dec46a55a20a66c004be3faec17a155aa60e181`
 
 Native dialog appearance, signed-client identity, independent review and hosted CI remain unverified.
+
+## Independent review follow-up on 78eedf2
+
+Three new tests failed before the fixes. Restore reactivated a retained checkout after another workspace acquired it, Setup admitted a checkout with a second owner added during approval, and creation accepted the same client's returned Setup UUID.
+
+All three passed after the fixes. Two additional tests covered a filesystem alias with a distinct worktree and forced Setup UUID collisions with both live and durable creation reservations. Replay retained its original result and another grant could independently use the same ID.
+
+The full local gate passed with two Vitest forks and the compiled debug CLI. Electron Vitest reported 2,603 passing tests and three skipped. The locked offline Rust suite passed 34 tests. Audit was offline.
+
+The disposable Desktop fixture used the newly built main bundle (SHA-256 `218363a4667a47c78d8e3fd3c864db66e34c3dc5de6947a7ec5be62f722a258d`) and the same debug CLI hash recorded above. The CLI archived a project workspace and created a differently named replacement. Restore through the renderer bridge returned conflict and the old row remained archived. Creation with the returned Setup UUID exited 5, left the row count unchanged and preserved the original watch target. The fixture also passed approval, denial, stale settings, cancelled MCP request, default environment, concurrent conflict, replay, exit 7, ordered named scripts, loopback readiness on port 53698 and distinct worktree isolation. The launcher used mock Keychain, disabled secure storage, scripted native approval responses and a synthetic grant. Hosted CI and independent verification of these fixes remain separate.

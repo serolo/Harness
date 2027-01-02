@@ -1677,7 +1677,7 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
         }
         const settings = await settingsForProject(ctx, workspace.projectId);
         const steps = resolveSetupSteps(arg.steps, settings.scripts.run);
-        checkSetupClaim(workspace.id);
+        checkSetupClaim(workspace.id, workspace.worktreePath);
         const reservation = `workspace-startup:${workspace.id}`;
         const registry = ctx.process.registry;
         controller.signal.throwIfAborted();

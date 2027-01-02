@@ -114,7 +114,7 @@ export function existingSetup(ctx: AppContext) {
   ) => {
     const { workspaceId, projectId, setup = [], readyPort } = request;
     const available = () => {
-      checkSetupClaim(workspaceId);
+      checkSetupClaim(workspaceId, reviewed.cwd);
       if (
         ctx.process.listRunning(workspaceId).length ||
         ctx.process.registry
@@ -124,6 +124,7 @@ export function existingSetup(ctx: AppContext) {
         throw new Error('conflict');
     };
     const reviewed = await snapshot(ctx, request);
+    await ctx.workspaces.assertCheckoutAvailable(reviewed.cwd, workspaceId);
     available();
     const { settings, cwd, git } = reviewed;
     const command = settings.scripts.setup;
@@ -194,6 +195,7 @@ export function existingSetup(ctx: AppContext) {
         latest.branch !== reviewed.branch
       )
         throw new Error('conflict');
+      await ctx.workspaces.assertCheckoutAvailable(cwd, workspaceId);
       await ctx.metaHarness.assertWorkspaceAvailable(workspaceId);
       check();
       return latest;
@@ -204,7 +206,7 @@ export function existingSetup(ctx: AppContext) {
     // Admission saves the replay key synchronously before starting any child.
     const update = admit(steps);
     return {
-      completion: withSetupClaim(workspaceId, async (owner) => {
+      completion: withSetupClaim(workspaceId, cwd, async (owner) => {
         try {
           if (command) {
             steps[0] = { status: 'running' };

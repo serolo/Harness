@@ -219,12 +219,12 @@ export class ProcessRunner {
     handlers: RunHandlers,
     owner?: symbol,
   ): Promise<string> {
-    checkSetupClaim(spec.workspaceId, owner);
+    checkSetupClaim(spec.workspaceId, spec.cwd, owner);
     // `single` mode replaces: stop the workspace's other runs BEFORE spawning so the new
     // child can reclaim the port. Awaited — escalation may take up to the grace period.
     if (spec.mode === 'single') {
       await this.stopWorkspaceRuns(spec.workspaceId);
-      checkSetupClaim(spec.workspaceId, owner);
+      checkSetupClaim(spec.workspaceId, spec.cwd, owner);
     }
 
     const runId = uuidv7();

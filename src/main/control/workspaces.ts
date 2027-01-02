@@ -390,7 +390,7 @@ export function controlWorkspaces(ctx: AppContext, open: (id: string) => void) {
     }
     if (method !== 'workspace.archive') throw new Error('invalid_input');
     return withRestrictedGit(async () => {
-      checkSetupClaim(id);
+      checkSetupClaim(id, ws.worktreePath);
       const snapshot = await archiveSnapshot(ctx, ws, allowSetup);
       const { preview, files, processes } = snapshot;
       check();
@@ -419,7 +419,7 @@ export function controlWorkspaces(ctx: AppContext, open: (id: string) => void) {
       )
         throw new Error('conflict');
       check();
-      checkSetupClaim(id);
+      checkSetupClaim(id, ws.worktreePath);
       beginMutation();
       progress('Archiving workspace');
       await ctx.workspaces.archive(id, undefined, {

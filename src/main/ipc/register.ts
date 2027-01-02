@@ -1815,6 +1815,8 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
             cols: arg.cols,
             rows: arg.rows,
             actionCommand: action?.command,
+            actionName: action?.scriptName,
+            actionId: action?.id,
             signal: controller.signal,
           },
           ptySink,

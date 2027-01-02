@@ -18,6 +18,7 @@ import { v7 as uuidv7 } from 'uuid';
 
 import type { StreamSink } from '@shared/ipc';
 import { logger } from '../logging';
+import { savedCommandKey, savedShellCommand } from '../process/savedCommand';
 import type { ProcessRegistry } from '../process';
 import { childProcessEnv } from '../process/childEnv';
 import { treeKillEscalate, treeKillForce } from '../process/kill';
@@ -36,6 +37,9 @@ export interface PtySpawnOptions {
   args?: string[];
   /** A complete script from project settings. Its exit ends the PTY stream. */
   actionCommand?: string;
+  actionName?: string;
+  actionId?: string;
+  remote?: boolean;
   /** A tab can close while the native binding is still loading. */
   signal?: AbortSignal;
   /** Workspace metadata and configured variables merged over the inherited env. */
@@ -100,6 +104,17 @@ export class PtyService {
   private readonly ptys = new Map<string, IPtyProcess>();
   private readonly actionPtys = new Set<string>();
 
+  /** Load before admission so a whole group can spawn without yielding. */
+  async prepareActions() {
+    const binding = await loadNodePty();
+    return (options: PtySpawnOptions) =>
+      this.spawnLoaded(binding, options, {
+        push() {},
+        end() {},
+        error() {},
+      });
+  }
+
   constructor(private readonly registry: ProcessRegistry) {}
 
   /**
@@ -113,6 +128,14 @@ export class PtyService {
     sink: StreamSink<PtyChunk>,
   ): Promise<string> {
     const nodePty = await loadNodePty();
+    return this.spawnLoaded(nodePty, options, sink);
+  }
+
+  private spawnLoaded(
+    nodePty: NodePtyModule,
+    options: PtySpawnOptions,
+    sink: StreamSink<PtyChunk>,
+  ): string {
     options.signal?.throwIfAborted();
     const shell = options.shell ?? defaultTerminalShell();
     const command = options.actionCommand;
@@ -125,7 +148,7 @@ export class PtyService {
         env.HARNESS_TERMINAL_ACTION = command;
         args = ['/d', '/s', '/c', '%HARNESS_TERMINAL_ACTION%'];
       } else {
-        args = ['-i', '-c', command.replace(/\r\n?/g, '\n')];
+        args = ['-i', '-c', savedShellCommand(command)];
       }
     } else if (
       process.platform === 'darwin' &&
@@ -137,6 +160,9 @@ export class PtyService {
     }
     const id = uuidv7();
 
+    const { workspaceId, cwd, actionName: name } = options;
+    if (command !== undefined)
+      this.registry.assertNoRemoteDuplicate(workspaceId, cwd, name, command);
     const proc = nodePty.spawn(shell, args, {
       name: 'xterm-color',
       cwd: options.cwd,
@@ -145,6 +171,19 @@ export class PtyService {
       rows: options.rows ?? 24,
     });
 
+    const executionId = options.actionId && command ? uuidv7() : undefined;
+    if (executionId && command && options.actionId) {
+      this.registry.saved.set(executionId, {
+        actionId: options.actionId,
+        remote: !!options.remote,
+        workspaceId,
+        cwd,
+        commandKey: savedCommandKey(command),
+        name,
+        status: 'running',
+        exitCode: null,
+      });
+    }
     this.ptys.set(id, proc);
     if (command !== undefined) this.actionPtys.add(id);
     this.registry.register({
@@ -161,14 +200,33 @@ export class PtyService {
     // onExit is the SINGLE cleanup point: drop from the map + registry and end the
     // stream. `kill` only signals the process; this fires whether it exited on its own,
     // by our kill, or by registry teardown.
-    proc.onExit(() => {
+    proc.onExit(({ exitCode, signal }) => {
+      const action = executionId && this.registry.saved.get(executionId);
+      // Setup and Archive participate only while live, never in history.
+      if (action && !action.name) this.registry.saved.delete(executionId);
+      else if (action) {
+        delete action.commandKey;
+        action.exitCode =
+          signal || !Number.isInteger(exitCode) ? null : exitCode;
+        action.status =
+          action.exitCode === null
+            ? 'unknown'
+            : exitCode === 0
+              ? 'exited'
+              : 'failed';
+        if (this.registry.saved.size > 256)
+          for (const [key, item] of this.registry.saved) {
+            if (item.status !== 'running') this.registry.saved.delete(key);
+            if (this.registry.saved.size <= 256) break;
+          }
+      }
       this.ptys.delete(id);
       this.actionPtys.delete(id);
       this.registry.unregister(id);
       sink.end();
     });
 
-    return id;
+    return options.remote && executionId ? executionId : id;
   }
 
   /**

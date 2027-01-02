@@ -132,10 +132,15 @@ export function layerFiles(loc: LayerLocation): {
  * file (ENOENT → skip the layer). A genuine read/parse error (malformed TOML,
  * permissions) propagates — the STRICT path (`load()`) surfaces it as a throw.
  */
-function readLayerStrict(file: string): PlainObject | undefined {
+function readLayerStrict(
+  file: string,
+  files?: ReadonlyMap<string, string>,
+): PlainObject | undefined {
   let raw: string;
   try {
-    raw = readFileSync(file, 'utf8');
+    const text = files ? files.get(file) : readFileSync(file, 'utf8');
+    if (text === undefined) return undefined;
+    raw = text;
   } catch (err) {
     if (isEnoent(err)) return undefined;
     throw err;
@@ -147,10 +152,13 @@ function readLayerStrict(file: string): PlainObject | undefined {
  * Build the ordered {@link TaggedLayer} list from disk, THROWING on a malformed
  * layer (mirrors the read-only `load()` contract). Absent files are skipped.
  */
-export function readLayersStrict(loc: LayerLocation): TaggedLayer[] {
+export function readLayersStrict(
+  loc: LayerLocation,
+  files?: ReadonlyMap<string, string>,
+): TaggedLayer[] {
   const layers: TaggedLayer[] = [];
   for (const { tag, file } of layerFiles(loc)) {
-    const obj = readLayerStrict(file);
+    const obj = readLayerStrict(file, files);
     if (obj !== undefined) layers.push({ tag, obj });
   }
   insertDatabaseProjectLayer(layers, loc.projectSettings);
@@ -163,7 +171,10 @@ export function readLayersStrict(loc: LayerLocation): TaggedLayer[] {
  * than throwing, so one bad file never crashes the load (phase doc §3.1). Absent
  * files are silently skipped (not an issue).
  */
-export function readLayersSafe(loc: LayerLocation): {
+export function readLayersSafe(
+  loc: LayerLocation,
+  files?: ReadonlyMap<string, string>,
+): {
   layers: TaggedLayer[];
   issues: SettingsIssue[];
 } {
@@ -172,7 +183,9 @@ export function readLayersSafe(loc: LayerLocation): {
   for (const { tag, file } of layerFiles(loc)) {
     let raw: string;
     try {
-      raw = readFileSync(file, 'utf8');
+      const text = files ? files.get(file) : readFileSync(file, 'utf8');
+      if (text === undefined) continue;
+      raw = text;
     } catch (err) {
       if (isEnoent(err)) continue; // absent → skip, not an issue
       issues.push({
@@ -253,10 +266,18 @@ export function withSettingValue(
 
 export function readLegacyProjectSettings(
   projectDir: string,
+  files?: ReadonlyMap<string, string>,
 ): PlainObject | undefined {
   return readLayerStrict(
     join(projectDir, PROJECT_SETTINGS_DIR, PROJECT_SHARED_FILE),
+    files,
   );
+}
+
+// User and project-local layers both contribute to saved actions.
+let fileGeneration = 0;
+export function settingsFileGeneration() {
+  return fileGeneration;
 }
 
 /** Options for {@link setSetting}. */
@@ -309,4 +330,5 @@ export function setSetting(opts: SetSettingOptions): void {
   // Write ONLY this layer's object back (never the merged blob).
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, stringifyToml(current), 'utf8');
+  fileGeneration++;
 }

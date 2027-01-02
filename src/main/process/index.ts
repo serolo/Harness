@@ -16,6 +16,8 @@
 // The command comes from the user's OWN settings; workspace-derived values
 // (worktreePath/name/port) flow only as `cwd`/`env`, never interpolated into the string.
 
+import { AppError } from '@shared/errors';
+import { savedCommandKey } from './savedCommand';
 import { execa } from 'execa';
 import { v7 as uuidv7 } from 'uuid';
 
@@ -105,10 +107,47 @@ export interface RunningRunInfo {
  * also registered into by `PtyService`, so one teardown covers runs AND terminals.
  */
 export class ProcessRegistry {
+  // Keep remote ownership until the PTY actually reports exit. The generic
+  // registry removes handles earlier, when teardown begins.
+  readonly saved = new Map<
+    string,
+    {
+      workspaceId: string;
+      actionId: string;
+      remote: boolean;
+      cwd: string;
+      commandKey?: string;
+      name?: string;
+      status: 'running' | 'exited' | 'failed' | 'unknown';
+      exitCode: number | null;
+    }
+  >();
+
+  assertNoRemoteDuplicate(
+    workspaceId: string,
+    cwd: string,
+    name: string | undefined,
+    command: string,
+  ) {
+    for (const run of this.saved.values()) {
+      if (
+        run.remote &&
+        run.status === 'running' &&
+        (run.workspaceId === workspaceId || run.cwd === cwd) &&
+        (command.includes('\0') ||
+          run.name === name ||
+          run.commandKey === savedCommandKey(command))
+      )
+        throw new AppError('conflict', 'Saved action already running.');
+    }
+  }
+  // Detect even short-lived competing launches during approval.
+  actionGeneration = 0;
   private readonly handles = new Map<string, ProcessHandle>();
 
   /** Record a started process. */
   register(handle: ProcessHandle): void {
+    if (handle.kind !== 'agent') this.actionGeneration++;
     this.handles.set(handle.id, handle);
   }
 
@@ -214,10 +253,19 @@ export class ProcessRunner {
    * @returns the allocated `runId` (used by {@link stop} + the `run:stop` command).
    */
   async start(spec: ProcessSpec, handlers: RunHandlers): Promise<string> {
+    const check = () =>
+      this.registry.assertNoRemoteDuplicate(
+        spec.workspaceId,
+        spec.cwd,
+        spec.name,
+        spec.command,
+      );
+    check();
     // `single` mode replaces: stop the workspace's other runs BEFORE spawning so the new
     // child can reclaim the port. Awaited — escalation may take up to the grace period.
     if (spec.mode === 'single') {
       await this.stopWorkspaceRuns(spec.workspaceId);
+      check();
     }
 
     const runId = uuidv7();

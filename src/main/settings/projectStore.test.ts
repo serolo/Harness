@@ -1,4 +1,10 @@
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import {
+  promises as fs,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -91,6 +97,13 @@ describe('database-backed project settings', () => {
       const row = saved ? { scripts: { setup: 'stored' } } : null;
       if (row) await repo.save(project.id, row);
       const preview = await previewProjectSettings(db, project);
+      const reads: string[] = [];
+      const asyncPreview = await previewProjectSettings(db, project, (path) => {
+        reads.push(path);
+        return fs.readFile(path, 'utf8');
+      });
+      expect(reads.includes(file)).toBe(!saved);
+      expect(asyncPreview).toEqual(preview);
       expect(await repo.get(project.id)).toEqual(row);
       expect(existsSync(file)).toBe(true);
 

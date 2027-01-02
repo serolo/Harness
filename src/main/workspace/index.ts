@@ -233,6 +233,25 @@ export interface WorkspaceManagerDeps {
  * via {@link WorkspaceManagerDeps}.
  */
 export class WorkspaceManager {
+  // A new or restored row may alias any checkout. Never delay Desktop
+  // mutations, invalidate remote previews instead, including across awaits.
+  private changing = 0;
+  private generation = 0;
+  scriptGeneration() {
+    if (this.changing)
+      throw new AppError('conflict', 'Workspace lifecycle in progress.');
+    return this.generation;
+  }
+  private async changingCheckout<T>(work: () => Promise<T>) {
+    this.changing++;
+    this.generation++;
+    try {
+      return await work();
+    } finally {
+      this.changing--;
+    }
+  }
+
   constructor(private readonly deps: WorkspaceManagerDeps) {}
 
   private async isRegisteredWorktree(
@@ -289,7 +308,9 @@ export class WorkspaceManager {
         onGitRepair,
         control,
       );
-    return control?.skipSetup ? withRestrictedGit(run) : run();
+    return this.changingCheckout(() =>
+      control?.skipSetup ? withRestrictedGit(run) : run(),
+    );
   }
 
   private async createCheckout(
@@ -712,6 +733,13 @@ export class WorkspaceManager {
    * The target must come from Git's branch allowlist; HEAD and worktree files never move.
    */
   async setBaseBranch(id: string, targetRef: string): Promise<Workspace> {
+    return this.changingCheckout(() =>
+      this.setBaseBranchInternal(id, targetRef),
+    );
+  }
+  private async setBaseBranchInternal(
+    ...[id, targetRef]: Parameters<WorkspaceManager['setBaseBranch']>
+  ) {
     const current = await this.deps.repos.workspaces.getById(id);
     if (current === null) {
       throw new AppError('not_found', `workspace not found: ${id}`);
@@ -793,6 +821,13 @@ export class WorkspaceManager {
       isPinned?: boolean;
     },
   ): Promise<Workspace> {
+    if (!patch.name && !patch.renameBranch && !patch.status)
+      return this.updateInternal(id, patch);
+    return this.changingCheckout(() => this.updateInternal(id, patch));
+  }
+  private async updateInternal(
+    ...[id, patch]: Parameters<WorkspaceManager['update']>
+  ) {
     const current = await this.deps.repos.workspaces.getById(id);
     if (current === null) {
       throw new AppError('not_found', `workspace not found: ${id}`);
@@ -888,6 +923,11 @@ export class WorkspaceManager {
 
   /** Inspect dirty state and configured deletion behavior before archive confirmation. */
   async archivePreview(id: string): Promise<WorkspaceArchivePreview> {
+    return this.changingCheckout(() => this.archivePreviewInternal(id));
+  }
+  private async archivePreviewInternal(
+    ...[id]: Parameters<WorkspaceManager['archivePreview']>
+  ) {
     const ws = await this.deps.repos.workspaces.getById(id);
     if (ws === null) {
       throw new AppError('not_found', `workspace not found: ${id}`);
@@ -979,6 +1019,13 @@ export class WorkspaceManager {
       beforeDelete: () => Promise<void>;
     },
   ): Promise<void> {
+    return this.changingCheckout(() =>
+      this.archiveInternal(id, onProgress, control),
+    );
+  }
+  private async archiveInternal(
+    ...[id, onProgress, control]: Parameters<WorkspaceManager['archive']>
+  ) {
     const ws = await this.deps.repos.workspaces.getById(id);
     if (ws === null) {
       throw new AppError('not_found', `workspace not found: ${id}`);
@@ -1098,6 +1145,11 @@ export class WorkspaceManager {
    * @returns the restored workspace DTO.
    */
   async restore(id: string): Promise<Workspace> {
+    return this.changingCheckout(() => this.restoreInternal(id));
+  }
+  private async restoreInternal(
+    ...[id]: Parameters<WorkspaceManager['restore']>
+  ) {
     const ws = await this.deps.repos.workspaces.getById(id);
     if (ws === null) {
       throw new AppError('not_found', `workspace not found: ${id}`);

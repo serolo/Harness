@@ -100,6 +100,7 @@ import { createSessionOperations, sessionSnapshot } from './control/sessionOps';
 import { createQuestionOperations } from './control/questions';
 import { chatHub } from './control/chatHub';
 import { createChatOperations } from './control/chats';
+import { controlScripts } from './control/scripts';
 import { controlWorkspaces } from './control/workspaces';
 import { desktopControl } from './control/desktop';
 import { controlProjects } from './control/projects';
@@ -1305,6 +1306,7 @@ if (!gotSingleInstanceLock) {
                 : undefined,
             {
               chats,
+              scripts: controlScripts(ctx),
               actions: createSessionOperations(ctx),
               batches: desktopBatches(ctx),
               questions: createQuestionOperations(ctx, chats),

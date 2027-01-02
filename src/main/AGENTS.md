@@ -55,3 +55,15 @@ Keep discovery responsive during approval and cancel pending pairing on disable 
 Registration consent covers new repositories only. Never return an existing project
 for a duplicate path unless its ID is already in the grant. The v1 pair request
 remains capped at 30 days. Only Desktop can extend it or remove the expiry.
+
+### Paired saved actions
+
+Only expose custom saved actions and Desktop groups. Metadata permits catalog and PTY observations. The scripts scope always requires a targeted Allow once decision, and unattended keys cannot launch. Keep the socket readable through final admission. Recheck grant, settings, physical checkout, Git identity and competing launches after approval and durable reservation. Reject shared checkouts, ambiguous selections and managed startup conflicts. Keep execution IDs distinct from terminal handles. PTY exit describes the observed shell only. Never infer descendant cleanup, send input, or restart a conflicting action.
+
+For script starts, verify both Git registration and the linked worktree’s reverse `gitdir` pointer. Keep checkout identity lookups asynchronous and bounded. Read the target HEAD, branch and Git paths again after settings and filesystem checks. Desktop can reject observed changes through admission, but an external Git writer can still change the checkout between that last read and native spawn.
+
+Keep Desktop settings write generations current for database and file layers. Check them synchronously after the final Git read and before the first spawn. Only skip a running group member when both its saved name and normalized command match. A failed final check releases the reservation, while a possible partial launch keeps it.
+
+For saved-action Git checks, apply the deadline across both execa and the EBADF PTY retry. Cap each capture stream and reject overflow. Read raw output on both paths and remove exactly one final line ending only for line-oriented queries.
+
+Exclude commands containing NUL and their groups before approval. Native PTY arguments may truncate at NUL. For paired script previews, read the active settings layers asynchronously under one three-second deadline. Reject symlinks, non-regular files and layers over 1 MiB. Use the same snapshot for strict legacy validation and tolerant merging, without migration or synchronous fallback.

@@ -3,7 +3,7 @@
 // capturing stdout/stderr separately for structured agent and git parsers.
 
 import { spawn } from 'node:child_process';
-import { closeSync, openSync } from 'node:fs';
+import { closeSync, openSync, writeSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 
 interface LaunchConfig {
@@ -13,6 +13,7 @@ interface LaunchConfig {
   stdoutPath: string;
   stderrPath: string;
   rawStdin?: boolean;
+  maxCaptureBytes?: number;
 }
 
 function stringRecord(value: unknown): value is Record<string, string> {
@@ -35,6 +36,11 @@ function validConfig(value: unknown): value is LaunchConfig {
     Array.isArray(row.args) &&
     row.args.every((entry) => typeof entry === 'string') &&
     stringRecord(row.env) &&
+    (row.maxCaptureBytes === undefined ||
+      (row.command === 'git' &&
+        typeof row.maxCaptureBytes === 'number' &&
+        Number.isSafeInteger(row.maxCaptureBytes) &&
+        row.maxCaptureBytes >= 0)) &&
     (row.rawStdin === undefined || typeof row.rawStdin === 'boolean') &&
     typeof row.stdoutPath === 'string' &&
     row.stdoutPath !== '' &&
@@ -66,12 +72,34 @@ async function main(): Promise<void> {
 
   const stdout = openSync(parsed.stdoutPath, 'a');
   const stderr = openSync(parsed.stderrPath, 'a');
+  const limit = parsed.maxCaptureBytes;
   const child = spawn(parsed.command, parsed.args, {
     env: { ...inherited, ...parsed.env },
     shell: false,
-    stdio: ['inherit', stdout, stderr],
+    stdio:
+      limit === undefined
+        ? ['inherit', stdout, stderr]
+        : ['inherit', 'pipe', 'pipe'],
     windowsHide: true,
   });
+  // Only bounded Git queries use pipes. Drain excess bytes without growing
+  // the files and never report truncated output as a successful lookup.
+  let overflow = false;
+  if (limit !== undefined) {
+    const capture = (fd: number) => {
+      let remaining = limit;
+      return (chunk: Buffer) => {
+        if (overflow) return;
+        if (chunk.length > remaining || writeSync(fd, chunk) !== chunk.length) {
+          overflow = true;
+          return;
+        }
+        remaining -= chunk.length;
+      };
+    };
+    child.stdout!.on('data', capture(stdout));
+    child.stderr!.on('data', capture(stderr));
+  }
   const closeCaptures = (): void => {
     try {
       closeSync(stdout);
@@ -93,9 +121,9 @@ async function main(): Promise<void> {
     closeCaptures();
     process.exitCode = 1;
   });
-  child.once('exit', (code) => {
+  child.once(limit === undefined ? 'exit' : 'close', (code: number | null) => {
     closeCaptures();
-    process.exitCode = code ?? 1;
+    process.exitCode = overflow ? 1 : (code ?? 1);
   });
 }
 

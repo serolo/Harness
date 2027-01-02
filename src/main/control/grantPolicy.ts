@@ -18,6 +18,7 @@ export const grantScope = z.enum([
   'tasks',
   'run',
   'orchestrate',
+  'scripts',
 ]);
 
 // Explicit snapshots only. A future action must never inherit an old "allow all".
@@ -71,6 +72,8 @@ const actionScope = {
 
 // Read includes plan previews, which can be journaled but do not start a child.
 const readScope = {
+  'script.list': 'metadata',
+  'script.executions': 'metadata',
   'project.list': 'metadata',
   'project.get': 'metadata',
   'workspace.list': 'metadata',
@@ -91,7 +94,11 @@ const readScope = {
   'run.wait': 'orchestrate',
 } as const satisfies Record<string, z.infer<typeof grantScope>>;
 
-export const methodScope = { ...readScope, ...actionScope };
+export const methodScope = {
+  'script.start': 'scripts' as const,
+  ...readScope,
+  ...actionScope,
+};
 export const policySchema = z
   .object({
     version: z.literal(1),
@@ -259,6 +266,8 @@ export function decideApproval(
   )
     return 'deny';
   if (Object.hasOwn(readScope, method)) return 'read';
+  if (method === 'script.start')
+    return grant.policy?.mode === 'unattended' ? 'deny' : 'ask';
   const required: Action[] = [action.parse(method)];
   if (registration) required.push('project.expand');
   // Omitted setup means project defaults may run. Only [] explicitly skips it.

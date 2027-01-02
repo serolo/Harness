@@ -48,8 +48,15 @@ import {
   timestampSchema,
   withinScopes,
 } from './grantPolicy';
-const operations = { ...chatMethods, ...actionMethods, ...questionMethods };
+import { scriptMethods, scriptResponses, scriptResult } from './scriptProtocol';
+const operations = {
+  ...scriptMethods,
+  ...chatMethods,
+  ...actionMethods,
+  ...questionMethods,
+};
 const responses = {
+  ...scriptResponses,
   ...chatResponses,
   ...actionResponses,
   ...questionResponses,
@@ -171,7 +178,14 @@ const stateSchema = z.object({
       chatProjectId: projectId.optional(),
       at: z.number(),
       result: z
-        .union([workspace, project.strict(), chatResult, accepted, taskResult])
+        .union([
+          scriptResult,
+          workspace,
+          project.strict(),
+          chatResult,
+          accepted,
+          taskResult,
+        ])
         .optional(),
     }),
   ),
@@ -242,12 +256,23 @@ export type ApprovalContext =
     };
 export type ApprovalResult = boolean | 'always' | z.infer<typeof pairingChoice>;
 
+// Reserve synchronously and return a rollback for proven pre-spawn failures.
+type ScriptAdmission = () => () => void;
+
 interface Options {
   dir?: string;
   approve: (
     message: string,
     context?: ApprovalContext,
   ) => Promise<ApprovalResult>;
+  scripts?: (
+    method: string,
+    params: Record<string, unknown>,
+    projectIds: string[],
+    approve: (detail: string) => Promise<boolean>,
+    check: (projectId?: string) => void,
+    begin: ScriptAdmission,
+  ) => Promise<unknown>;
   chats?: (
     method: string,
     params: Record<string, unknown>,
@@ -306,6 +331,7 @@ export function createControlServer(options: Options) {
   const features = [
     ...(options.batches ? batchMethods : []),
     ...coreFeatures,
+    ...(options.scripts ? Object.keys(scriptMethods) : []),
     ...(options.actions ? Object.keys(actionMethods) : []),
     ...(options.questions ? Object.keys(questionMethods) : []),
     ...(options.snapshot ? Object.keys(watchMethods) : []),
@@ -620,7 +646,7 @@ export function createControlServer(options: Options) {
         if (changesMembership && client.revision >= Number.MAX_SAFE_INTEGER)
           reject('conflict');
         if (
-          (!reserved && !active()) ||
+          ((!reserved || method === 'script.start') && !active()) ||
           (target && !client.projectIds.includes(target))
         )
           reject('denied');
@@ -809,12 +835,16 @@ export function createControlServer(options: Options) {
       const scope = operationScopes[method as RestrictedMethod];
       if (!client.scopes.includes(scope)) reject('denied');
       const ids = client.projectIds;
-      const dispatchChat = async () => {
-        const dispatch = Object.hasOwn(actionMethods, method)
-          ? options.actions
-          : Object.hasOwn(questionMethods, method)
-            ? options.questions
-            : options.chats;
+      const script = Object.hasOwn(scriptMethods, method);
+      const dispatchChat = async (begin?: ScriptAdmission) => {
+        let approved = false;
+        const dispatch = script
+          ? options.scripts
+          : Object.hasOwn(actionMethods, method)
+            ? options.actions
+            : Object.hasOwn(questionMethods, method)
+              ? options.questions
+              : options.chats;
         if (!chat || !dispatch) reject('unavailable');
         checkActive();
         const value = await dispatch(
@@ -828,11 +858,19 @@ export function createControlServer(options: Options) {
               'Client ' + client.label + ' — ' + method + '\n' + detail,
             );
             checkActive();
-            reserved = true;
+            approved = true;
+            if (!script) reserved = true;
             return true;
           },
           checkOwner,
+          () => {
+            if (!approved || !begin || reserved) reject('denied');
+            const release = begin();
+            reserved = true;
+            return release;
+          },
         );
+        if (script && begin && !reserved) reject('denied');
         checkActive();
         if (!target) reject('denied');
         return responses[chatKey].parse(value);
@@ -923,16 +961,29 @@ export function createControlServer(options: Options) {
         state.ledger.push(entry);
         save();
       };
+      const reserveScript: ScriptAdmission = () => {
+        reserve();
+        return () => {
+          if (!state.ledger.includes(entry)) return;
+          const candidate = {
+            ...state,
+            ledger: state.ledger.filter((item) => item !== entry),
+          };
+          save(candidate);
+          state = candidate;
+        };
+      };
       // A declined or stale preview must leave no durable reservation, even
       // across restart. Reserve synchronously just before the first mutation.
-      if (!needsPreview) reserve();
+      if (!needsPreview && !script) reserve();
       // Once approved, the operation belongs to Desktop even if its observer leaves.
       if (chat) {
         try {
-          const result = await dispatchChat();
+          const result = await dispatchChat(script ? reserveScript : undefined);
           entry.chatProjectId = target;
-          entry.result =
-            method === 'task.run'
+          entry.result = script
+            ? scriptResult.parse(result)
+            : method === 'task.run'
               ? taskResult.parse(result)
               : ['submit', 'answer', 'stop', 'finish'].includes(scope)
                 ? accepted.parse(result)

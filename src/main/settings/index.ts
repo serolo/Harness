@@ -108,9 +108,9 @@ export class SettingsService {
    *
    * @param options optional per-project directory + user-path override (test seam)
    */
-  load(options: LoadOptions = {}): void {
+  load(options: LoadOptions = {}, files?: ReadonlyMap<string, string>): void {
     this.lastOptions = options;
-    const layers = readLayersStrict(options);
+    const layers = readLayersStrict(options, files);
     const { value, provenance } = effectiveWithProvenance(layers);
     this.snapshot = value;
     this.provenanceSnapshot = provenance;
@@ -123,9 +123,12 @@ export class SettingsService {
    * layers are dropped low→high so a broken higher layer can never corrupt a good
    * lower one. Updates the snapshot and returns the full result.
    */
-  loadResult(options: LoadOptions = {}): LoadResult {
+  loadResult(
+    options: LoadOptions = {},
+    files?: ReadonlyMap<string, string>,
+  ): LoadResult {
     this.lastOptions = options;
-    const { layers, issues } = readLayersSafe(options);
+    const { layers, issues } = readLayersSafe(options, files);
 
     // Validate incrementally so a single bad layer is dropped (with an attributed
     // issue) instead of failing the whole merge. n ≤ 3, so O(n²) is fine.

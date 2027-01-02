@@ -220,11 +220,12 @@
                   "answer",
                   "tasks",
                   "run",
-                  "orchestrate"
+                  "orchestrate",
+                  "scripts"
                 ]
               },
               "minItems": 1,
-              "maxItems": 17
+              "maxItems": 18
             },
             "projectIds": {
               "type": "array",
@@ -1618,6 +1619,117 @@
             "runId": {
               "type": "string",
               "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "script.list"
+        },
+        "params": {
+          "type": "object",
+          "required": ["projectId", "workspaceId"],
+          "properties": {
+            "projectId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "workspaceId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "script.executions"
+        },
+        "params": {
+          "type": "object",
+          "required": ["projectId", "workspaceId"],
+          "properties": {
+            "projectId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "workspaceId": {
+              "$ref": "#/$defs/projectId"
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "script.start"
+        },
+        "params": {
+          "type": "object",
+          "required": ["projectId", "workspaceId", "actionId"],
+          "properties": {
+            "projectId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "workspaceId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "actionId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "pattern": "^(?!.*[\\p{Cc}\\p{Cf}])(?=.*\\S).+$"
             }
           },
           "additionalProperties": false

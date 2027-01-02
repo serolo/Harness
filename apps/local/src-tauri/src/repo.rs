@@ -205,6 +205,59 @@ impl Repo {
         Ok(&self.git)
     }
 
+    // Detached porcelain records omit the branch being rebased or bisected.
+    // Read only Git's own administrative files, never paths from the listing.
+    pub(super) fn operation_branches(
+        &self,
+        deadline: std::time::Instant,
+    ) -> Result<Vec<String>, String> {
+        fn exists(dir: &File, name: &str) -> Result<bool, String> {
+            match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(_) => Ok(true),
+                Err(rustix::io::Errno::NOENT) => Ok(false),
+                Err(_) => Err(UNAVAILABLE.into()),
+            }
+        }
+        let mut branches = Vec::new();
+        let mut inspect = |admin: &File| -> Result<(), String> {
+            if exists(admin, "BISECT_START")? {
+                let start = text(admin, "BISECT_START", 4096)?;
+                branches.push(start.trim_end().to_owned());
+            }
+            for backend in ["rebase-merge", "rebase-apply"] {
+                if exists(admin, backend)? {
+                    let state = subdir(admin, backend)?;
+                    if exists(&state, "head-name")? {
+                        let head = text(&state, "head-name", 4096)?;
+                        if let Some(branch) = head.trim_end().strip_prefix("refs/heads/") {
+                            branches.push(branch.to_owned());
+                        }
+                    }
+                }
+            }
+            Ok(())
+        };
+        let git = self.git_directory()?;
+        inspect(git)?;
+        if exists(git, "worktrees")? {
+            let linked = subdir(git, "worktrees")?;
+            for (i, item) in Dir::read_from(&linked)
+                .map_err(|_| UNAVAILABLE)?
+                .enumerate()
+            {
+                if i >= MAX_ENTRIES + 2 || std::time::Instant::now() >= deadline {
+                    return Err(UNAVAILABLE.into());
+                }
+                let item = item.map_err(|_| UNAVAILABLE)?;
+                let name = item.file_name().to_str().map_err(|_| UNAVAILABLE)?;
+                if !matches!(name, "." | "..") {
+                    inspect(&subdir(&linked, name)?)?;
+                }
+            }
+        }
+        Ok(branches)
+    }
+
     // Open only the newly registered worktree under the pinned common
     // directory. Verify the detached HEAD through the same handle Git uses.
     pub(super) fn detached_admin(&self, id: &str, commit: &str) -> Result<File, String> {

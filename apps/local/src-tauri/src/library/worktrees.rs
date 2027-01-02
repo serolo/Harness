@@ -77,7 +77,8 @@ fn marker(path: &Path, expected: &str) -> bool {
     };
     let mut text = String::new();
     f.metadata().is_ok_and(|m| m.is_file() && m.nlink() == 1)
-        && f.take(4096).read_to_string(&mut text).is_ok()
+        && f.take(4097).read_to_string(&mut text).is_ok()
+        && text.len() <= 4096
         && text.trim_end_matches('\n') == expected
 }
 
@@ -92,17 +93,20 @@ impl Worktree {
         path: &Path,
         id: &str,
         refs: &str,
-        heads: &[(String, String)],
+        heads: &[BranchClaim],
         deadline: Instant,
     ) -> Option<bool> {
         // The expected checkout must be the sole registered claimant.
         let mut claims = heads
             .iter()
-            .filter(|(_, head)| branch_conflicts(head, &self.branch));
-        let Some((owner, branch)) = claims.next() else {
+            .filter(|claim| branch_conflicts(&claim.branch, &self.branch));
+        let Some(owner) = claims.next() else {
             return Some(false);
         };
-        if Path::new(owner) != path || branch != &self.branch || claims.next().is_some() {
+        if owner.checkout.as_deref() != Some(path)
+            || owner.branch != self.branch
+            || claims.next().is_some()
+        {
             return Some(false);
         }
         let reference = format!("refs/heads/{}", self.branch);
@@ -247,15 +251,22 @@ fn branch_conflicts(existing: &str, requested: &str) -> bool {
     true
 }
 
+struct BranchClaim {
+    // A detached operation blocks the branch but cannot own a ready checkout.
+    checkout: Option<PathBuf>,
+    branch: String,
+}
+
 // for-each-ref omits unborn branches. Porcelain -z includes symbolic
 // HEADs for both the main checkout and registered linked worktrees.
-fn registered_heads(repo: &Repo, deadline: Instant) -> Result<Vec<(String, String)>, String> {
+fn registered_heads(repo: &Repo, deadline: Instant) -> Result<Vec<BranchClaim>, String> {
     let listing = git(
         repo.git_directory()?,
         &["--git-dir=.", "worktree", "list", "--porcelain", "-z"],
         deadline,
     )?;
     let mut heads = Vec::new();
+    let mut detached = false;
     for record in listing.split("\0\0") {
         let mut fields = record.split('\0');
         let Some(path) = fields
@@ -267,9 +278,25 @@ fn registered_heads(repo: &Repo, deadline: Instant) -> Result<Vec<(String, Strin
             }
             return Err(UNSAFE.into());
         };
-        for head in fields.filter_map(|field| field.strip_prefix("branch refs/heads/")) {
-            heads.push((path.to_owned(), head.to_owned()));
+        for field in fields {
+            detached |= field == "detached";
+            if let Some(head) = field.strip_prefix("branch refs/heads/") {
+                heads.push(BranchClaim {
+                    checkout: Some(path.into()),
+                    branch: head.to_owned(),
+                });
+            }
         }
+    }
+    if detached {
+        heads.extend(
+            repo.operation_branches(deadline)?
+                .into_iter()
+                .map(|branch| BranchClaim {
+                    checkout: None,
+                    branch,
+                }),
+        );
     }
     Ok(heads)
 }
@@ -277,7 +304,7 @@ fn registered_heads(repo: &Repo, deadline: Instant) -> Result<Vec<(String, Strin
 fn check_heads(repo: &Repo, branch: &str, deadline: Instant) -> Result<(), String> {
     if registered_heads(repo, deadline)?
         .iter()
-        .any(|(_, head)| branch_conflicts(head, branch))
+        .any(|claim| branch_conflicts(&claim.branch, branch))
     {
         return Err("That name conflicts with a checked-out branch. Choose another name.".into());
     }
@@ -1109,6 +1136,84 @@ mod tests {
             assert_eq!(lib.saved.projects[0].workspaces.len(), 2);
             assert!(!lib.worktree_root().unwrap().exists());
         }
+    }
+
+    #[test]
+    fn rejects_oversized_marker_with_valid_prefix() {
+        let (_tmp, mut lib, root, id) = setup();
+        lib.create_worktree(&id, "One", "topic", "main").unwrap();
+        let key = &lib.saved.projects[0].workspaces[2].id;
+        let marker = lib.worktree_root().unwrap().join(key).join(".git");
+        let original = fs::read(&marker).unwrap();
+        let mut forged = original.clone();
+        forged.resize(4096, b'\n');
+        forged.extend_from_slice(b"unexpected");
+        fs::write(&marker, forged).unwrap();
+        assert_eq!(
+            lib.state()["projects"][0]["workspaces"][2]["worktree"]["ready"],
+            false
+        );
+        fs::write(marker, original).unwrap();
+        assert_eq!(
+            lib.state()["projects"][0]["workspaces"][2]["worktree"]["ready"],
+            true
+        );
+        assert_eq!(fs::read_to_string(root.join("note")).unwrap(), "dirty");
+    }
+
+    #[test]
+    fn detached_rebase_preserves_branch_claim() {
+        assert_detached_claim(false);
+    }
+
+    #[test]
+    fn detached_bisect_preserves_branch_claim() {
+        assert_detached_claim(true);
+    }
+
+    fn assert_detached_claim(bisect: bool) {
+        let (_tmp, mut lib, root, id) = setup();
+        git(&root, &["config", "user.name", "Test"]).unwrap();
+        git(&root, &["config", "user.email", "test@example.invalid"]).unwrap();
+        git(&root, &["commit", "-am", "main edit"]).unwrap();
+        lib.create_worktree(&id, "One", "topic", "existing")
+            .unwrap();
+        let topic = lib
+            .worktree_root()
+            .unwrap()
+            .join(&lib.saved.projects[0].workspaces[2].id);
+        for edit in ["one", "two"] {
+            fs::write(topic.join("note"), edit).unwrap();
+            git(&topic, &["commit", "-am", edit]).unwrap();
+        }
+        let other = if bisect {
+            lib.create_worktree(&id, "Other", "other", "main").unwrap();
+            lib.worktree_root()
+                .unwrap()
+                .join(&lib.saved.projects[0].workspaces[3].id)
+        } else {
+            root.clone()
+        };
+        let ready = |lib: &mut Library| {
+            lib.state()["projects"][0]["workspaces"][2]["worktree"]["ready"].clone()
+        };
+        assert_eq!(ready(&mut lib), true);
+        git(&other, &["switch", "--ignore-other-worktrees", "topic"]).unwrap();
+        if bisect {
+            git(&other, &["bisect", "start", "HEAD", "existing"]).unwrap();
+        } else {
+            assert!(git(&other, &["rebase", "main"]).is_err());
+            assert!(root.join(".git/rebase-merge/head-name").exists());
+        }
+        assert!(git(&other, &["symbolic-ref", "HEAD"]).is_err());
+        assert_eq!(ready(&mut lib), false, "bisect={bisect}");
+        if bisect {
+            git(&other, &["bisect", "reset", "other"]).unwrap();
+        } else {
+            git(&other, &["rebase", "--abort"]).unwrap();
+            git(&other, &["switch", "main"]).unwrap();
+        }
+        assert_eq!(ready(&mut lib), true);
     }
 
     #[test]

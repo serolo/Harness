@@ -128,6 +128,10 @@ fn params_schema(method: Method, read_only: bool) -> Value {
                 "description":"Return current progress if still running after this many seconds."
             });
         }
+        Method::WorkspaceSetup => {
+            schema["properties"]["setup"]["items"] = CONTRACT["$defs"]["projectId"].clone();
+            schema["properties"]["default"]["type"] = json!("boolean");
+        }
         Method::WorkspaceCreate => {
             // Claude rejects top-level oneOf. Since projectId is required, moving
             // this constraint under its dependent schema keeps the same semantics.
@@ -180,6 +184,7 @@ fn entry(
         .open_world(matches!(
             method,
             Method::WorkspaceCreate
+                | Method::WorkspaceSetup
                 | Method::ChatSend
                 | Method::QuestionAnswer
                 | Method::TaskRun
@@ -193,7 +198,7 @@ fn entry(
         Method::RunPlan => harness_protocol::batch::MAX_MANIFEST + 1024,
         Method::QuestionAnswer => 512 * 1024,
         Method::ChatSend => 136 * 1024,
-        Method::WorkspaceCreate => 64 * 1024,
+        Method::WorkspaceCreate | Method::WorkspaceSetup => 64 * 1024,
         Method::ProjectAdd => 16 * 1024,
         _ => 4096,
     };
@@ -299,8 +304,15 @@ pub(crate) fn tools() -> Vec<Entry> {
             Destructive,
         ),
         entry(
+            "run_setup",
+            "Ask Desktop to run project Setup on an existing workspace. Omit setup or use default=true, or append ordered saved startup names via setup. readyPort probes the last named step on loopback only. Poll get_operation with the returned operationId using observe permission. Reuse requestId for replay.",
+            WorkspaceSetup,
+            "setup",
+            Destructive,
+        ),
+        entry(
             "get_operation",
-            "Read one page of creation progress. Use your create_workspace requestId as operationId.",
+            "Read creation or Setup progress. Use the create_workspace requestId or returned run_setup operationId.",
             OperationWatch,
             "observe",
             Read,

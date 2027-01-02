@@ -1629,6 +1629,71 @@
         }
       },
       "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["version", "requestId", "method", "params"],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "method": {
+          "const": "workspace.setup"
+        },
+        "params": {
+          "type": "object",
+          "required": ["projectId", "workspaceId"],
+          "properties": {
+            "projectId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "workspaceId": {
+              "$ref": "#/$defs/projectId"
+            },
+            "setup": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/projectId"
+              },
+              "minItems": 1,
+              "maxItems": 12,
+              "uniqueItems": true
+            },
+            "readyPort": {
+              "type": "integer",
+              "minimum": 1024,
+              "maximum": 65535
+            },
+            "default": {
+              "const": true
+            }
+          },
+          "additionalProperties": false,
+          "dependentSchemas": {
+            "readyPort": {
+              "required": ["setup"],
+              "properties": {
+                "setup": {
+                  "minItems": 1
+                }
+              }
+            }
+          },
+          "not": {
+            "required": ["default", "setup"]
+          }
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "additionalProperties": false
     }
   ]
 }

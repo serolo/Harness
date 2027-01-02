@@ -135,6 +135,7 @@ import { playCompletionSound } from '../harness/notifications';
 import { discoverNativeSlashCommands } from '../slash/native';
 import { resolveDeepLink } from '../deeplink';
 import { buildEnv } from '../process/env';
+import { checkSetupClaim } from '../workspace/setupClaim';
 import { resolveSetupSteps, runSetupSteps } from '../workspace/setupSteps';
 import type { PtyChunk } from '../pty';
 import { onboardingLoginCommand } from '../onboarding';
@@ -1676,6 +1677,7 @@ const streamProducers: { [S in StreamChannel]: StreamProducer<S> } = {
         }
         const settings = await settingsForProject(ctx, workspace.projectId);
         const steps = resolveSetupSteps(arg.steps, settings.scripts.run);
+        checkSetupClaim(workspace.id);
         const reservation = `workspace-startup:${workspace.id}`;
         const registry = ctx.process.registry;
         controller.signal.throwIfAborted();

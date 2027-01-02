@@ -92,6 +92,11 @@ export async function runSetupSteps(
   configuredEnv: EffectiveSettings['env'],
   signal: AbortSignal,
   emit: (chunk: WorkspaceStartupChunk) => void,
+  control?: {
+    owner: symbol;
+    beforeStart: () => Promise<void>;
+    ready: (name: string) => void;
+  },
 ): Promise<void> {
   const started: string[] = [];
   const servers: Array<{ scriptName: string; hasExited: () => boolean }> = [];
@@ -120,8 +125,10 @@ export async function runSetupSteps(
         );
       }
       signal.throwIfAborted();
+      if (control) await control.beforeStart();
+      signal.throwIfAborted();
       let exitCode: number | null | undefined;
-      const runId = await runner.start(
+      const startArgs: Parameters<ProcessRunner['start']> = [
         {
           workspaceId: workspace.id,
           name: scriptName,
@@ -143,7 +150,9 @@ export async function runSetupSteps(
             emit({ kind: 'exit', scriptName, code });
           },
         },
-      );
+      ];
+      if (control) startArgs.push(control.owner);
+      const runId = await runner.start(...startArgs);
       started.push(runId);
       if (exitCode === undefined) emit({ kind: 'started', scriptName, runId });
       const deadline =
@@ -183,6 +192,7 @@ export async function runSetupSteps(
           'conflict',
           `“${scriptName}” timed out during workspace setup.`,
         );
+      control?.ready(scriptName);
     }
     signal.throwIfAborted();
   } catch (error) {

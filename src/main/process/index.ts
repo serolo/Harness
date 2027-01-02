@@ -16,6 +16,7 @@
 // The command comes from the user's OWN settings; workspace-derived values
 // (worktreePath/name/port) flow only as `cwd`/`env`, never interpolated into the string.
 
+import { checkSetupClaim } from '../workspace/setupClaim';
 import { execa } from 'execa';
 import { v7 as uuidv7 } from 'uuid';
 
@@ -213,11 +214,17 @@ export class ProcessRunner {
    *
    * @returns the allocated `runId` (used by {@link stop} + the `run:stop` command).
    */
-  async start(spec: ProcessSpec, handlers: RunHandlers): Promise<string> {
+  async start(
+    spec: ProcessSpec,
+    handlers: RunHandlers,
+    owner?: symbol,
+  ): Promise<string> {
+    checkSetupClaim(spec.workspaceId, owner);
     // `single` mode replaces: stop the workspace's other runs BEFORE spawning so the new
     // child can reclaim the port. Awaited — escalation may take up to the grace period.
     if (spec.mode === 'single') {
       await this.stopWorkspaceRuns(spec.workspaceId);
+      checkSetupClaim(spec.workspaceId, owner);
     }
 
     const runId = uuidv7();

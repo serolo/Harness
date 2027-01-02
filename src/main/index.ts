@@ -100,6 +100,7 @@ import { createSessionOperations, sessionSnapshot } from './control/sessionOps';
 import { createQuestionOperations } from './control/questions';
 import { chatHub } from './control/chatHub';
 import { createChatOperations } from './control/chats';
+import { existingSetup } from './control/existingSetup';
 import { controlWorkspaces } from './control/workspaces';
 import { desktopControl } from './control/desktop';
 import { controlProjects } from './control/projects';
@@ -1318,6 +1319,7 @@ if (!gotSingleInstanceLock) {
                 }
                 return sessionSnapshot(ctx, key, ids, check);
               },
+              setup: existingSetup(ctx),
               workspaces: controlWorkspaces(ctx, (workspaceId) =>
                 linkRouter.open(
                   { workspaceId },

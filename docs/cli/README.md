@@ -40,6 +40,19 @@ harness workspace archive "$WORKSPACE_ID" --project "$PROJECT_ID" --timeout 90
 - Creation waits by default with a 660-second timeout. Use `--jsonl` for bounded progress and the final result or `--json` for the final result alone. If setup stops after creation, inspect the returned workspace ID and remediation in Desktop. Reusing the request ID avoids replaying setup.
 - Archive requires separate archive access and setup access for configured archive scripts. Check the dirty paths, processes and removal target in Desktop before approving. Approval expires after 60 seconds. After a denial or a stale preview, retry with the same request ID to see a fresh preview. If the archive already started and returns `outcome_unknown`, inspect the workspace before taking any further action. The project checkout is retained.
 
+## Run Setup in an existing workspace
+
+Pair with `--project PROJECT_ID --scope setup --scope observe`. Each new run requires one-time Desktop approval for the displayed checkout and ordered steps. Unattended keys cannot start it. The preview expires after 60 seconds.
+
+```sh
+harness workspace setup "$WORKSPACE_ID" --project "$PROJECT_ID" --default --request-id prepare-1 --json
+harness operation watch --operation "$OPERATION_ID"
+```
+
+Use the returned `operationId` for the watch. In MCP, call `run_setup` with `projectId`, `workspaceId` and a stable `requestId`, then pass `operationId` to `get_operation`. Omit the selection or use `default: true` to run just project Setup. To append saved startup scripts, replace `--default` with repeated `--setup NAME` flags or pass a nonempty `setup` array of up to 12 distinct names. Optional `--ready-port PORT` (`readyPort`, 1024–65535) waits for the last named step on IPv4 loopback. A successful connection gives no evidence of process ownership or cleanup.
+
+The first entry in `steps` describes project Setup, skipped if absent. The rest follow the requested order. Look for `exitCode` or `portOpen`. Pending and running operations belong to Desktop after admission. Closing an observer leaves them running. A terminal status is `succeeded`, `failed`, `skipped` or `unknown` if Desktop lost track of completion. Replay the same request and ID with the same key to recover its operation ID. Inspect the checkout before an intentional retry with a fresh ID. No startup command, environment override or log is accepted or returned.
+
 ## Desktop approval behavior
 
 CLI and MCP connections using the same key share one Desktop approval policy. Pairing always requires confirmation. Existing and newly paired keys default to asking for each write. Neither client can change its own permissions.
@@ -192,6 +205,7 @@ For clients using the mcpServers configuration format, replace the example path 
 | --- | --- |
 | `metadata` | `list_projects`, `list_workspaces`, `list_chats`, `get_turn` |
 | `register` | `add_project` |
+| `setup` | `run_setup` (always requires one-time Desktop approval) |
 | `workspace` | `create_workspace` (setup scripts also require `setup`) |
 | `chat` | `create_chat`, `rename_chat` |
 | `history` | `get_chat_history` |

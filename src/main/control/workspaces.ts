@@ -13,6 +13,7 @@ import { assertNoGitFilters, gitExeca, withRestrictedGit } from '../git';
 import { previewProjectSettings } from '../settings/projectStore';
 import { ProjectsRepo } from '../db/repos/projects';
 import { resolveCliPullRequest, settingsForProject } from '../ipc/register';
+import { checkSetupClaim } from '../workspace/setupClaim';
 import { resolveSetupSteps, runSetupSteps } from '../workspace/setupSteps';
 
 function summary(ws: Workspace) {
@@ -389,6 +390,7 @@ export function controlWorkspaces(ctx: AppContext, open: (id: string) => void) {
     }
     if (method !== 'workspace.archive') throw new Error('invalid_input');
     return withRestrictedGit(async () => {
+      checkSetupClaim(id);
       const snapshot = await archiveSnapshot(ctx, ws, allowSetup);
       const { preview, files, processes } = snapshot;
       check();
@@ -417,6 +419,7 @@ export function controlWorkspaces(ctx: AppContext, open: (id: string) => void) {
       )
         throw new Error('conflict');
       check();
+      checkSetupClaim(id);
       beginMutation();
       progress('Archiving workspace');
       await ctx.workspaces.archive(id, undefined, {

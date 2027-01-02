@@ -304,6 +304,13 @@ async fn exchange(
             }
             Ok(rows)
         }
+        Method::WorkspaceSetup => {
+            let id = data["operationId"]
+                .as_str()
+                .filter(|s| harness_protocol::valid_request_id(s))
+                .ok_or_else(invalid)?;
+            Ok(json!({"operationId":id}))
+        }
         Method::WorkspaceGet
         | Method::WorkspaceCreate
         | Method::WorkspaceOpen
@@ -604,7 +611,11 @@ fn watch_page(request: &Request, data: Value) -> Result<Value, Failure> {
             Method::OperationWatch => (&event.operation_id, "operationId"),
             _ => (&event.turn_id, "turnId"),
         };
-        if event.version != VERSION
+        if event.steps.as_ref().is_some_and(|steps| {
+            request.method != Method::OperationWatch
+                || steps.len() > 13
+                || steps.iter().any(|s| s.port_open.is_some_and(|p| p < 1024))
+        }) || event.version != VERSION
             || !valid_id(&event.instance_id)
             || !valid_id(&event.r#type)
             || !cursor(&event.cursor)

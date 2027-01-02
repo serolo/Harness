@@ -73,3 +73,5 @@ itself and reject symlink mode `120000` even when the nested configuration path
 is absent. Git does not traverse symlinks during tree inspection.
 The checked-out filesystem and its ancestors
 must still pass the Codex policy before creating a chat or running the provider.
+
+For existing-workspace control Setup, reserve the grant's request ID only after live approval and revalidation. Hold the main-only setup claim across lifecycle work and named steps. Only the owning sequence can start scripts during that claim. Recheck the approved settings and Git identity before each launch. Report ordered outcomes only. A loopback connection cannot establish ownership. After a restart report unfinished work as unknown and never resume automatically.

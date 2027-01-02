@@ -26,6 +26,8 @@ pub enum Method {
     WorkspaceGet,
     #[serde(rename = "workspace.create")]
     WorkspaceCreate,
+    #[serde(rename = "workspace.setup")]
+    WorkspaceSetup,
     #[serde(rename = "workspace.open")]
     WorkspaceOpen,
     #[serde(rename = "workspace.archive")]
@@ -166,6 +168,25 @@ impl Request {
             Method::WorkspaceList => p.len() == 1 && project_id(string("projectId")),
             Method::WorkspaceGet | Method::WorkspaceOpen | Method::WorkspaceArchive => {
                 p.len() == 2 && project_id(string("projectId")) && project_id(string("workspaceId"))
+            }
+            Method::WorkspaceSetup => {
+                project_id(string("projectId"))
+                    && project_id(string("workspaceId"))
+                    && p.iter().all(|(key, v)| match key.as_str() {
+                        "projectId" | "workspaceId" => true,
+                        "default" => v.as_bool() == Some(true) && !p.contains_key("setup"),
+                        "setup" => v.as_array().is_some_and(|steps| {
+                            (1..=12).contains(&steps.len())
+                                && steps.iter().enumerate().all(|(i, x)| {
+                                    x.as_str().is_some_and(project_id) && !steps[..i].contains(x)
+                                })
+                        }),
+                        "readyPort" => {
+                            p.contains_key("setup")
+                                && v.as_u64().is_some_and(|n| (1024..=65535).contains(&n))
+                        }
+                        _ => false,
+                    })
             }
             Method::WorkspaceCreate => {
                 let sources = ["base", "jira", "pr", "current"];
@@ -530,6 +551,27 @@ pub struct WatchEvent {
     pub usage: Option<Usage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stage: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steps: Option<Vec<SetupStep>>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetupStep {
+    pub status: SetupStatus,
+    pub exit_code: Option<i32>,
+    pub port_open: Option<u16>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SetupStatus {
+    Pending,
+    Running,
+    Succeeded,
+    Failed,
+    Skipped,
+    Unknown,
 }
 
 // The host validates option indices and multiplicity against the latest

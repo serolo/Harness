@@ -44,5 +44,7 @@ export async function runSetup(
 
   const result = await cp;
 
-  return { exitCode: result.exitCode ?? 0 };
+  if (result.exitCode === undefined)
+    throw new Error('Setup terminated without an exit code.');
+  return { exitCode: result.exitCode };
 }

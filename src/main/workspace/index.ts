@@ -37,6 +37,7 @@ import type {
 } from '@shared/ipc';
 
 import { legacyWorktreePath, worktreesDir } from '../paths';
+import { withSetupClaim } from './setupClaim';
 import { buildEnv } from '../process/env';
 import { withLoginPath } from '../process/withLoginPath';
 import { prepareFolderReuse, saveDependencySnapshot } from './folderReuse';
@@ -117,7 +118,7 @@ async function countDirectoryFiles(root: string): Promise<number> {
   return count;
 }
 
-function isAppManagedWorktreePath(
+export function isAppManagedWorktreePath(
   project: { id: string; directoryName: string },
   worktreePath: string,
 ): boolean {
@@ -234,6 +235,25 @@ export interface WorkspaceManagerDeps {
  */
 export class WorkspaceManager {
   constructor(private readonly deps: WorkspaceManagerDeps) {}
+
+  runExistingSetup(
+    workspace: Workspace,
+    command: string,
+    settingsEnv: Record<string, string>,
+  ) {
+    const cwd = workspace.worktreePath;
+    if (!cwd) throw new AppError('conflict', 'Missing checkout.');
+    const env = buildEnv({
+      worktreePath: cwd,
+      name: workspace.name,
+      port: workspace.port ?? undefined,
+      settingsEnv,
+    });
+    return this.deps.runSetup(command, {
+      cwd,
+      env: { ...env, HARNESS_REUSED_FOLDERS: '[]' },
+    });
+  }
 
   private async isRegisteredWorktree(
     repoPath: string,
@@ -638,68 +658,75 @@ export class WorkspaceManager {
       throw error;
     }
 
-    // Establish internal reservations before another entry point can observe the row.
-    onPersistedBeforeEmit?.(workspace);
-    // Emit AFTER the row commits/reservation, BEFORE setup runs (renderer renders the row now).
-    this.deps.emit('workspace:created', { workspace });
-    // The scoped create stream also needs the persisted row at this point so its
-    // dialog can select the workspace and close without waiting for setup.
-    onCreated?.(workspace);
+    return withSetupClaim(workspace.id, async () => {
+      // Establish internal reservations before another entry point can observe the row.
+      onPersistedBeforeEmit?.(workspace);
+      // Emit AFTER the row commits/reservation, BEFORE setup runs (renderer renders the row now).
+      this.deps.emit('workspace:created', { workspace });
+      // The scoped create stream also needs the persisted row at this point so its
+      // dialog can select the workspace and close without waiting for setup.
+      onCreated?.(workspace);
 
-    if (control?.skipSetup) return workspace;
-    control?.check();
-    const setupCmd = settings.scripts.setup;
-    // Use a single PATH for dependency inspection, setup and snapshot validation.
-    const needsProbe =
-      location === 'worktree' &&
-      settings.workspace?.reuseFolders.some(
-        (folder) => folder.path === 'node_modules',
-      );
-    const settingsEnv =
-      setupCmd || needsProbe ? await withLoginPath(settings.env) : settings.env;
-    const reuseContext = {
-      repoPath: project.repoPath,
-      worktreePath,
-      directoryName: project.directoryName,
-      settings: { ...settings, env: settingsEnv },
-      onLog: onSetupLog,
-    };
-    const reuse =
-      location === 'worktree'
-        ? await prepareFolderReuse(reuseContext)
-        : { reused: [], dependencyKey: undefined };
-
-    // Run the optional setup script with the allocated port in the env. A
-    // non-zero exit flags the workspace for attention but does not throw.
-    if (setupCmd !== undefined) {
-      // Route setup env through the single `buildEnv` helper (shared with PTY + run
-      // scripts) so PORT/APP_PORT/WORKSPACE_* are derived in exactly one place (§3.4).
-      const env = buildEnv({
-        port,
-        worktreePath,
-        name: workspace.name,
-        settingsEnv,
-      });
+      if (control?.skipSetup) return workspace;
       control?.check();
-      const { exitCode } = await this.deps.runSetup(
-        setupCmd,
-        {
-          cwd: worktreePath,
-          env: { ...env, HARNESS_REUSED_FOLDERS: JSON.stringify(reuse.reused) },
-        },
-        onSetupLog,
-      );
-      if (exitCode !== 0) {
-        await this.setStatus(workspace.id, 'needs_attention');
-      } else {
-        await saveDependencySnapshot(reuseContext, reuse.dependencyKey);
-      }
-    }
+      const setupCmd = settings.scripts.setup;
+      // Use a single PATH for dependency inspection, setup and snapshot validation.
+      const needsProbe =
+        location === 'worktree' &&
+        settings.workspace?.reuseFolders.some(
+          (folder) => folder.path === 'node_modules',
+        );
+      const settingsEnv =
+        setupCmd || needsProbe
+          ? await withLoginPath(settings.env)
+          : settings.env;
+      const reuseContext = {
+        repoPath: project.repoPath,
+        worktreePath,
+        directoryName: project.directoryName,
+        settings: { ...settings, env: settingsEnv },
+        onLog: onSetupLog,
+      };
+      const reuse =
+        location === 'worktree'
+          ? await prepareFolderReuse(reuseContext)
+          : { reused: [], dependencyKey: undefined };
 
-    // Re-fetch so the returned DTO reflects any status downgrade above.
-    return (
-      (await this.deps.repos.workspaces.getById(workspace.id)) ?? workspace
-    );
+      // Run the optional setup script with the allocated port in the env. A
+      // non-zero exit flags the workspace for attention but does not throw.
+      if (setupCmd !== undefined) {
+        // Route setup env through the single `buildEnv` helper (shared with PTY + run
+        // scripts) so PORT/APP_PORT/WORKSPACE_* are derived in exactly one place (§3.4).
+        const env = buildEnv({
+          port,
+          worktreePath,
+          name: workspace.name,
+          settingsEnv,
+        });
+        control?.check();
+        const { exitCode } = await this.deps.runSetup(
+          setupCmd,
+          {
+            cwd: worktreePath,
+            env: {
+              ...env,
+              HARNESS_REUSED_FOLDERS: JSON.stringify(reuse.reused),
+            },
+          },
+          onSetupLog,
+        );
+        if (exitCode !== 0) {
+          await this.setStatus(workspace.id, 'needs_attention');
+        } else {
+          await saveDependencySnapshot(reuseContext, reuse.dependencyKey);
+        }
+      }
+
+      // Re-fetch so the returned DTO reflects any status downgrade above.
+      return (
+        (await this.deps.repos.workspaces.getById(workspace.id)) ?? workspace
+      );
+    });
   }
 
   /** Fetch a single workspace DTO by id, or `null` if it does not exist. */
@@ -979,6 +1006,14 @@ export class WorkspaceManager {
       beforeDelete: () => Promise<void>;
     },
   ): Promise<void> {
+    return withSetupClaim(id, () =>
+      this.archiveClaimed(id, onProgress, control),
+    );
+  }
+
+  private async archiveClaimed(
+    ...[id, onProgress, control]: Parameters<WorkspaceManager['archive']>
+  ) {
     const ws = await this.deps.repos.workspaces.getById(id);
     if (ws === null) {
       throw new AppError('not_found', `workspace not found: ${id}`);

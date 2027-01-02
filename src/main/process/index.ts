@@ -134,7 +134,9 @@ export class ProcessRegistry {
         run.remote &&
         run.status === 'running' &&
         (run.workspaceId === workspaceId || run.cwd === cwd) &&
-        (run.name === name || run.commandKey === savedCommandKey(command))
+        (command.includes('\0') ||
+          run.name === name ||
+          run.commandKey === savedCommandKey(command))
       )
         throw new AppError('conflict', 'Saved action already running.');
     }

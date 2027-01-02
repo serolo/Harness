@@ -65,3 +65,5 @@ For script starts, verify both Git registration and the linked worktree’s reve
 Keep Desktop settings write generations current for database and file layers. Check them synchronously after the final Git read and before the first spawn. Only skip a running group member when both its saved name and normalized command match. A failed final check releases the reservation, while a possible partial launch keeps it.
 
 For saved-action Git checks, apply the deadline across both execa and the EBADF PTY retry. Cap each capture stream and reject overflow. Read raw output on both paths and remove exactly one final line ending only for line-oriented queries.
+
+Exclude commands containing NUL and their groups before approval. Native PTY arguments may truncate at NUL. For paired script previews, read the active settings layers asynchronously under one three-second deadline. Reject symlinks, non-regular files and layers over 1 MiB. Use the same snapshot for strict legacy validation and tolerant merging, without migration or synchronous fallback.

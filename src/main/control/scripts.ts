@@ -1,4 +1,4 @@
-import { promises as fs } from 'node:fs';
+import { constants, promises as fs } from 'node:fs';
 import { isAbsolute, join, dirname, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { AppError } from '@shared/errors';
@@ -34,6 +34,46 @@ async function bounded<T>(read: Promise<T>): Promise<T> {
     return conflict();
   } finally {
     clearTimeout(timer);
+  }
+}
+async function readScriptLayer(path: string) {
+  const entry = await fs.lstat(path).catch((err: NodeJS.ErrnoException) => {
+    if (err.code !== 'ENOENT') conflict();
+    return undefined;
+  });
+  if (!entry) return undefined;
+  if (!entry.isFile() || entry.size > 1024 * 1024) conflict();
+  // A replacement FIFO between lstat and open must not block a worker.
+  const file = await fs.open(
+    path,
+    constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW,
+  );
+  try {
+    const info = await file.stat();
+    if (
+      !info.isFile() ||
+      info.dev !== entry.dev ||
+      info.ino !== entry.ino ||
+      info.size !== entry.size
+    )
+      conflict();
+    const data = Buffer.alloc(info.size + 1);
+    let offset = 0;
+    while (offset < data.length) {
+      const { bytesRead } = await file.read(
+        data,
+        offset,
+        data.length - offset,
+        offset,
+      );
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    if (offset !== info.size || (await file.stat()).ctimeMs !== info.ctimeMs)
+      conflict();
+    return data.toString('utf8', 0, offset);
+  } finally {
+    await file.close();
   }
 }
 async function directory(path: string) {
@@ -270,7 +310,10 @@ export function controlScripts(ctx: AppContext): Handler {
         ? await verifyCheckout(target.cwd, project.repoPath, checkout)
         : undefined;
       check(projectId);
-      const { scripts, env } = await previewProjectSettings(ctx.db, project);
+      const { scripts, env } = await bounded(
+        previewProjectSettings(ctx.db, project, readScriptLayer),
+      );
+      check(projectId);
       const configured = terminalActionsForScripts(scripts).filter(
         (a) => a.kind === 'custom',
       );
@@ -281,7 +324,11 @@ export function controlScripts(ctx: AppContext): Handler {
           actionId: a.id,
           name: a.scriptName,
         });
-        if (item.success && uniqueActionId(a.id, a.scriptName))
+        if (
+          item.success &&
+          !a.command.includes('\0') &&
+          uniqueActionId(a.id, a.scriptName)
+        )
           actions.push(item.data);
         for (const group of a.groups ?? []) {
           const ids = members.get(group) ?? [];
@@ -337,6 +384,8 @@ export function controlScripts(ctx: AppContext): Handler {
         const key = savedCommandKey(a.command);
         let busy = false;
         for (const r of live) {
+          // Local Desktop actions may predate the remote argument check.
+          if (r.commandKey?.includes('\0')) conflict();
           const sameName = r.name === a.scriptName;
           const sameCommand = r.commandKey === key;
           // Only an exact match can count as an already-running member.

@@ -10,6 +10,7 @@ import {
 } from '../db/repos/projectSettings';
 import { SettingsService } from '.';
 import {
+  layerFiles,
   PROJECT_SETTINGS_DIR,
   PROJECT_SHARED_FILE,
   readLegacyProjectSettings,
@@ -21,17 +22,24 @@ export interface StoredProjectSettings {
   issues: SettingsIssue[];
 }
 
+type PreviewReader = (path: string) => Promise<string | undefined>;
+
 // Match Desktop's two stages. A failed strict import supplies an empty shared
 // layer, so the tolerant merge cannot pick up a rejected legacy script.
 export async function previewProjectSettings(
   db: AppDatabase,
   project: Project,
+  read?: PreviewReader,
 ) {
-  const stored = await resolveProjectSettings(db, project, 'preview');
-  return new SettingsService().loadResult({
-    projectDir: project.repoPath,
-    projectSettings: stored.value,
-  }).settings;
+  const snapshot = read && { read, files: new Map<string, string>() };
+  const stored = await resolveProjectSettings(db, project, 'preview', snapshot);
+  return new SettingsService().loadResult(
+    {
+      projectDir: project.repoPath,
+      projectSettings: stored.value,
+    },
+    snapshot?.files,
+  ).settings;
 }
 
 export async function loadStoredProjectSettings(
@@ -45,9 +53,21 @@ async function resolveProjectSettings(
   db: AppDatabase,
   project: Project,
   mode: 'preview' | 'migrate',
+  snapshot?: { read: PreviewReader; files: Map<string, string> },
 ): Promise<StoredProjectSettings> {
   const repo = new ProjectSettingsRepo(db);
   const stored = await repo.get(project.id);
+  // Capture only active layers once. I/O failures must escape the tolerant
+  // parse path, and absent files must never trigger synchronous fallback.
+  if (snapshot) {
+    for (const { file } of layerFiles({
+      projectDir: project.repoPath,
+      projectSettings: stored ?? undefined,
+    })) {
+      const text = await snapshot.read(file);
+      if (text !== undefined) snapshot.files.set(file, text);
+    }
+  }
   if (stored !== null) return { value: stored, issues: [] };
 
   const file = join(
@@ -57,13 +77,16 @@ async function resolveProjectSettings(
   );
   let legacy: ProjectSettingsObject | undefined;
   try {
-    legacy = readLegacyProjectSettings(project.repoPath);
+    legacy = readLegacyProjectSettings(project.repoPath, snapshot?.files);
     const value = legacy ?? {};
     const validator = new SettingsService();
-    validator.load({
-      projectDir: project.repoPath,
-      projectSettings: value,
-    });
+    validator.load(
+      {
+        projectDir: project.repoPath,
+        projectSettings: value,
+      },
+      snapshot?.files,
+    );
     const concurrentlyStored = await repo.get(project.id);
     // Consent and revalidation can read the winning layer but never migrate it.
     if (mode === 'preview')

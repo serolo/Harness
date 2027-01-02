@@ -124,6 +124,9 @@ it
     'late local edit',
     'obsolete member',
     'large catalog',
+    'NUL aliases',
+    'settings FIFO',
+    'stalled settings',
     'stalled target',
   ])(
   'compiled saved action control — %s',
@@ -309,6 +312,81 @@ it
         });
       const launch = (requestId: string, actionId = 'group:dev') =>
         call('start_script', { requestId, actionId });
+      if (scenario === 'NUL aliases') {
+        approve.mockClear();
+        await stored.save(projectId, {
+          scripts: {
+            run: run.map((a) => ({
+              ...a,
+              command: 'echo duplicate >> marker\0' + a.name,
+            })),
+          },
+        });
+        expect((await launch('nulgroup')).isError).toBe(true);
+        expect((await start('nulsingle')).exitCode).not.toBe(0);
+        expect(approve).not.toHaveBeenCalled();
+        expect(registry.saved.size).toBe(0);
+        return;
+      }
+      const local = join(repoPath, '.harness', 'settings.local.toml');
+      if (scenario === 'settings FIFO') {
+        approve.mockClear();
+        await fs.mkdir(join(repoPath, '.harness'));
+        await fs.writeFile(local, ' '.repeat(1024 * 1024 + 1));
+        expect((await call('list_scripts')).isError).toBe(true);
+        await fs.unlink(local);
+        await execa('/usr/bin/mkfifo', [local]);
+        expect((await call('list_scripts')).isError).toBe(true);
+        expect((await start('fifo')).exitCode).not.toBe(0);
+        expect(approve).not.toHaveBeenCalled();
+        return;
+      }
+      if (scenario === 'stalled settings') {
+        approve.mockClear();
+        const releases: (() => void)[] = [];
+        const lstat = fs.lstat;
+        const pending = vi
+          .spyOn(fs, 'lstat')
+          .mockImplementation(async (path, options) => {
+            if (path === local)
+              await new Promise<void>((resolve) => {
+                releases.push(resolve);
+              });
+            return lstat(path, options);
+          });
+        try {
+          const stalled = start('settings-stall');
+          await vi.waitFor(
+            () =>
+              expect(pending.mock.calls.some(([file]) => file === local)).toBe(
+                true,
+              ),
+            { timeout: 2000 },
+          );
+          expect((await cliCall('responsive', 'executions')).exitCode).toBe(0);
+          expect(JSON.parse((await stalled).stdout).error?.code).toBe(
+            'conflict',
+          );
+          releases.shift()?.();
+          const disconnected = await cliCall(
+            'settings-disconnect',
+            'start',
+            '--action',
+            'custom:0:one',
+            '--timeout',
+            '1',
+          );
+          expect(disconnected.exitCode).not.toBe(0);
+          expect(releases).toHaveLength(1);
+          releases.shift()?.();
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          expect(approve).not.toHaveBeenCalled();
+          expect(registry.saved.size).toBe(0);
+        } finally {
+          pending.mockRestore();
+        }
+        return;
+      }
       if (scenario === 'copied pointer' || scenario === 'swapped owner') {
         approve.mockClear();
         expect((await start('foreign')).exitCode).not.toBe(0);
@@ -616,6 +694,14 @@ it
           expect(
             (await launch('duplicate-live', 'custom:0:other')).isError,
           ).toBe(true);
+          expect(() =>
+            registry.assertNoRemoteDuplicate(
+              workspaceId,
+              cwd,
+              'other',
+              lf + '\0suffix',
+            ),
+          ).toThrow();
           expect(() =>
             registry.assertNoRemoteDuplicate(workspaceId, cwd, 'other', lf),
           ).toThrow();

@@ -225,9 +225,14 @@ export class HarnessSupervisor {
   private readonly starting = new Map<string, string>();
   /** Force-stops received after reservation but before a LiveTurn exists. */
   private readonly pendingForceInterrupts = new Set<string>();
+  // Sibling turns still recording their terminal event determine Desktop status.
+  // Archive also waits for writes after that decision, via pendingFinalizations.
   private readonly finalizingByWorkspace = new Map<string, number>();
   private readonly startedTurnIds = new Map<string, string>();
-  private readonly pendingFinalizations = new Map<string, Promise<void>>();
+  private readonly pendingFinalizations = new Map<
+    string,
+    { workspaceId: string; done: Promise<void> }
+  >();
 
   // An instant turn can release its workspace before startTurn resolves.
   // Its caller still owns the sink, even if another turn has already started.
@@ -269,7 +274,7 @@ export class HarnessSupervisor {
 
   /** Wait only for a terminal turn's queued writes, never a running sibling. */
   async waitForFinalization(turnId: string): Promise<void> {
-    await this.pendingFinalizations.get(turnId);
+    await this.pendingFinalizations.get(turnId)?.done;
   }
   private shuttingDown = false;
   private workspaceClaimGuard:
@@ -514,11 +519,7 @@ export class HarnessSupervisor {
       this.registry.delete(registryKey);
       this.startedTurnIds.delete(registryKey);
       discardPrivateState();
-      await this.safeEndTurn(live, live.interrupted ? 'interrupted' : 'error');
-      this.deps.instrumentation?.endTurn(turnId, {
-        outcome: 'error',
-        errorType: 'application',
-      });
+      await this.finishFailedStart(live, 'application');
       throw error;
     }
     if (this.deps.onTurnStart) {
@@ -789,15 +790,7 @@ export class HarnessSupervisor {
       // Spawn/start failure before any event: finalize as an error and clear.
       this.registry.delete(registryKey);
       this.startedTurnIds.delete(registryKey);
-      await this.safeEndTurn(live, live.interrupted ? 'interrupted' : 'error');
-      this.deps.instrumentation?.endTurn(turnId, {
-        outcome: 'error',
-        errorType: 'provider',
-      });
-      await this.deps.setStatus(
-        workspaceId,
-        this.hasWorkspaceActivity(workspaceId) ? 'working' : 'needs_attention',
-      );
+      await this.finishFailedStart(live, 'provider');
       throw err instanceof AppError
         ? err
         : new AppError(
@@ -1006,7 +999,7 @@ export class HarnessSupervisor {
     this.startedTurnIds.clear();
     // Completed streams leave the registry before their last SQLite writes finish.
     await Promise.allSettled([
-      ...this.pendingFinalizations.values(),
+      ...Array.from(this.pendingFinalizations.values(), (entry) => entry.done),
       ...live.map((turn) => turn.writeChain),
     ]);
     this.deps.instrumentation?.endAll('interrupted');
@@ -1095,14 +1088,50 @@ export class HarnessSupervisor {
     terminal: AgentEvent,
   ): void {
     this.beginFinalizing(workspaceId);
-    const pending = live.writeChain
-      .then(() => this.finalize(workspaceId, live, terminal))
-      .catch((err) => this.logFinalizeError(workspaceId, err))
-      .finally(() => {
-        this.pendingFinalizations.delete(live.turnId);
+    const recorded = live.writeChain;
+    live.writeChain = this.trackFinalization(live, () =>
+      recorded
+        .then(() => this.finalize(workspaceId, live, terminal))
+        .catch((err) => this.logFinalizeError(workspaceId, err)),
+    );
+  }
+
+  /** Register before any await, and release only after the last status write. */
+  private trackFinalization(
+    live: LiveTurn,
+    persist: () => Promise<void>,
+  ): Promise<void> {
+    const { workspaceId, turnId } = live;
+    const pending = Promise.resolve()
+      .then(persist)
+      .finally(() => this.pendingFinalizations.delete(turnId));
+    // The initiating caller still receives startup errors. Observers only wait.
+    this.pendingFinalizations.set(turnId, {
+      workspaceId,
+      done: pending.catch(() => {}),
+    });
+    return pending;
+  }
+
+  private finishFailedStart(
+    live: LiveTurn,
+    errorType: 'application' | 'provider',
+  ) {
+    return this.trackFinalization(live, async () => {
+      await this.safeEndTurn(live, live.interrupted ? 'interrupted' : 'error');
+      this.deps.instrumentation?.endTurn(live.turnId, {
+        outcome: 'error',
+        errorType,
       });
-    this.pendingFinalizations.set(live.turnId, pending);
-    live.writeChain = pending;
+      if (errorType === 'provider') {
+        await this.deps.setStatus(
+          live.workspaceId,
+          this.hasWorkspaceActivity(live.workspaceId)
+            ? 'working'
+            : 'needs_attention',
+        );
+      }
+    });
   }
 
   private async finalize(
@@ -1156,8 +1185,11 @@ export class HarnessSupervisor {
       });
       this.endFinalizing(workspaceId);
     }
+    // This turn has finished recording. It still blocks archive, but must
+    // not count itself as a working sibling when choosing its own status.
     const workspaceStillActive =
-      this.hasWorkspacePendingCompletion(workspaceId);
+      this.hasWorkspaceActivity(workspaceId) ||
+      this.finalizingByWorkspace.has(workspaceId);
     await this.deps.setStatus(
       workspaceId,
       workspaceStillActive ? 'working' : 'needs_attention',
@@ -1195,15 +1227,8 @@ export class HarnessSupervisor {
   /** endTurn that never throws into the caller (used on the start-failure path). */
   private async safeEndTurn(live: LiveTurn, status: TurnStatus): Promise<void> {
     const { turnId } = live;
-    const pending = Promise.resolve().then(() =>
-      this.deps.recorder.endTurn(turnId, status),
-    );
-    this.pendingFinalizations.set(
-      turnId,
-      pending.catch(() => {}),
-    );
     try {
-      await pending;
+      await this.deps.recorder.endTurn(turnId, status);
       this.publishTurn(live, 'terminal', status);
     } catch (err) {
       logger.error(
@@ -1211,8 +1236,6 @@ export class HarnessSupervisor {
           err instanceof Error ? err.message : String(err)
         }`,
       );
-    } finally {
-      this.pendingFinalizations.delete(turnId);
     }
   }
 
@@ -1232,10 +1255,11 @@ export class HarnessSupervisor {
 
   /** Archive must also wait for terminal writes after streaming stops. */
   hasWorkspacePendingCompletion(workspaceId: string): boolean {
-    return (
-      this.isActive(workspaceId) ||
-      (this.finalizingByWorkspace.get(workspaceId) ?? 0) > 0
-    );
+    if (this.isActive(workspaceId)) return true;
+    for (const pending of this.pendingFinalizations.values()) {
+      if (pending.workspaceId === workspaceId) return true;
+    }
+    return false;
   }
 
   private beginFinalizing(workspaceId: string): void {

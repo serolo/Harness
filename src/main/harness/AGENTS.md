@@ -164,3 +164,5 @@ change requires a fresh session. Keep one-shot fork claims on their own validati
   nested answers. Keep cancellation the default. Explain project permissions,
   independent limits and how to stop the manual turn. Confirm before manual
   integration preparation and the durable answer claim, then revalidate.
+
+Remote archive must consult hasWorkspacePendingCompletion. Keep the workspace associated with pending turn writes from registry removal through the final status write, including both startup failure paths. Desktop's sibling check decides whether to show working while another turn is recording. The turn making that decision must still block archive until its own write settles.

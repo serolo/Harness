@@ -216,6 +216,74 @@ const baseOpts = {
 };
 
 describe('HarnessSupervisor turn lifecycle', () => {
+  it.each([
+    'initial status failure',
+    'adapter failure',
+    'adapter final status',
+    'normal final status',
+  ])('blocks archive through delayed persistence on %s', async (phase) => {
+    db = openDb(join(tmpDir, 'test.db'));
+    const rows = new WorkspacesRepo(db);
+    const adapter = new MockHarness({ defaultDelayMs: 0 });
+    if (phase.startsWith('adapter'))
+      vi.spyOn(adapter, 'startTurn').mockRejectedValue(new Error('startup'));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered = false;
+    const delay = async () => {
+      entered = true;
+      await gate;
+    };
+    const h = await makeHarness(
+      db,
+      adapter,
+      undefined,
+      undefined,
+      undefined,
+      async (status) => {
+        if (status === 'working' && phase === 'initial status failure')
+          throw new Error('initial status');
+        if (status === 'needs_attention' && phase.endsWith('final status'))
+          await delay();
+        await rows.setStatus(id, status);
+      },
+    );
+    const id = h.workspace.id;
+    if (phase.endsWith('failure')) {
+      const save = h.recorder.endTurn.bind(h.recorder);
+      vi.spyOn(h.recorder, 'endTurn').mockImplementation(async (...args) => {
+        await delay();
+        await save(...args);
+      });
+    }
+    const started = h.supervisor
+      .startTurn(id, baseOpts, collectSink().sink)
+      .then(
+        () => true,
+        () => false,
+      );
+    await waitUntil(() => entered);
+    try {
+      await rows.setStatus(id, 'idle');
+      expect(h.supervisor.isActive(id)).toBe(false);
+      expect(h.supervisor.hasWorkspacePendingCompletion(id)).toBe(true);
+    } finally {
+      release();
+      await started;
+      await h.supervisor.quitAll();
+    }
+    expect(await started).toBe(phase === 'normal final status');
+    expect(h.supervisor.hasWorkspacePendingCompletion(id)).toBe(false);
+    expect((await rows.getById(id))?.status).toBe(
+      phase === 'initial status failure' ? 'idle' : 'needs_attention',
+    );
+    expect((await h.recorder.history(id))[0].status).toBe(
+      phase === 'normal final status' ? 'completed' : 'error',
+    );
+  });
+
   it('drains writes for a completed stream before quitAll returns', async () => {
     db = openDb(join(tmpDir, 'test.db'));
     const h = await makeHarness(db, new MockHarness({ defaultDelayMs: 0 }));

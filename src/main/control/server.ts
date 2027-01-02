@@ -657,9 +657,16 @@ export function createControlServer(options: Options) {
                 '/',
               )
             : '';
-        const archived = state.ledger.find(
-          (row) => row.key === archiveKey,
-        )?.archiveTarget;
+        const archiveEntry = archiveKey
+          ? state.ledger.find((row) => row.key === archiveKey)
+          : undefined;
+        // A legacy reservation may describe destructive teardown and can share
+        // its ID with creation. Never select a creation cursor in that case.
+        if (archiveEntry && !archiveEntry.archiveTarget) {
+          if (!client.scopes.includes('archive')) reject('denied');
+          reject('outcome_unknown');
+        }
+        const archived = archiveEntry?.archiveTarget;
         const archiveAttempt = archives.get(archiveKey);
         const key =
           archived || archiveAttempt
@@ -934,6 +941,14 @@ export function createControlServer(options: Options) {
       const previous = state.ledger.find((entry) => entry.key === key);
       if (previous) {
         if (previous.fingerprint !== fingerprint) reject('conflict');
+        // Both accepted request shapes normalize to the old fingerprint.
+        // Only the durable target marker establishes keep-only semantics.
+        if (
+          archiveTarget &&
+          (previous.archiveTarget?.projectId !== archiveTarget.projectId ||
+            previous.archiveTarget.workspaceId !== archiveTarget.workspaceId)
+        )
+          reject('outcome_unknown');
         if (!previous.result) reject('outcome_unknown');
         if (
           chat &&

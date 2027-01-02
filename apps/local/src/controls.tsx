@@ -127,11 +127,13 @@ export function CreateDialog({
 export function Workspaces({
   project,
   busy,
+  locked,
   edit,
   select,
 }: {
   project: Project;
   busy: boolean;
+  locked: boolean;
   edit: (action: Action) => void;
   select: (workspace: Workspace) => void;
 }) {
@@ -143,7 +145,7 @@ export function Workspaces({
           className="icon"
           title="New workspace"
           aria-label="New workspace"
-          disabled={busy}
+          disabled={locked}
           onClick={() => edit({ kind: 'create', project })}
         >
           <Plus size={16} />
@@ -200,7 +202,7 @@ export function Workspaces({
             </button>
             <button
               className="icon"
-              disabled={busy}
+              disabled={locked}
               aria-label={'Rename ' + workspace.name}
               title="Rename workspace"
               onClick={() => edit({ kind: 'rename', project, workspace })}
@@ -209,7 +211,7 @@ export function Workspaces({
             </button>
             <button
               className="icon"
-              disabled={busy || last}
+              disabled={locked || last}
               aria-label={'Remove ' + workspace.name}
               title={last ? 'Keep at least one workspace' : 'Remove workspace'}
               onClick={() => edit({ kind: 'remove', project, workspace })}

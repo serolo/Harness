@@ -483,10 +483,7 @@ export function App() {
       if (key !== 'o' && key !== 'r' && key !== ',') return;
       event.preventDefault();
       if (busy || action || event.repeat) return;
-      if (running) {
-        if (key === 'r') setFileRevision((n) => n + 1);
-        return;
-      }
+      if (running && key !== 'r') return;
       if (key === ',') {
         if (state) edit({ kind: 'settings', settings: state.settings });
       } else void update(key === 'o' ? api.pick : api.state);
@@ -495,6 +492,23 @@ export function App() {
     return () => document.removeEventListener('keydown', shortcut);
   }, [busy, action, state, running]);
   const open = () => void update(api.pick);
+  const welcome = (
+    <div className="empty welcome">
+      <div className="mark">
+        <FolderGit2 size={43} strokeWidth={1.5} />
+      </div>
+      <h2>{current ? 'Repository unavailable' : 'Open a local repository'}</h2>
+      <p>
+        {current
+          ? 'The folder may have moved or changed. Choose its location again to restore access.'
+          : 'Choose a Git repository to start Claude Code or Codex, browse files and edit code.'}
+      </p>
+      <button className="primary" disabled={locked} onClick={open}>
+        <FolderOpen size={16} />
+        {current ? 'Choose repository' : 'Choose folder'}
+      </button>
+    </div>
+  );
   return (
     <div className="shell" data-theme={useTheme(state?.settings.theme)}>
       <aside>
@@ -552,7 +566,8 @@ export function App() {
           {current?.available && (
             <Workspaces
               project={current}
-              busy={locked}
+              busy={busy}
+              locked={locked}
               edit={edit}
               select={(w) =>
                 void update(() => api.selectWorkspace(current.id, w.id))
@@ -573,7 +588,7 @@ export function App() {
         </button>
         <footer>
           <Pencil size={13} />
-          {running ? 'Stop agents to switch workspaces' : 'Edits save to disk'}
+          {running ? 'Agents active in this repository' : 'Edits save to disk'}
         </footer>
       </aside>
       <main>
@@ -604,9 +619,7 @@ export function App() {
             aria-label="Refresh"
             title="Refresh (⌘R)"
             disabled={busy}
-            onClick={() =>
-              running ? setFileRevision((n) => n + 1) : void update(api.state)
-            }
+            onClick={() => void update(api.state)}
           >
             <RefreshCw size={16} />
           </button>
@@ -615,11 +628,9 @@ export function App() {
         {needsRefresh && !action && !error && (
           <Warning text="Workspace information may be out of date. Refresh before forgetting a repository." />
         )}
-        {current?.available && tree && (!tree.ready || !tree.path) ? (
-          <Warning text="Cannot verify this worktree. Check its location and branch, refresh or select another workspace." />
-        ) : current?.available && workspace && state ? (
+        {current && workspace && state ? (
           <Agents
-            key={current.id + ':' + workspace.id}
+            key={current.id}
             project={current}
             workspace={workspace}
             busy={busy}
@@ -627,17 +638,23 @@ export function App() {
             onRunning={setRunning}
             onFiles={() => setFileRevision((n) => n + 1)}
           >
-            <Explorer
-              key={current.id + ':' + workspace.id + ':' + revision}
-              project={current}
-              workspace={workspace}
-              settings={state.settings}
-              busy={busy}
-              beginEdit={beginEdit}
-              creating={creating}
-              setCreating={setCreating}
-              revision={fileRevision}
-            />
+            {!current.available ? (
+              welcome
+            ) : tree && (!tree.ready || !tree.path) ? (
+              <Warning text="Cannot verify this worktree. Check its location and branch, refresh or select another workspace." />
+            ) : (
+              <Explorer
+                key={current.id + ':' + workspace.id + ':' + revision}
+                project={current}
+                workspace={workspace}
+                settings={state.settings}
+                busy={busy}
+                beginEdit={beginEdit}
+                creating={creating}
+                setCreating={setCreating}
+                revision={fileRevision}
+              />
+            )}
           </Agents>
         ) : !state ? (
           <div className="empty">
@@ -646,23 +663,7 @@ export function App() {
               : 'Refresh to reload saved repositories.'}
           </div>
         ) : (
-          <div className="empty welcome">
-            <div className="mark">
-              <FolderGit2 size={43} strokeWidth={1.5} />
-            </div>
-            <h2>
-              {current ? 'Repository unavailable' : 'Open a local repository'}
-            </h2>
-            <p>
-              {current
-                ? 'The folder may have moved or changed. Choose its location again to restore access.'
-                : 'Choose a Git repository to start Claude Code or Codex, browse files and edit code.'}
-            </p>
-            <button className="primary" disabled={busy} onClick={open}>
-              <FolderOpen size={16} />
-              {current ? 'Choose repository' : 'Choose folder'}
-            </button>
-          </div>
+          welcome
         )}
       </main>
       {session && state && (

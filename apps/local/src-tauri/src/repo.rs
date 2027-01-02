@@ -25,6 +25,12 @@ pub struct Entry {
     pub directory: bool,
 }
 
+#[derive(Debug, PartialEq)]
+pub(super) enum Head {
+    Branch(String),
+    Detached(String),
+}
+
 pub struct Repo {
     path: PathBuf,
     root: File,
@@ -187,7 +193,7 @@ impl Repo {
             git,
             id,
         };
-        repo.branch().ok_or(INVALID)?;
+        repo.head().ok_or(INVALID)?;
         Ok(repo)
     }
 
@@ -198,6 +204,111 @@ impl Repo {
     pub(super) fn agent_root(&self) -> Result<&File, String> {
         self.verify()?;
         Ok(&self.root)
+    }
+
+    pub(super) fn git_directory(&self) -> Result<&File, String> {
+        self.verify()?;
+        Ok(&self.git)
+    }
+
+    // Detached porcelain records omit the branch being rebased or bisected.
+    // Read only Git's own administrative files, never paths from the listing.
+    pub(super) fn operation_branches(
+        &self,
+        deadline: std::time::Instant,
+    ) -> Result<Vec<String>, String> {
+        fn exists(dir: &File, name: &str) -> Result<bool, String> {
+            match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(_) => Ok(true),
+                Err(rustix::io::Errno::NOENT) => Ok(false),
+                Err(_) => Err(UNAVAILABLE.into()),
+            }
+        }
+        let mut branches = Vec::new();
+        let mut inspect = |admin: &File| -> Result<(), String> {
+            if exists(admin, "BISECT_START")? {
+                let start = text(admin, "BISECT_START", 4096)?;
+                branches.push(start.trim_end().to_owned());
+            }
+            for backend in ["rebase-merge", "rebase-apply"] {
+                if exists(admin, backend)? {
+                    let state = subdir(admin, backend)?;
+                    if backend == "rebase-merge" && exists(&state, "update-refs")? {
+                        // Git's merge sequencer records each pending update as
+                        // three lines: full ref, original OID, replacement OID.
+                        let updates = text(&state, "update-refs", MAX_TEXT)?;
+                        let mut lines = updates.lines();
+                        while let Some(reference) = lines.next() {
+                            for _ in 0..2 {
+                                let oid = lines.next().ok_or(UNAVAILABLE)?;
+                                if !matches!(oid.len(), 40 | 64)
+                                    || !oid.bytes().all(|b| b.is_ascii_hexdigit())
+                                {
+                                    return Err(UNAVAILABLE.into());
+                                }
+                            }
+                            if let Some(branch) = reference.strip_prefix("refs/heads/") {
+                                branches.push(branch.to_owned());
+                            }
+                        }
+                    }
+                    if exists(&state, "head-name")? {
+                        let head = text(&state, "head-name", 4096)?;
+                        if let Some(branch) = head.trim_end().strip_prefix("refs/heads/") {
+                            branches.push(branch.to_owned());
+                        }
+                    }
+                }
+            }
+            Ok(())
+        };
+        let git = self.git_directory()?;
+        inspect(git)?;
+        if exists(git, "worktrees")? {
+            let linked = subdir(git, "worktrees")?;
+            for (i, item) in Dir::read_from(&linked)
+                .map_err(|_| UNAVAILABLE)?
+                .enumerate()
+            {
+                if i >= MAX_ENTRIES + 2 || std::time::Instant::now() >= deadline {
+                    return Err(UNAVAILABLE.into());
+                }
+                let item = item.map_err(|_| UNAVAILABLE)?;
+                let name = item.file_name();
+                if matches!(name.to_bytes(), b"." | b"..") {
+                    continue;
+                }
+                // Finder metadata is not a registration. Never follow links
+                // or ignore a directory that fails the pinned open below.
+                let entry =
+                    statat(&linked, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| UNAVAILABLE)?;
+                if FileType::from_raw_mode(entry.st_mode) == FileType::RegularFile {
+                    continue;
+                }
+                let admin = subdir(&linked, name.to_str().map_err(|_| UNAVAILABLE)?)?;
+                if identity(&admin)? != (entry.st_dev as u64, entry.st_ino) {
+                    return Err(UNAVAILABLE.into());
+                }
+                inspect(&admin)?;
+            }
+        }
+        Ok(branches)
+    }
+
+    // Open only the newly registered worktree under the pinned common
+    // directory. Verify the detached HEAD through the same handle Git uses.
+    pub(super) fn detached_admin(&self, id: &str, commit: &str) -> Result<File, String> {
+        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(INVALID.into());
+        }
+        let worktrees = subdir(self.git_directory()?, "worktrees")?;
+        let admin = subdir(&worktrees, id)?;
+        if text(&admin, "commondir", 4096)?.trim_end_matches('\n') != "../.."
+            || text(&admin, "HEAD", 4096)?.trim_end_matches('\n') != commit
+        {
+            return Err(MOVED.into());
+        }
+        Ok(admin)
     }
 
     pub fn identity(&self) -> (u64, u64) {
@@ -213,17 +324,17 @@ impl Repo {
         Ok(())
     }
 
-    pub fn branch(&self) -> Option<String> {
+    pub(super) fn head(&self) -> Option<Head> {
         self.verify().ok()?;
         let head = text(&self.git, "HEAD", 4096).ok()?;
         let head = head.trim_end();
         if let Some(name) = head.strip_prefix("ref: refs/heads/") {
             return (!name.is_empty()
                 && !name.chars().any(|c| c.is_control() || c.is_whitespace()))
-            .then(|| name.to_owned());
+            .then(|| Head::Branch(name.to_owned()));
         }
         (matches!(head.len(), 40 | 64) && head.bytes().all(|b| b.is_ascii_hexdigit()))
-            .then(|| head[..12].to_owned())
+            .then(|| Head::Detached(head[..12].to_owned()))
     }
 
     fn directory(&self, path: &str) -> Result<File, String> {

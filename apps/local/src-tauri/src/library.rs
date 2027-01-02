@@ -1,10 +1,11 @@
 //! Only native selections create registrations. A saved path alone cannot
 //! authorize a different checkout after a rename or replacement.
-use crate::repo::Repo;
+use crate::repo::{Head, Repo};
 mod agents;
 pub use agents::Provider;
 mod editor;
 mod model;
+mod worktrees;
 pub use model::Settings;
 use model::{new_id, Project, Saved, Workspace, PROJECT_LIMIT, WORKSPACE_LIMIT};
 use serde_json::{json, Value};
@@ -34,6 +35,8 @@ impl Project {
 pub struct Library {
     file: PathBuf,
     saved: Saved,
+    refresh_cursor: usize,
+    index_cursors: [usize; PROJECT_LIMIT],
     repo: Option<Repo>,
     editor: Option<editor::ActiveEdit>,
     agents: Vec<agents::Agent>,
@@ -64,6 +67,8 @@ impl Library {
         Ok(Self {
             file,
             saved,
+            refresh_cursor: 0,
+            index_cursors: [0; PROJECT_LIMIT],
             repo,
             editor: None,
             agents: Vec::new(),
@@ -174,7 +179,7 @@ impl Library {
             .iter_mut()
             .find(|p| p.id == id)
             .ok_or(MISSING)?;
-        if repo.branch().is_none() {
+        if repo.head().is_none() {
             return Err(MISSING.into());
         }
         change(project, repo)?;
@@ -210,7 +215,10 @@ impl Library {
 
     pub fn select_workspace(&mut self, id: &str, workspace: &str) -> Result<(), String> {
         self.update_project(id, |project, _| {
-            project.workspace_index(workspace)?;
+            let index = project.workspace_index(workspace)?;
+            if project.workspaces[index].worktree.is_some() {
+                return Err("Opening isolated worktrees is not available yet.".into());
+            }
             project.active_workspace = workspace.into();
             Ok(())
         })
@@ -219,13 +227,19 @@ impl Library {
     pub fn remove_workspace(&mut self, id: &str, workspace: &str) -> Result<(), String> {
         self.update_project(id, |project, _| {
             let index = project.workspace_index(workspace)?;
-            if project.workspaces.len() == 1 {
-                return Err("Keep at least one workspace in this repository.".into());
+            if project.workspaces[index].worktree.is_some() {
+                return Err("Removing isolated worktrees is not supported.".into());
+            }
+            if project.active_workspace == workspace {
+                project.active_workspace = project
+                    .workspaces
+                    .iter()
+                    .find(|w| w.worktree.is_none() && w.id != workspace)
+                    .ok_or("Keep at least one workspace in this repository.")?
+                    .id
+                    .clone();
             }
             project.workspaces.remove(index);
-            if project.active_workspace == workspace {
-                project.active_workspace = project.workspaces[0].id.clone();
-            }
             Ok(())
         })
     }
@@ -294,24 +308,86 @@ impl Library {
         self.save(next)
     }
 
+    // Budget config, root, HEAD and ref queries plus one per linked index. Always fit
+    // the selected project and at least one full background project. Rotate
+    // whole projects so we can share their ref query without caching readiness.
+    fn refresh_costs(&mut self) -> Vec<u32> {
+        let projects = &self.saved.projects;
+        let mut costs = vec![0; projects.len()];
+        const PROJECT_QUERIES: usize = 4;
+        const CAPACITY: usize = 2 * (WORKSPACE_LIMIT - 1 + PROJECT_QUERIES);
+        let mut capacity = CAPACITY;
+        let cost = |p: &Project| {
+            let indexes = p.workspaces.iter().filter(|w| w.worktree.is_some()).count();
+            if indexes == 0 {
+                0
+            } else {
+                // Even small projects need time to finish all shared Git
+                // queries before their first index can make progress.
+                (indexes + PROJECT_QUERIES).max(CAPACITY / 4)
+            }
+        };
+        if let Some(i) = projects
+            .iter()
+            .position(|p| Some(p.id.as_str()) == self.selected())
+        {
+            let selected = cost(&projects[i]);
+            costs[i] = selected as u32;
+            capacity -= selected;
+        }
+        for offset in 0..projects.len() {
+            let i = (self.refresh_cursor + offset) % projects.len();
+            if costs[i] != 0 {
+                continue;
+            }
+            let next = cost(&projects[i]);
+            if next > capacity {
+                self.refresh_cursor = i;
+                break;
+            }
+            costs[i] = next as u32;
+            capacity -= next;
+        }
+        costs
+    }
+
     pub fn state(&mut self) -> Value {
         let mut projects = Vec::new();
-        for project in &self.saved.projects {
+        let refresh_end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let costs = self.refresh_costs();
+        let mut remaining: u32 = costs.iter().sum();
+        for (i, (project, cost)) in self.saved.projects.iter().zip(costs).enumerate() {
             let repo = project.reopen().ok();
-            let branch = repo.as_ref().and_then(Repo::branch);
+            let (branch, detached) = match repo.as_ref().and_then(Repo::head) {
+                Some(Head::Branch(name)) => (Some(name), None),
+                Some(Head::Detached(commit)) => (None, Some(commit)),
+                None => (None, None),
+            };
+            let now = std::time::Instant::now();
+            let deadline = if cost > 0 {
+                let share = refresh_end.saturating_duration_since(now) * cost / remaining;
+                remaining -= cost;
+                now + share
+            } else {
+                now
+            };
             let name = project
                 .path
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or("Repository");
+            let mut cursor = self.index_cursors[i];
+            let workspaces = self.workspace_state(project, repo.as_ref(), deadline, &mut cursor);
+            self.index_cursors[i] = cursor;
             projects.push(json!({
                 "id": project.id,
                 "name": name,
                 "path": project.path,
                 "available": repo.is_some(),
                 "branch": branch,
+                "detachedCommit": detached,
                 "activeWorkspace": project.active_workspace,
-                "workspaces": project.workspaces
+                "workspaces": workspaces
             }));
             if self.selected() == Some(&project.id) {
                 self.repo = repo;

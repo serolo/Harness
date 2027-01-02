@@ -577,3 +577,23 @@ dialog .actions {
 .editor kbd {
   color: inherit;
 }
+
+.field + .field {
+  margin-top: 12px;
+}
+.worktree {
+  padding: 8px 10px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  border-top: 1px solid var(--line);
+}
+.worktree summary {
+  cursor: pointer;
+}
+.worktree summary span {
+  display: block;
+  margin-top: 4px;
+}
+.worktree p {
+  user-select: text;
+}

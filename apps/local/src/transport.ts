@@ -11,6 +11,14 @@ export type Workspace = {
   name: string;
   folder: string;
   file: string;
+  worktree?: {
+    branch: string;
+    base: string;
+    path: string | null;
+    ready: boolean | null;
+    exportPath?: string;
+    expectedExportPath?: string;
+  };
 };
 
 export type Project = {
@@ -18,6 +26,7 @@ export type Project = {
   name: string;
   path: string;
   branch: string | null;
+  detachedCommit?: string | null;
   available: boolean;
   workspaces: Workspace[];
   activeWorkspace: string;
@@ -34,6 +43,13 @@ export type Entry = { name: string; directory: boolean };
 type StateRequest =
   | { op: 'state' | 'pick' }
   | { op: 'select' | 'forget'; id: string }
+  | {
+      op: 'createWorktree';
+      id: string;
+      name: string;
+      branch: string;
+      base: string;
+    }
   | { op: 'createWorkspace'; id: string; name: string }
   | { op: 'renameWorkspace'; id: string; workspace: string; name: string }
   | { op: 'selectWorkspace' | 'removeWorkspace'; id: string; workspace: string }
@@ -127,6 +143,8 @@ export const api = Object.freeze({
   pick: () => update({ op: 'pick' }),
   select: (id: string) => update({ op: 'select', id }),
   forget: (id: string) => update({ op: 'forget', id }),
+  createWorktree: (id: string, name: string, branch: string, base: string) =>
+    update({ op: 'createWorktree', id, name, branch, base }),
   createWorkspace: (id: string, name: string) =>
     update({ op: 'createWorkspace', id, name }),
   renameWorkspace: (id: string, workspace: string, name: string) =>

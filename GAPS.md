@@ -1,6 +1,6 @@
 # Harness Local development gaps
 
-Harness Local remembers named browsing workspaces, the selected folder and file, and appearance settings. Workspaces share one checkout per repository. You can create files and folders and edit UTF-8 files up to 1 MiB. Interactive Claude Code and Codex terminals can run together in the active checkout. Stop both before switching workspaces. Automatic terminal restoration, a general shell, separate worktrees, renaming and deleting files, and reviewing changes remain open. Record issues here without including private project details.
+Harness Local remembers named browsing workspaces, the selected folder and file, and appearance settings. Independent Git worktrees can be created and listed. Opening them, routing files and agents to them, repairing interrupted creations and removing worktrees remain pending. Shared workspaces still use the original checkout. You can create files and folders and edit UTF-8 files up to 1 MiB. Interactive Claude Code and Codex terminals can run together in the active checkout. Stop both before switching workspaces. Automatic terminal restoration, a general shell, renaming and deleting files, and reviewing changes remain open. Record issues here without including private project details.
 
 ## Historical preview
 

@@ -25,6 +25,7 @@ vi.mock('./transport', () => ({
     navigate: vi.fn(),
     settings: vi.fn(),
     createWorkspace: vi.fn(),
+    createWorktree: vi.fn(),
     createEntry: vi.fn(),
     selectWorkspace: vi.fn(),
     renameWorkspace: vi.fn(),
@@ -135,6 +136,36 @@ describe('Harness Local', () => {
     expect(screen.getByText('current file')).toBeTruthy();
   });
 
+  it('shows saved worktree paths before forgetting an unavailable source', async () => {
+    const worktree = {
+      branch: 'topic',
+      base: 'main',
+      path: '/fixture/worktrees/retained',
+      expectedExportPath: '/fixture/.git/worktrees/retained/harness-export',
+      ready: false,
+    };
+    backend.state.mockResolvedValue({
+      ...saved,
+      selected: null,
+      projects: [
+        {
+          ...project,
+          available: false,
+          workspaces: [main, { ...docs, worktree }],
+        },
+      ],
+    });
+    render(<App />);
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Forget Example' }),
+    );
+    expect(await screen.findByText(worktree.path)).toBeTruthy();
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByText(worktree.expectedExportPath)).toBeTruthy();
+    expect(dialog.getByText(/unverified/i)).toBeTruthy();
+    expect(backend.forget).not.toHaveBeenCalled();
+  });
+
   it('waits for confirmation before forgetting a saved project', async () => {
     backend.state.mockResolvedValue(saved);
     backend.list.mockResolvedValue([]);
@@ -207,6 +238,141 @@ describe('Saved workspaces and settings', () => {
     expect(backend.navigate).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    'refreshes retained reservations before allowing Forget (refresh fails first: %s)',
+    async (fails) => {
+      const worktree = {
+        branch: 'topic',
+        base: 'main',
+        path: '/retained/worktree',
+        exportPath: '/example/.git/worktrees/retained/harness-export',
+        ready: false,
+      };
+      backend.state.mockResolvedValueOnce(saved);
+      if (fails)
+        backend.state
+          .mockRejectedValueOnce('offline')
+          .mockRejectedValueOnce('still offline');
+      backend.state.mockResolvedValue({
+        ...saved,
+        projects: [{ ...project, workspaces: [main, { ...docs, worktree }] }],
+      });
+      backend.list.mockResolvedValue([]);
+      backend.createWorktree.mockRejectedValue('Reservation saved');
+      render(<App />);
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'New workspace' }),
+      );
+      fireEvent.change(screen.getByLabelText('Workspace name'), {
+        target: { value: 'Docs' },
+      });
+      fireEvent.change(screen.getByLabelText('New branch'), {
+        target: { value: 'topic' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+      expect(await screen.findByText(/Reservation saved/)).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      if (fails) {
+        expect(
+          screen.getByText(/Workspace information may be out of date/),
+        ).toBeTruthy();
+        const forget = screen.getByRole('button', {
+          name: 'Forget Example',
+        }) as HTMLButtonElement;
+        expect(forget.disabled).toBe(true);
+        fireEvent.click(forget);
+        expect(screen.queryByRole('dialog')).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+        await screen.findByText(/still offline/);
+        expect(forget.disabled).toBe(true);
+        expect(backend.forget).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      }
+      expect(await screen.findByText('Incomplete or unavailable')).toBeTruthy();
+      expect(screen.getByText(worktree.exportPath)).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Forget Example' }));
+      expect(
+        within(screen.getByRole('dialog')).getByText(worktree.exportPath),
+      ).toBeTruthy();
+      expect(
+        within(screen.getByRole('dialog')).getByText(worktree.path),
+      ).toBeTruthy();
+    },
+  );
+
+  it('requires an explicit local base for a detached HEAD', async () => {
+    const detached = {
+      ...project,
+      branch: null,
+      detachedCommit: 'abcdef123456',
+    };
+    const state = { ...saved, projects: [detached] };
+    backend.state.mockResolvedValue(state);
+    backend.list.mockResolvedValue([]);
+    backend.createWorktree.mockResolvedValue(state);
+    render(<App />);
+    expect(await screen.findByText(/Detached HEAD.*abcdef123456/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'New workspace' }));
+    const base = screen.getByLabelText('Base branch') as HTMLInputElement;
+    expect(base.value).toBe('');
+    expect(base.required).toBe(true);
+    fireEvent.change(screen.getByLabelText('Workspace name'), {
+      target: { value: 'Docs' },
+    });
+    fireEvent.change(screen.getByLabelText('New branch'), {
+      target: { value: 'topic' },
+    });
+    fireEvent.change(base, { target: { value: 'main' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    expect(backend.createWorktree).toHaveBeenCalledWith(
+      project.id,
+      'Docs',
+      'topic',
+      'main',
+    );
+  });
+
+  it('creates an isolated branch without selecting it or moving the active checkout', async () => {
+    const worktree = {
+      branch: 'feature/docs',
+      base: 'main',
+      path: '/profile/worktrees/123',
+      ready: true,
+    };
+    backend.state.mockResolvedValue(saved);
+    backend.list.mockResolvedValue([]);
+    backend.createWorktree.mockResolvedValue({
+      ...saved,
+      projects: [{ ...project, workspaces: [main, { ...docs, worktree }] }],
+    });
+    render(<App />);
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'New workspace' }),
+    );
+    for (const [label, value] of [
+      ['Workspace name', 'Docs'],
+      ['New branch', worktree.branch],
+      ['Base branch', worktree.base],
+    ]) {
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    expect(await screen.findByText('Opening unavailable')).toBeTruthy();
+    expect(backend.createWorktree).toHaveBeenCalledWith(
+      project.id,
+      'Docs',
+      worktree.branch,
+      worktree.base,
+    );
+    fireEvent.click(screen.getByText('Docs'));
+    expect(screen.getByText(worktree.path)).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'Main' }).getAttribute('aria-current'),
+    ).toBe('true');
+    expect(backend.selectWorkspace).not.toHaveBeenCalled();
+    expect(backend.createWorkspace).not.toHaveBeenCalled();
+  });
+
   it('creates and renames a workspace and requires confirmation before removing it', async () => {
     const review = { ...docs, folder: '', file: '' };
     const two = {
@@ -226,6 +392,7 @@ describe('Saved workspaces and settings', () => {
     const click = async (name: string) =>
       fireEvent.click(await screen.findByRole('button', { name }));
     await click('New workspace');
+    fireEvent.click(screen.getByLabelText('Independent Git worktree'));
     fireEvent.change(screen.getByLabelText('Workspace name'), {
       target: { value: 'Docs' },
     });

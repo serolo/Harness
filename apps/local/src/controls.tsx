@@ -15,6 +15,21 @@ export type Action =
 
 export type EntryKind = 'file' | 'folder';
 
+function ExportRecovery({ tree }: { tree: NonNullable<Workspace['worktree']> }) {
+  const path = tree.exportPath ?? tree.expectedExportPath;
+  if (!path) return null;
+  return (
+    <>
+      <p>
+        {tree.exportPath
+          ? 'An interrupted export may have left files here.'
+          : 'Expected export location (unverified). The repository is unavailable.'}
+      </p>
+      <p>{path}</p>
+    </>
+  );
+}
+
 export function CreateDialog({
   kind,
   destination,
@@ -132,7 +147,28 @@ export function Workspaces({
       </header>
       {project.workspaces.map((workspace) => {
         const active = workspace.id === project.activeWorkspace;
-        const last = project.workspaces.length === 1;
+        const last = project.workspaces.filter((w) => !w.worktree).length === 1;
+        const tree = workspace.worktree;
+        if (tree)
+          return (
+            <details className="worktree" key={workspace.id}>
+              <summary>
+                <strong>{workspace.name}</strong>
+                <span>{tree.branch}</span>
+                <span>
+                  {tree.ready === null
+                    ? 'Status unknown'
+                    : tree.ready
+                      ? 'Opening unavailable'
+                      : 'Incomplete or unavailable'}
+                </span>
+              </summary>
+              <p>Base branch · {tree.base}</p>
+              <p>{tree.path}</p>
+              <ExportRecovery tree={tree} />
+              <p>Files and agents stay in the active shared checkout.</p>
+            </details>
+          );
         return (
           <div className="workspace" data-current={active} key={workspace.id}>
             <button
@@ -234,6 +270,11 @@ function ActionForm({
   const [name, setName] = useState(
     action.kind === 'rename' ? action.workspace.name : '',
   );
+  const [isolated, setIsolated] = useState(true);
+  const [branch, setBranch] = useState('');
+  const [base, setBase] = useState(
+    action.kind === 'create' ? (action.project.branch ?? '') : '',
+  );
   const [settings, setSettings] = useState(
     action.kind === 'settings' ? action.settings : null,
   );
@@ -250,6 +291,13 @@ function ActionForm({
       case 'settings':
         return api.settings(settings!);
       case 'create':
+        if (isolated)
+          return api.createWorktree(
+            action.project.id,
+            name.trim(),
+            branch.trim(),
+            base.trim(),
+          );
         return api.createWorkspace(action.project.id, name.trim());
       case 'rename':
         return api.renameWorkspace(
@@ -325,9 +373,20 @@ function ActionForm({
           <h2 id="action-title">
             {action.kind === 'create' ? 'New workspace' : 'Rename workspace'}
           </h2>
+          {action.kind === 'create' && (
+            <label className="setting">
+              Independent Git worktree
+              <input
+                type="checkbox"
+                checked={isolated}
+                onChange={(e) => setIsolated(e.target.checked)}
+              />
+            </label>
+          )}
           <p>
-            Each workspace remembers its own folder and file in{' '}
-            {action.project.name}. All workspaces share this checkout.
+            {action.kind === 'create' && isolated
+              ? 'Create a new branch from a committed local branch. Opening worktrees here is not available yet. Files and agents stay in the current checkout.'
+              : 'Remember a folder and file in the shared checkout.'}
           </p>
           <label className="field">
             Workspace name
@@ -340,6 +399,31 @@ function ActionForm({
               required
             />
           </label>
+          {action.kind === 'create' && isolated && (
+            <>
+              <label className="field">
+                New branch
+                <input
+                  type="text"
+                  value={branch}
+                  onChange={(e) => setBranch(e.target.value)}
+                  placeholder="feature/review"
+                  maxLength={200}
+                  required
+                />
+              </label>
+              <label className="field">
+                Base branch
+                <input
+                  type="text"
+                  value={base}
+                  onChange={(e) => setBase(e.target.value)}
+                  maxLength={200}
+                  required
+                />
+              </label>
+            </>
+          )}
         </>
       )}
       {action.kind === 'remove' && (
@@ -356,8 +440,19 @@ function ActionForm({
           <h2 id="action-title">Forget {action.project.name}?</h2>
           <p>
             This removes the repository and its saved workspaces from Harness.
-            All files stay on disk.
+            All files, worktrees and Git branches stay on disk. Save any
+            worktree paths before forgetting this repository.
           </p>
+          {action.project.workspaces.map(
+            ({ id, name, worktree }) =>
+              worktree && (
+                <div className="worktree" key={id}>
+                  <strong>{name}</strong>
+                  <p>{worktree.path ?? 'Path unavailable'}</p>
+                  <ExportRecovery tree={worktree} />
+                </div>
+              ),
+          )}
         </>
       )}
       {error && (

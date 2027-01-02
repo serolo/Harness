@@ -49,7 +49,11 @@ Finder launches look for the installed CLIs in ~/.local/bin, Homebrew bin direct
 
 ### Files and workspaces
 
-Each repository starts with a **Main** workspace. Create a named workspace in the sidebar to keep a separate folder and file open for another task. Switching repositories or quitting restores the last active workspace for each repository. All workspaces share the same Git checkout. Removing a workspace discards only its saved location. Forgetting a repository removes its workspaces too.
+Each repository starts with **Main**. Choose **New workspace** to create an independent Git worktree. Enter a workspace name, an unused branch and an existing local base branch. Harness checks out the committed base in a private folder under the Local profile’s `worktrees` directory. Uncommitted edits stay in the original checkout. Use a trusted, ordinary checkout on the same volume as the Local profile. Avoid concurrent changes to Git metadata or worktree registrations during creation. A branch already selected by another checkout is reserved even before its first commit. Names for Git branches support ASCII letters, digits, dots, underscores, hyphens and slashes. Repositories using custom filters, includes or redirected worktrees may be refused.
+
+Expand a worktree to see its branch and path. **Opening isolated worktrees in Harness is pending.** Files and agents remain in the active shared checkout. To save another browsing location there, turn off **Independent Git worktree**. Existing shared workspaces keep their selections across restarts.
+
+Harness saves the workspace ID and directory identity before Git starts. If creation is interrupted, refresh and inspect the listed path and `git worktree list` before taking further action. A missing, changed or incomplete checkout stays inactive. Harness does not delete worktrees or branches. Forgetting a repository removes its saved entries, so copy any paths you need first. Older versions cannot read a profile containing worktree records. Back up the profile before downgrading and use a separate profile for older builds.
 
 In **Settings**, choose the system, light or dark theme, set the file preview size from 11 to 22 px and toggle line wrapping. Save settings to apply them across repositories. The app stores preferences and relative file paths locally. It never copies file contents to the project list.
 

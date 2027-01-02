@@ -33,3 +33,7 @@ The saved settings schema has no readiness fields. Discovery omits per-request r
 ## Rejected settings layer regression
 
 On `2b5a7e3`, the compiled fixture verified that creation received the SQLite default and both named steps after a malformed local override, then failed because discovery returned an invalid default with no names. After the fix, the same fixture passed through both compiled transports with the configured default, Build and API dev in order, and only a boolean warning. A rejected legacy layer without a fallback yields no effective default plus the warning. A blank effective default remains invalid. All 220 control tests passed.
+
+## Blank default regression
+
+On `4eb5a39`, CLI and stdio MCP creation each completed a whitespace default and ran Build once in a disposable worktree. Discovery incorrectly returned `invalid` for Build. After removing the default check from named availability, all 226 control and setup resolver tests passed. The compiled fixture checks empty and whitespace defaults alongside valid names, duplicates and blank named commands. The default remains invalid while Build is available. Creation and grant logic are unchanged.

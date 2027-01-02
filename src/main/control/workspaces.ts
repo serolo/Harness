@@ -364,10 +364,7 @@ async function listSetupScripts(ctx: AppContext, projectId: string) {
       return { name: null, status: 'invalid' };
     const script = index.get(name);
     if (script === null) return { name, status: 'ambiguous' };
-    return {
-      name,
-      status: script && defaultSetup !== 'invalid' ? 'available' : 'invalid',
-    };
+    return { name, status: script ? 'available' : 'invalid' };
   });
   return {
     projectId,

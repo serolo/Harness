@@ -19,6 +19,7 @@ import { ProjectsRepo } from '../db/repos/projects';
 import { WorkspacesRepo } from '../db/repos/workspaces';
 import { GitService } from '../git';
 import { setUserDataRoot } from '../paths';
+import { ProcessRegistry, ProcessRunner } from '../process';
 import { SettingsService } from '../settings';
 import { WorkspaceManager } from '../workspace';
 import * as naming from '../workspace/naming';
@@ -87,7 +88,14 @@ it.runIf(cli && process.platform !== 'win32')(
         if (message) stages.push(message);
       },
       projects: async () => ({ projects: [] }),
-      workspaces: controlWorkspaces({ db, workspaces } as AppContext, vi.fn()),
+      workspaces: controlWorkspaces(
+        {
+          db,
+          workspaces,
+          process: new ProcessRunner(new ProcessRegistry(), async () => {}),
+        } as AppContext,
+        vi.fn(),
+      ),
     });
     let token: string;
     const { handle, spy } = fixtureSocket(() => token);
@@ -148,7 +156,7 @@ it.runIf(cli && process.platform !== 'win32')(
       const submit = async (
         transport: string,
         requestId: string,
-        skip = false,
+        setup?: string[],
       ) => {
         if (transport === 'cli') {
           const { stdout } = await execa(
@@ -166,7 +174,9 @@ it.runIf(cli && process.platform !== 'win32')(
               'main',
               '--branch',
               requestId,
-              ...(skip ? ['--no-setup'] : []),
+              ...(setup?.length === 0
+                ? ['--no-setup']
+                : (setup?.flatMap((name) => ['--setup', name]) ?? [])),
             ],
             { env, extendEnv: false },
           );
@@ -179,7 +189,7 @@ it.runIf(cli && process.platform !== 'win32')(
             requestId,
             base: 'main',
             branch: requestId,
-            ...(skip ? { setup: [] } : {}),
+            ...(setup ? { setup } : {}),
           },
         });
         expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
@@ -223,11 +233,7 @@ it.runIf(cli && process.platform !== 'win32')(
       // A valid legacy script still needs to respect explicit opt-out.
       writeFileSync(join(dir, 'settings.local.toml'), '');
       for (const transport of ['cli', 'mcp']) {
-        const result = await submit(
-          transport,
-          transport + '-legacy-skip',
-          true,
-        );
+        const result = await submit(transport, transport + '-legacy-skip', []);
         expect(result.status).toBe('idle');
       }
       expect(runner).not.toHaveBeenCalled();
@@ -247,6 +253,25 @@ it.runIf(cli && process.platform !== 'win32')(
       expect(approve).not.toHaveBeenCalled();
       expect(await stored.get(projectId)).toBeNull();
       expect(existsSync(legacy)).toBe(true);
+      await stored.save(projectId, {
+        scripts: {
+          setup: ' ',
+          run: [{ name: 'Build', command: 'echo built >> build-marker' }],
+        },
+      });
+      for (const transport of ['cli', 'mcp']) {
+        runner.mockClear();
+        const result = await submit(transport, transport + '-blank-default', [
+          'Build',
+        ]);
+        expect(result.status).toBe('idle');
+        expect(runner).toHaveBeenCalledOnce();
+        expect(runner.mock.calls[0]![0]).toBe(' ');
+        const ws = await workspaces.get(result.workspaceId);
+        expect(
+          readFileSync(join(ws!.worktreePath!, 'build-marker'), 'utf8'),
+        ).toBe('built\n');
+      }
       server.updateGrant({
         clientId,
         expectedRevision: 1,
@@ -269,7 +294,8 @@ it.runIf(cli && process.platform !== 'win32')(
             env: { MARK: requestId, RESULT: failed ? '7' : '0' },
           };
           await stored.save(projectId, config);
-          const create = () => submit(transport, requestId, skip);
+          const create = () =>
+            submit(transport, requestId, skip ? [] : undefined);
           approve.mockClear();
           runner.mockClear();
           if (requestId === 'mcp-success') {
@@ -815,6 +841,23 @@ it.runIf(cli && process.platform !== 'win32')(
       rmSync(local);
       await stored.save(projectId, { scripts: { setup: ' ' } });
       await list(projectId, { defaultSetup: 'invalid', scripts: [] });
+      for (const setup of [' ', '']) {
+        await stored.save(projectId, {
+          scripts: {
+            setup,
+            run: [build, api, api, { name: 'empty', command: ' ' }],
+          },
+        });
+        await list(projectId, {
+          defaultSetup: 'invalid',
+          scripts: [
+            { name: 'Build', status: 'available' },
+            { name: 'API dev', status: 'ambiguous' },
+            { name: 'API dev', status: 'ambiguous' },
+            { name: 'empty', status: 'invalid' },
+          ],
+        });
+      }
       expect(approve).not.toHaveBeenCalled();
       await stored.save(projectId, {
         scripts: {

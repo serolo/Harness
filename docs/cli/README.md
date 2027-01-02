@@ -60,7 +60,7 @@ Use a key with `metadata` access to the project. Run
 The unnamed project Setup runs first when configured. Omitting the selection runs only that default. The array preserves saved order. Each exact, case-sensitive name is its selection ID. Named scripts run in the order you request. For example, use `--setup Build --setup "API dev"` during creation with workspace and setup access. Readiness ports are per-request options. No readiness setting is saved in this version.
 
 - `defaultSetup: "none"` with an empty array means no scripts are configured. An out-of-grant project returns `denied`. A missing or archived project within the grant returns `not_found`.
-- Select only `available` entries. Fix `ambiguous` duplicates and `invalid` entries in Desktop. An unusable name appears as `null`. A blank effective default yields `defaultSetup: "invalid"`.
+- Select only `available` entries. Fix `ambiguous` duplicates and `invalid` entries in Desktop. An unusable name appears as `null`. A blank effective default yields `defaultSetup: "invalid"`. Each named script’s availability is evaluated independently.
 - If Desktop skips a settings layer, `rejectedLayer: true` appears alongside the effective default and names that creation resolves from the remaining settings. Review those selections before running them. The warning omits file paths and error details.
 - Discovery never grants permission or reserves a command. Creation resolves the current settings again and applies its own scopes and approval checks.
 

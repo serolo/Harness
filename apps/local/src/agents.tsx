@@ -8,6 +8,7 @@ import {
 } from 'react';
 import {
   Files,
+  GitCompare,
   Play,
   Square,
   TerminalSquare,
@@ -17,6 +18,7 @@ import type { Terminal } from '@xterm/xterm';
 import { api, type Project, type Provider, type Workspace } from './transport';
 import '@xterm/xterm/css/xterm.css';
 import './agents.css';
+import { Review } from './review';
 
 const providers = ['claude', 'codex'] as const;
 const names = { claude: 'Claude Code', codex: 'Codex' };
@@ -332,13 +334,15 @@ export function Agents({
   children,
   onRunning,
   onFiles,
+  revision = 0,
   ...context
 }: Context & {
   children: ReactNode;
+  revision?: number;
   onRunning: (running: boolean) => void;
   onFiles: () => void;
 }) {
-  const [tab, setTab] = useState<'files' | Provider>('files');
+  const [tab, setTab] = useState<'files' | 'changes' | Provider>('files');
   const [active, setActive] = useState({ claude: false, codex: false });
   const [closing, setClosing] = useState(false);
   const running = active.claude || active.codex;
@@ -367,6 +371,13 @@ export function Agents({
         >
           <Files size={15} /> Files
         </button>
+        <button
+          aria-pressed={tab === 'changes'}
+          disabled={context.busy}
+          onClick={() => setTab('changes')}
+        >
+          <GitCompare size={15} /> Changes
+        </button>
         {providers.map((provider) => (
           <button
             key={provider}
@@ -390,6 +401,14 @@ export function Agents({
           </span>
         )}
       </nav>
+      {tab === 'changes' && (
+        <Review
+          id={context.project.id}
+          workspace={context.workspace.id}
+          revision={revision}
+          agents={Number(active.claude) + Number(active.codex)}
+        />
+      )}
       <div className="agent-files" hidden={tab !== 'files'}>
         {children}
       </div>

@@ -100,6 +100,15 @@ enum Request {
     Settings {
         settings: library::Settings,
     },
+    Changes {
+        id: String,
+        workspace: String,
+    },
+    Diff {
+        id: String,
+        workspace: String,
+        change: library::Change,
+    },
     List {
         id: String,
         workspace: String,
@@ -169,6 +178,12 @@ async fn dev_shell_invoke(
                 return Ok(Value::Null);
             }
             // The explorer may refresh behind the editor after creating a file.
+            Request::Changes { id, workspace } => return Ok(json!(lib.changes(&id, &workspace)?)),
+            Request::Diff {
+                id,
+                workspace,
+                change,
+            } => return Ok(Value::String(lib.diff(&id, &workspace, &change)?)),
             Request::List {
                 id,
                 workspace,
@@ -393,6 +408,17 @@ mod request_tests {
             extra[key] = json!("/bin/sh");
             assert!(serde_json::from_value::<Request>(extra).is_err());
         }
+    }
+
+    #[test]
+    fn review_accepts_only_workspace_bound_comparisons() {
+        let mut request = json!({"op":"changes","id":"r","workspace":"w"});
+        assert!(serde_json::from_value::<Request>(request.clone()).is_ok());
+        request["op"] = json!("diff");
+        request["change"] = json!({"side":"staged","path":"note","status":"M"});
+        assert!(serde_json::from_value::<Request>(request.clone()).is_ok());
+        request["change"]["args"] = json!(["--output=note"]);
+        assert!(serde_json::from_value::<Request>(request).is_err());
     }
 
     #[test]

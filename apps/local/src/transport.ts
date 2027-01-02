@@ -38,6 +38,11 @@ export type State = {
 };
 export type Provider = 'claude' | 'codex';
 export type AgentOutput = { bytes: number[]; exit: number | null };
+export type Change = {
+  side: 'staged' | 'unstaged' | 'untracked' | 'conflict';
+  path: string;
+  status: string;
+};
 export type Entry = { name: string; directory: boolean };
 
 type StateRequest =
@@ -160,6 +165,14 @@ export const api = Object.freeze({
         request: { op: 'navigate', id, workspace, folder, file },
       }),
     ),
+  changes: (id: string, workspace: string) =>
+    invoke<Change[]>('dev_shell_invoke', {
+      request: { op: 'changes', id, workspace },
+    }),
+  diff: (id: string, workspace: string, change: Change) =>
+    invoke<string>('dev_shell_invoke', {
+      request: { op: 'diff', id, workspace, change },
+    }),
   list: (id: string, workspace: string, path: string) =>
     invoke<Entry[]>('dev_shell_invoke', {
       request: { op: 'list', id, workspace, path },

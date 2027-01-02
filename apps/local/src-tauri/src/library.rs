@@ -17,6 +17,7 @@ use std::{
     sync::Arc,
 };
 use tempfile::NamedTempFile;
+pub use worktrees::Change;
 
 const MAX_BYTES: u64 = 512 * 1024;
 const INVALID: &str = "Cannot read the saved project list. The original has been preserved.";

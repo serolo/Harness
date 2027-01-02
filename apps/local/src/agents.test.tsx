@@ -14,6 +14,8 @@ import { api } from './transport';
 vi.mock('./transport', () => ({
   api: {
     state: vi.fn(),
+    changes: vi.fn(),
+    diff: vi.fn(),
     navigate: vi.fn(),
     list: vi.fn(),
     pick: vi.fn(),
@@ -294,4 +296,23 @@ describe('Harness Local agent terminals', () => {
     click('Stop all and quit');
     await waitFor(() => expect(backend.quitAgents).toHaveBeenCalledTimes(1));
   });
+});
+
+it('refreshes changes when a background agent exits', async () => {
+  let finish!: (output: { bytes: number[]; exit: number }) => void;
+  backend.readAgent.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  backend.changes
+    .mockResolvedValueOnce([])
+    .mockResolvedValue([{ side: 'untracked', path: 'agent.txt', status: '?' }]);
+  mount();
+  await launch('Codex');
+  click('Changes');
+  expect(await screen.findByText('No changes.')).toBeTruthy();
+  finish({ bytes: [], exit: 0 });
+  expect(await screen.findByText('agent.txt')).toBeTruthy();
+  expect(backend.changes).toHaveBeenLastCalledWith(project.id, workspace.id);
 });

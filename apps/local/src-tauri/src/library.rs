@@ -306,13 +306,13 @@ impl Library {
         self.save(next)
     }
 
-    // Budget config, root and ref queries plus one per linked index. Always fit
+    // Budget config, root, HEAD and ref queries plus one per linked index. Always fit
     // the selected project and at least one full background project. Rotate
     // whole projects so we can share their ref query without caching readiness.
     fn refresh_costs(&mut self) -> Vec<u32> {
         let projects = &self.saved.projects;
         let mut costs = vec![0; projects.len()];
-        const PROJECT_QUERIES: usize = 3;
+        const PROJECT_QUERIES: usize = 4;
         let mut capacity = 2 * (WORKSPACE_LIMIT - 1 + PROJECT_QUERIES);
         let cost = |p: &Project| {
             let indexes = p.workspaces.iter().filter(|w| w.worktree.is_some()).count();

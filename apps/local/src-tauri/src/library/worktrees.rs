@@ -92,8 +92,19 @@ impl Worktree {
         path: &Path,
         id: &str,
         refs: &str,
+        heads: &[(String, String)],
         deadline: Instant,
     ) -> Option<bool> {
+        // The expected checkout must be the sole registered claimant.
+        let mut claims = heads
+            .iter()
+            .filter(|(_, head)| branch_conflicts(head, &self.branch));
+        let Some((owner, branch)) = claims.next() else {
+            return Some(false);
+        };
+        if Path::new(owner) != path || branch != &self.branch || claims.next().is_some() {
+            return Some(false);
+        }
         let reference = format!("refs/heads/{}", self.branch);
         // An empty symref field distinguishes a direct branch from an alias
         // resolving to the very same commit.
@@ -238,16 +249,35 @@ fn branch_conflicts(existing: &str, requested: &str) -> bool {
 
 // for-each-ref omits unborn branches. Porcelain -z includes symbolic
 // HEADs for both the main checkout and registered linked worktrees.
-fn check_heads(repo: &Repo, branch: &str, deadline: Instant) -> Result<(), String> {
+fn registered_heads(repo: &Repo, deadline: Instant) -> Result<Vec<(String, String)>, String> {
     let listing = git(
         repo.git_directory()?,
         &["--git-dir=.", "worktree", "list", "--porcelain", "-z"],
         deadline,
     )?;
-    if listing
-        .split('\0')
-        .filter_map(|field| field.strip_prefix("branch refs/heads/"))
-        .any(|head| branch_conflicts(head, branch))
+    let mut heads = Vec::new();
+    for record in listing.split("\0\0") {
+        let mut fields = record.split('\0');
+        let Some(path) = fields
+            .next()
+            .and_then(|field| field.strip_prefix("worktree "))
+        else {
+            if record.is_empty() {
+                continue;
+            }
+            return Err(UNSAFE.into());
+        };
+        for head in fields.filter_map(|field| field.strip_prefix("branch refs/heads/")) {
+            heads.push((path.to_owned(), head.to_owned()));
+        }
+    }
+    Ok(heads)
+}
+
+fn check_heads(repo: &Repo, branch: &str, deadline: Instant) -> Result<(), String> {
+    if registered_heads(repo, deadline)?
+        .iter()
+        .any(|(_, head)| branch_conflicts(head, branch))
     {
         return Err("That name conflicts with a checked-out branch. Choose another name.".into());
     }
@@ -415,8 +445,11 @@ impl Library {
         let mut remaining = trees.clone().count() as u32;
         let scheduled = repo.filter(|_| remaining > 0 && Instant::now() < deadline);
         let supported = scheduled.and_then(|r| supported_checkout(r, deadline).ok());
-        let refs = scheduled
+        let heads = scheduled
             .filter(|_| supported == Some(true))
+            .and_then(|r| registered_heads(r, deadline).ok());
+        let refs = scheduled
+            .filter(|_| heads.is_some())
             .and_then(|r| local_refs(r, trees, deadline).ok());
         project
             .workspaces
@@ -435,6 +468,7 @@ impl Library {
                         if !valid {
                             return Some(false);
                         }
+                        let heads = heads.as_deref()?;
                         // A missing object can abort the whole objecttype batch.
                         // Retry only this branch within its existing index slice.
                         let single;
@@ -445,7 +479,7 @@ impl Library {
                                 &single
                             }
                         };
-                        t.ready(&project.path, path.as_ref()?, &w.id, listing, end)
+                        t.ready(&project.path, path.as_ref()?, &w.id, listing, heads, end)
                     });
                     value["worktree"] =
                         json!({"path":path,"branch":t.branch,"base":t.base,"ready":ready});
@@ -582,6 +616,7 @@ impl Library {
                 &path,
                 &key,
                 &local_refs(repo, std::iter::once(&tree), deadline).map_err(|_| INCOMPLETE)?,
+                &registered_heads(repo, deadline).map_err(|_| INCOMPLETE)?,
                 deadline,
             ) != Some(true)
         {
@@ -1074,6 +1109,31 @@ mod tests {
             assert_eq!(lib.saved.projects[0].workspaces.len(), 2);
             assert!(!lib.worktree_root().unwrap().exists());
         }
+    }
+
+    #[test]
+    fn branch_isolation_requires_exclusive_checkout_until_released() {
+        let (_tmp, mut lib, root, id) = setup();
+        lib.create_worktree(&id, "One", "topic", "main").unwrap();
+        lib.create_worktree(&id, "Two", "other", "main").unwrap();
+        let ready = |lib: &mut Library| {
+            let state = lib.state();
+            let ws = &state["projects"][0]["workspaces"];
+            assert_eq!(ws[3]["worktree"]["ready"], true);
+            ws[2]["worktree"]["ready"].clone()
+        };
+        assert_eq!(ready(&mut lib), true);
+        git(&root, &["switch", "--ignore-other-worktrees", "topic"]).unwrap();
+        assert_eq!(
+            git(&root, &["symbolic-ref", "HEAD"]).unwrap(),
+            "refs/heads/topic"
+        );
+        assert_eq!(ready(&mut lib), false);
+        let mut restored = Library::load(lib.file).unwrap();
+        assert_eq!(ready(&mut restored), false);
+        git(&root, &["switch", "main"]).unwrap();
+        assert_eq!(ready(&mut restored), true);
+        assert_eq!(fs::read_to_string(root.join("note")).unwrap(), "dirty");
     }
 
     #[test]

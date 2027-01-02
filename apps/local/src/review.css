@@ -1,0 +1,39 @@
+.review {
+  display: grid;
+  grid-template-columns: clamp(218px, 23vw, 360px) minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+}
+.review .label {
+  margin: 14px 8px 5px;
+}
+.review small {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted);
+}
+.review .bar {
+  font-size: 12px;
+}
+.review .bar strong {
+  color: var(--accent);
+}
+.review .code {
+  font-size: 12px;
+}
+.review .added {
+  color: #82d9a6;
+}
+.review .removed {
+  color: #ffa0a0;
+}
+.review .hunk {
+  color: var(--accent);
+}
+.shell[data-theme='light'] .review .added {
+  color: #137140;
+}
+.shell[data-theme='light'] .review .removed {
+  color: #b52534;
+}

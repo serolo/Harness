@@ -623,6 +623,7 @@ export function App() {
             project={current}
             workspace={workspace}
             busy={busy}
+            revision={revision + fileRevision}
             onRunning={setRunning}
             onFiles={() => setFileRevision((n) => n + 1)}
           >

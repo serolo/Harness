@@ -14,6 +14,8 @@ import { api, type State } from './transport';
 vi.mock('./transport', () => ({
   api: {
     state: vi.fn(),
+    changes: vi.fn(),
+    diff: vi.fn(),
     pick: vi.fn(),
     select: vi.fn(),
     forget: vi.fn(),
@@ -795,4 +797,56 @@ describe('Creating files and folders', () => {
     expect(backend.state).toHaveBeenCalledTimes(1);
     expect(backend.navigate).not.toHaveBeenCalled();
   });
+});
+
+it('isolates late diffs across workspaces and refreshes the selected comparison', async () => {
+  const other = { ...main, id: 'other', name: 'Other' };
+  const snapshot = (activeWorkspace: string) => ({
+    ...saved,
+    projects: [{ ...project, workspaces: [main, other], activeWorkspace }],
+  });
+  backend.state
+    .mockResolvedValueOnce(snapshot(main.id))
+    .mockResolvedValue(snapshot(other.id));
+  backend.selectWorkspace.mockResolvedValue(snapshot(other.id));
+  backend.list.mockResolvedValue([]);
+  const change = { path: 'same.txt', side: 'unstaged' as const, status: 'M' };
+  backend.changes.mockResolvedValue([change]);
+  let finish!: (text: string) => void;
+  backend.diff
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    )
+    .mockResolvedValueOnce('second patch')
+    .mockRejectedValueOnce('Binary file');
+  render(<App />);
+  const click = async (name: string) =>
+    fireEvent.click(await screen.findByRole('button', { name }));
+  await click('Changes');
+  await click('same.txt Modified');
+  await waitFor(() =>
+    expect(backend.diff).toHaveBeenCalledWith(project.id, main.id, change),
+  );
+  await click('Other');
+  await waitFor(() =>
+    expect(
+      screen
+        .getByRole('button', { name: 'Other' })
+        .getAttribute('aria-current'),
+    ).toBe('true'),
+  );
+  await click('Changes');
+  await click('same.txt Modified');
+  expect(await screen.findByText('second patch')).toBeTruthy();
+  await act(async () => finish('stale patch'));
+  expect(screen.queryByText('stale patch')).toBeNull();
+  await click('Refresh');
+  expect(await screen.findByRole('alert')).toHaveProperty(
+    'textContent',
+    'Binary file',
+  );
+  expect(screen.queryByText('second patch')).toBeNull();
+  expect(backend.diff).toHaveBeenLastCalledWith(project.id, other.id, change);
 });

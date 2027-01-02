@@ -1,4 +1,6 @@
 //! Registration and point-in-time verification of linked checkouts.
+mod review;
+pub use review::Change;
 mod materialize;
 mod process;
 use super::{Library, Project, Repo, Workspace, MISSING, WORKSPACE_LIMIT};
@@ -892,6 +894,131 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn review_keeps_source_and_two_worktree_indexes_independent() {
+        let (_temp, mut lib, source, id) = setup();
+        let original = fs::read(source.join(".git/index")).unwrap();
+        let mut fixtures = Vec::new();
+        for branch in ["alpha", "beta"] {
+            lib.create_worktree(&id, branch, branch, "main").unwrap();
+            let ws = lib.saved.projects[0].workspaces.last().unwrap().id.clone();
+            lib.select_workspace(&id, &ws).unwrap();
+            let path = lib.worktree_root().unwrap().join(&ws);
+            assert!(lib.changes(&id, &ws).unwrap().is_empty());
+            fs::write(path.join("note"), format!("index-{branch}")).unwrap();
+            git(&path, &["add", "note"]).unwrap();
+            fs::write(path.join("note"), format!("disk-{branch}")).unwrap();
+            fs::write(path.join("-new [1]"), branch).unwrap();
+            let index = source.join(".git/worktrees").join(&ws).join("index");
+            let before = fs::read(&index).unwrap();
+            fixtures.push((branch, ws, path, index, before));
+        }
+        for (branch, ws, path, index, before) in &fixtures {
+            lib.select_workspace(&id, ws).unwrap();
+            let changes = lib.changes(&id, ws).unwrap();
+            assert_eq!(changes.len(), 3);
+            for (change, expected) in changes.iter().zip([
+                format!("+index-{branch}"),
+                format!("+disk-{branch}"),
+                format!("+{branch}"),
+            ]) {
+                let patch = lib.diff(&id, ws, change).unwrap();
+                assert!(patch.contains(&expected), "{patch}");
+            }
+            assert_eq!(&fs::read(index).unwrap(), before);
+            assert_eq!(
+                fs::read_to_string(path.join("note")).unwrap(),
+                format!("disk-{branch}")
+            );
+        }
+        assert!(lib.changes(&id, &fixtures[0].1).is_err());
+        assert_eq!(fs::read(source.join(".git/index")).unwrap(), original);
+        assert_eq!(fs::read_to_string(source.join("note")).unwrap(), "dirty");
+    }
+
+    #[test]
+    fn review_compares_only_the_selected_file_across_directory_replacements() {
+        let (_temp, lib, source, id) = setup();
+        let ws = &lib.saved.projects[0].active_workspace;
+        let config = source.join("config");
+        let reverse = source.join("reverse[1]");
+        fs::write(&config, "original config\n").unwrap();
+        fs::create_dir(&reverse).unwrap();
+        fs::write(reverse.join(".env"), "private before\n").unwrap();
+        git(&source, &["add", "config", "reverse[1]"]).unwrap();
+        git(
+            &source,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-m",
+                "seed transitions",
+            ],
+        )
+        .unwrap();
+
+        fs::remove_file(&config).unwrap();
+        fs::create_dir(&config).unwrap();
+        fs::write(config.join(".env"), "private after\n").unwrap();
+        fs::remove_file(reverse.join(".env")).unwrap();
+        fs::remove_dir(&reverse).unwrap();
+        fs::write(&reverse, "new reverse\n").unwrap();
+
+        let compare = |path: &str, status: char, expected: &str| {
+            let changes = lib.changes(&id, ws).unwrap();
+            let change = changes
+                .iter()
+                .find(|c| c.path == path && c.status == status)
+                .unwrap();
+            let patch = lib.diff(&id, ws, change).unwrap();
+            assert!(patch.contains(expected));
+            assert!(!patch.contains("private") && !patch.contains(".env"));
+            assert_eq!(patch.matches("diff --git ").count(), 1);
+        };
+        compare("config", 'D', "-original config");
+        git(&source, &["add", "-A"]).unwrap();
+        let index = fs::read(source.join(".git/index")).unwrap();
+        compare("config", 'D', "-original config");
+        compare("reverse[1]", 'A', "+new reverse");
+        fs::write(&reverse, "working reverse\n").unwrap();
+        compare("reverse[1]", 'M', "+working reverse");
+        compare("reverse[1]", 'A', "+new reverse");
+        fs::remove_file(&reverse).unwrap();
+        fs::create_dir(&reverse).unwrap();
+        fs::write(reverse.join(".env"), "private working\n").unwrap();
+        compare("reverse[1]", 'D', "-new reverse");
+        compare("reverse[1]", 'A', "+new reverse");
+        assert_eq!(fs::read(source.join(".git/index")).unwrap(), index);
+    }
+
+    #[test]
+    fn review_bounds_files_rejects_stale_paths_and_disables_external_commands() {
+        let (_temp, lib, source, id) = setup();
+        let ws = &lib.saved.projects[0].active_workspace;
+        git(&source, &["config", "diff.external", "touch executed"]).unwrap();
+        fs::remove_file(source.join("note")).unwrap();
+        fs::write(source.join("big"), vec![b'x'; 1024 * 1024 + 1]).unwrap();
+        fs::write(source.join("binary"), b"a\0b").unwrap();
+        fs::write(source.join(".env"), "private").unwrap();
+        symlink(".env", source.join("link")).unwrap();
+        git(&source, &["add", "binary"]).unwrap();
+        let changes = lib.changes(&id, ws).unwrap();
+        let diff = |path: &str| lib.diff(&id, ws, changes.iter().find(|c| c.path == path).unwrap());
+        assert!(diff("note").unwrap().contains("-original"));
+        assert!(diff("big").unwrap_err().contains("1 MiB"));
+        assert!(diff("binary").unwrap_err().contains("Binary"));
+        assert!(diff(".env").is_err());
+        assert!(diff("link").is_err());
+        fs::remove_file(source.join("extra")).unwrap();
+        assert!(diff("extra").is_err());
+        git(&source, &["config", "filter.test.clean", "touch executed"]).unwrap();
+        assert!(lib.changes(&id, ws).is_err());
+        assert!(!source.join("executed").exists());
     }
 
     #[test]
